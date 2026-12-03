@@ -281,6 +281,18 @@ Windows 日常直接打开 `D:\HyperFrames`；工具实际位于同根 `runtime/
 
 一次命令解析配置一次，Preview/render 固定本次输入；更新前通过已有进程管理停止相关进程，以最小互斥防止启动和更新交错，不热换依赖。配置变更只影响后续命令，Agent 更新后重读根规则。
 
+### 运行时接口
+
+根启动器仅将下列参数形态判为只读。它们共享已部署的 `tool.lock`，与部署互斥，临时目录在受保护根外且退出时清理。查询不会写入工具根、WorkStore、卡库或 AssetStore。`--json` 放在末尾。
+
+- 全局：`doctor`、`root show --json`、`status --json`、`list --json`、`current --json`、`design root --json`、`design list --json`、`design validate [<card-id>] --json`。
+- 全局资产查询：`component list --audit [--query <s>] [--kind <k>] [--ratio <r>] [--tag <t>] [--broll-role <r>] [--recommendation <r>] [--asset-layer <l>] [--include-references] [--design <card-id>] --json`、`component trace [--design <card-id>] [--account <account-id>] --json`。
+- 绑定查询：以 `--work <ID> --variant <ID>` 开头，接 `status --json`、`workflow show --json`、`workflow stage <stage> --json`、`script text`、`plan check --json` 或 `component verify --json`。两个 ID 均匹配 `(?!-)[\w-]{1,128}`，卡和账号 ID 均匹配 `[a-z0-9][a-z0-9._-]*`。
+
+Bridge Tier 1 白名单须逐形态匹配该集合。`--context`、额外或重复参数、`component interface`、带引用或 `--project` 的 `component verify`、带 `--rebuild` 或 `--research-root` 的 `component list` 均走常规启动路径。Tier 2 的 `text check` 和 `preview diagnose` 须保持关闭，直到后续实现并实测零落盘。
+
+`tts generate --script-sha256 <hex64>` 可选，值须为 64 位小写十六进制。摘要取显式绑定的 `script text` 输出，去掉末尾换行后按 UTF-8 计算 SHA-256。命令在获取 Work/Variant 操作锁前预检，获取锁后按实际分段读取的同一份文稿再次校验。格式错误或摘要不符时退出码为 2，不调用提供方、不改业务状态。拒绝时允许常规启动器及操作锁创建空的锁文件或缓存目录。Bridge 将生成请求归为需人工确认的 Tier 3，并传入已批准的摘要。
+
 待安装 ZIP/staging 严格校验全部清单、hash 和路径；部署根只校验拥有的管理文件，保留合法用户文件和本地配置。更新先备份再覆盖管理文件；仍管理的文件有修改时拒绝覆盖；若当前字节已与待部署包完全一致，可直接接纳，仍备份实际部署前状态。退出管理的文件未修改才删除，修改过的原字节保存到不会被发现为 Skill 的退役保留位置，记录原路径和摘要，更新可继续且回滚可恢复。未管理同名内容不覆盖，无法安全安置则报告冲突；不全根 mirror/delete。回滚会恢复原有用户修改和已删除状态并列出路径；这类根仍可能无法通过严格 `verify-root`，需处理修改后使用，不能把原包摘要改成用户文件摘要来绕过校验。
 
 WSL 固定部署入口（执行即更新指定根，必须已有该目标的部署授权）：

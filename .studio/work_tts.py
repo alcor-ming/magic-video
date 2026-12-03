@@ -150,15 +150,25 @@ def command(root, args, api):
     api.require_workflow(work, 'hyperframes_video')
     variant, state = api.selected_variant(root, work, args)
     script = api.input_path(variant, 'SCRIPT.md')
-    if (api.script_confirmation(variant, state)
-            and api.read_frontmatter(script).get('approval') not in {'approved', 'not_required'}):
+    data = script.read_bytes()
+    # Match Path.read_text's universal newline handling for the public script text digest.
+    document = data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+    metadata, _ = api.parse_frontmatter(script, document.splitlines())
+    body = api.frontmatter_body(document)
+    text = api.script_narration(body)
+    script_hash = tts.digest(text.encode('utf-8'))
+    if args.tts_command == 'generate':
+        api.require_script_sha256(script_hash, getattr(args, 'script_sha256', None))
+    snapshot = (script, tts.digest(data), metadata.get('revision'))
+    if (api.script_confirmation(variant, state, snapshot=snapshot)
+            and metadata.get('approval') not in {'approved', 'not_required'}):
         raise ValueError('SCRIPT.md still requires approval')
-    text = api.script_text(script)
-    script_hash = tts.digest(text.encode())
-    rows = tts.segments(api.script_text(script, anchors=True))
+    anchored = api.script_narration(body, anchors=True)
+    rows = tts.segments(anchored)
     if args.tts_command in {'generate', 'import-batch'}:
         config = generation_config(state, api.read_json(Path(args.config)) if args.config else None)
-        selected = tts.segments(api.script_text(script, anchors=True), getattr(args, 'anchor', None) or ())
+        anchors = getattr(args, 'anchor', None)
+        selected = tts.segments(anchored, anchors) if anchors else rows
         report = (tts.import_batch(variant, selected, config, script_hash, args.batch)
                   if args.tts_command == 'import-batch' else tts.generate(variant, selected, config, script_hash))
         if tts.digest(api.script_text(script).encode()) != script_hash:

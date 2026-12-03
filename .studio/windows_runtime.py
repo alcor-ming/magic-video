@@ -1,14 +1,17 @@
 """Run a physical Windows root with one resolved configuration per command."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 # Embedded CPython does not add the launcher's directory to sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,6 +19,58 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 def read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+_BOUND_ID = re.compile(r"(?!-)[\w-]{1,128}")
+_CARD_OR_ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+def _readonly_options(tokens, *, flags, values, required=()):
+    seen = set()
+    remaining = iter(tokens)
+    for token in remaining:
+        if token in seen:
+            return False
+        seen.add(token)
+        if token in flags:
+            continue
+        if token not in values:
+            return False
+        value = next(remaining, None)
+        if value is None or value.startswith('-'):
+            return False
+        if token in {'--design', '--account'} and not _CARD_OR_ACCOUNT_ID.fullmatch(value):
+            return False
+    return all(token in seen for token in required)
+
+
+def readonly_argv(argv: list[str]) -> bool:
+    """Match raw arguments, without argparse aliases or abbreviations."""
+    argv = tuple(argv)
+    if len(argv) >= 4 and argv[0] == '--work' and argv[2] == '--variant':
+        if not all(_BOUND_ID.fullmatch(value) for value in (argv[1], argv[3])):
+            return False
+        bound = argv[4:]
+        if len(bound) == 4 and bound[:2] == ('workflow', 'stage') and bound[-1] == '--json':
+            from workflow_config import STAGES
+            return bound[2] in STAGES
+        return bound in {('status', '--json'), ('workflow', 'show', '--json'), ('script', 'text'),
+                         ('plan', 'check', '--json'), ('component', 'verify', '--json')}
+    if argv in {('doctor',), ('root', 'show', '--json'), ('status', '--json'), ('list', '--json'),
+                ('current', '--json'), ('design', 'root', '--json'), ('design', 'list', '--json'),
+                ('design', 'validate', '--json')}:
+        return True
+    if not argv or argv[-1] != '--json':
+        return False
+    if argv[:2] == ('design', 'validate') and len(argv) == 4:
+        return bool(_CARD_OR_ACCOUNT_ID.fullmatch(argv[2]))
+    if argv[:2] == ('component', 'list'):
+        return _readonly_options(argv[2:-1], flags={'--audit', '--include-references'}, required={'--audit'},
+                                 values={'--query', '--kind', '--ratio', '--tag', '--broll-role',
+                                         '--recommendation', '--asset-layer', '--design'})
+    if argv[:2] == ('component', 'trace'):
+        return _readonly_options(argv[2:-1], flags=(), values={'--design', '--account'})
+    return False
 
 
 def paths_overlap(left: Path, right: Path) -> bool:
@@ -66,14 +121,39 @@ def runtime_paths(root: Path) -> dict[str, Path]:
 
 
 
+def _open_existing_lock(path: Path):
+    try:
+        listed = path.lstat()
+    except FileNotFoundError as error:
+        raise ValueError('tool.lock missing; this root was not installed by release deploy') from error
+    if not stat.S_ISREG(listed.st_mode) or listed.st_nlink != 1:
+        raise ValueError(f'Expected a regular, unlinked tool.lock: {path}')
+    if os.name == 'nt':
+        handle = path.open('rb')
+    else:
+        def readonly_open(name, flags):
+            return os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW)
+        handle = open(path, 'rb', opener=readonly_open)
+    try:
+        opened = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or (opened.st_dev, opened.st_ino) != (listed.st_dev, listed.st_ino)):
+            raise ValueError(f'tool.lock changed while opening it: {path}')
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
 @contextmanager
-def file_lock(path: Path, *, shared: bool = False):
+def file_lock(path: Path, *, shared: bool = False, create: bool = True):
     """Native shared reads / exclusive writes; closing the handle releases the lock."""
     validate_review_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and path.stat().st_nlink != 1:
-        raise ValueError('Lock file cannot be hardlinked')
-    with path.open('a+b') as handle:
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_nlink != 1:
+            raise ValueError('Lock file cannot be hardlinked')
+    with (path.open('a+b') if create else _open_existing_lock(path)) as handle:
         if os.name == 'nt':
             import ctypes
             from ctypes import wintypes
@@ -110,8 +190,8 @@ def file_lock(path: Path, *, shared: bool = False):
 
 
 @contextmanager
-def command_lock(root: Path, *, shared: bool = False):
-    with file_lock(root / '.studio/.runtime/tool.lock', shared=shared):
+def command_lock(root: Path, *, shared: bool = False, create: bool = True):
+    with file_lock(root / '.studio/.runtime/tool.lock', shared=shared, create=create):
         yield
 
 
@@ -194,14 +274,53 @@ def validate_acceptance_root(root: Path, config: dict, manifest: dict) -> None:
     validate_review_tree(root)
 
 
-def environment(root: Path, config: dict | None = None) -> dict[str, str]:
+def readonly_protected_roots(root: Path, config: dict) -> list[Path]:
+    return [root, *(Path(config[key]) for key in ('work_root', 'asset_root', 'design_root')),
+            *(Path(path) for key in ('review_protected_roots', 'acceptance_protected_roots')
+              for path in config.get(key, []))]
+
+
+@contextmanager
+def readonly_tempdir(protected):
+    # A candidate may be an ancestor of a protected root.
+    protected_parts = [tuple(part.casefold() for part in Path(path).resolve().parts) for path in protected]
+
+    def outside(path):
+        parts = tuple(part.casefold() for part in path.parts)
+        return all(parts[:len(root)] != root for root in protected_parts)
+
+    default = Path('/tmp') if os.name != 'nt' else (
+        Path(os.environ['LOCALAPPDATA']) / 'Temp' if os.environ.get('LOCALAPPDATA') else None)
+    candidates = [os.environ.get(key) for key in ('TMPDIR', 'TEMP', 'TMP')] + [default]
+    for value in candidates:
+        if not value or not Path(value).is_absolute():
+            continue
+        try:
+            candidate = Path(value).resolve(strict=True)
+            if not candidate.is_dir() or not outside(candidate):
+                continue
+            directory = Path(tempfile.mkdtemp(prefix='work-ro-', dir=candidate))
+        except (OSError, RuntimeError):
+            continue
+        try:
+            if not outside(directory.resolve(strict=True)):
+                continue
+            yield directory
+            return
+        finally:
+            shutil.rmtree(directory)
+    raise ValueError('No writable temporary directory outside protected roots')
+
+
+def environment(root: Path, config: dict | None = None, *, readonly_temp: Path | None = None) -> dict[str, str]:
     root = root.resolve()
     config = resolved_config(root) if config is None else config
     config_path = root / ".studio/.runtime/local.json"
     manifest = read_json(root / ".release.json")
-    cache = root / ".studio/.runtime/cache"
-    validate_review_path(cache)
-    cache.mkdir(parents=True, exist_ok=True)
+    cache = readonly_temp if readonly_temp is not None else root / ".studio/.runtime/cache"
+    if readonly_temp is None:
+        validate_review_path(cache)
+        cache.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("HYPERFRAMES_AI_")}
     env.update({key: str(value) for key, value in runtime_paths(root).items()})
     env.update({
@@ -232,6 +351,8 @@ def environment(root: Path, config: dict | None = None) -> dict[str, str]:
         env["TMPDIR"] = str(cache)
     else:
         env["NODE_OPTIONS"] = "--require " + json.dumps(str(root / ".studio/windows_node.cjs"), ensure_ascii=False)
+    if readonly_temp is not None:
+        env.update({key: str(cache) for key in ("TMPDIR", "HYPERFRAMES_EXTRACT_CACHE_DIR", "PUPPETEER_CACHE_DIR")})
     env["FFMPEG_PATH"] = env["HYPERFRAMES_FFMPEG_PATH"]
     env["FFPROBE_PATH"] = env["HYPERFRAMES_FFPROBE_PATH"]
     for key in ("work_root", "asset_root"):
@@ -319,17 +440,21 @@ def doctor(root: Path, env: dict[str, str]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     root = Path(__file__).resolve().parent.parent
-    with command_lock(root, shared=True):
+    readonly = readonly_argv(argv)
+    with command_lock(root, shared=True, create=not readonly):
         if (root / ".studio/.runtime/deploy-pending.json").exists():
             raise ValueError("An update is incomplete; recover it with the verified package installer before running tools")
-        env = environment(root)
-        if argv == ["doctor"]:
-            result = doctor(root, env)
-            print(json.dumps(result, indent=2))
-            return int(any(value == "not-installed" or isinstance(value, dict) and value["status"] != "available"
-                           for value in result["checks"].values()))
-        return subprocess.call([sys.executable, *(["-I"] if read_json(root / ".release.json").get("target") == "darwin-arm64" else []),
-                                "-B", str(root / ".studio/work.py"), *(argv or ["--help"])], env=env)
+        config = resolved_config(root)
+        temp = readonly_tempdir(readonly_protected_roots(root, config)) if readonly else nullcontext()
+        with temp as directory:
+            env = environment(root, config, readonly_temp=directory)
+            if argv == ["doctor"]:
+                result = doctor(root, env)
+                print(json.dumps(result, indent=2))
+                return int(any(value == "not-installed" or isinstance(value, dict) and value["status"] != "available"
+                               for value in result["checks"].values()))
+            return subprocess.call([sys.executable, *(["-I"] if read_json(root / ".release.json").get("target") == "darwin-arm64" else []),
+                                    "-B", str(root / ".studio/work.py"), *(argv or ["--help"])], env=env)
 
 
 if __name__ == "__main__":

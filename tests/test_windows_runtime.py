@@ -22,6 +22,70 @@ seed_spec.loader.exec_module(seed)
 
 
 class WindowsRootTest(unittest.TestCase):
+    def test_readonly_argv_only_accepts_exact_contract_shapes(self):
+        bound = ['--work', 'test-work', '--variant', '版-1']
+        accepted = [
+            ['doctor'], ['root', 'show', '--json'], ['status', '--json'], ['list', '--json'], ['current', '--json'],
+            ['design', 'root', '--json'], ['design', 'list', '--json'], ['design', 'validate', '--json'],
+            ['design', 'validate', 'card.v2-1', '--json'],
+            ['component', 'list', '--audit', '--query', 'two words', '--kind', 'module', '--ratio', '9:16',
+             '--tag', 'test', '--broll-role', 'hook', '--recommendation', 'pending', '--asset-layer',
+             'building-block', '--include-references', '--design', 'card', '--json'],
+            ['component', 'trace', '--design', 'card', '--account', 'account', '--json'],
+            ['component', 'trace', '--json'],
+            *[bound + suffix for suffix in (['status', '--json'], ['workflow', 'show', '--json'],
+                ['workflow', 'stage', 'plan', '--json'], ['script', 'text'], ['plan', 'check', '--json'],
+                ['component', 'verify', '--json'])],
+        ]
+        rejected = [
+            ['root', 'show'], ['--json', 'root', 'show'], ['doctor', '--json'], ['status', '--json', '--json'],
+            ['--context', 'default', 'status', '--json'], ['list', '--json', 'extra'], ['list', '--j'],
+            ['design', 'validate', 'Card', '--json'], ['design', 'validate', '../card', '--json'],
+            ['component', 'list', '--json'], ['component', 'list', '--audit', '--rebuild', '--json'],
+            ['component', 'list', '--audit', '--research-root', 'research', '--json'],
+            ['component', 'list', '--audit', '--audit', '--json'], ['component', 'list', '--audit', '--tag', '--json'],
+            ['component', 'list', '--audit', '--query', '--rebuild', '--json'],
+            ['component', 'list', '--audit', '--query', 'x', '--query', 'y', '--json'],
+            ['component', 'list', '--audit', '--query=x', '--json'],
+            ['component', 'trace', '--account', 'bad/account', '--json'],
+            ['component', 'trace', '--design', 'one', '--design', 'two', '--json'],
+            ['component', 'interface', 'card/asset', '--json'], ['component', 'verify', '--json'],
+            ['preview', 'diagnose', '--json'], ['text', 'check', '--json'],
+            *[bound + suffix for suffix in (['script', 'text', '--anchors'], ['script', 'text', '--json'],
+                ['workflow', 'stage', 'plan', '--skill', 'custom.md', '--json'],
+                ['workflow', 'stage', 'unknown', '--json'], ['workflow', 'show', '--json', 'extra'],
+                ['component', 'verify', 'card/asset', '--json'], ['component', 'verify', '--project', 'project', '--json'])],
+            *[['--work', identity, '--variant', 'sample', 'status', '--json']
+              for identity in ('', '-leading', 'a.b', 'a/b', 'x' * 129)],
+            ['--variant', 'sample', '--work', 'test', 'status', '--json'],
+        ]
+        for expected, cases in ((True, accepted), (False, rejected)):
+            for argv in cases:
+                with self.subTest(argv=argv):
+                    self.assertIs(expected, runtime.readonly_argv(argv))
+
+    def test_readonly_launch_cleans_temporary_directory_on_dispatch_errors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            root, _, _ = self.make_root(base)
+            with runtime.command_lock(root):
+                pass
+            def fail(*args, **kwargs):
+                env = kwargs.get('env') or args[1]
+                directory = Path(env['TMPDIR'])
+                self.assertEqual(base, directory.parent)
+                self.assertTrue(directory.is_dir())
+                raise OSError('dispatch failed')
+            with patch.object(runtime, '__file__', str(root / '.studio/windows_runtime.py')), \
+                    patch.dict(os.environ, {'TMPDIR': str(base)}):
+                for argv, target, name in ((['doctor'], runtime, 'doctor'),
+                                           (['root', 'show', '--json'], runtime.subprocess, 'call')):
+                    with self.subTest(argv=argv), patch.object(target, name, side_effect=fail) as dispatch:
+                        with self.assertRaisesRegex(OSError, 'dispatch failed'):
+                            runtime.main(argv)
+                        dispatch.assert_called_once()
+                        self.assertEqual([root], list(base.iterdir()))
+
     def make_root(self, base, *, review=False):
         root = base / "root with spaces \u6d4b\u8bd5"
         (root / ".studio/.runtime").mkdir(parents=True)

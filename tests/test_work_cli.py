@@ -55,6 +55,23 @@ class WorkCliTest(unittest.TestCase):
         work_id = self.invoke("new", title, "--workflow", "hyperframes_video")
         return work_id, WORK_CLI.locate_work(self.root, work_id)[0]
 
+    def test_root_show_without_json_still_takes_operation_locks(self):
+        from contextlib import nullcontext
+        with mock.patch('windows_runtime.file_lock', return_value=nullcontext()) as lock, redirect_stdout(io.StringIO()):
+            self.assertEqual(0, WORK_CLI.main(['root', 'show', '--json'], root=self.root))
+            lock.assert_not_called()
+            self.assertEqual(0, WORK_CLI.main(['root', 'show'], root=self.root))
+        self.assertEqual(['operations.lock', 'catalog.lock'], [call.args[0].name for call in lock.call_args_list])
+
+    def test_list_with_no_works_or_runtime_returns_empty_without_mkdir(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(0, WORK_CLI.main(['list', '--json'], root=root))
+            self.assertEqual([], json.loads(output.getvalue()))
+            self.assertEqual([], list(root.iterdir()))
+
     def test_explicit_missing_variant_never_falls_back_to_main(self):
         work_id, _ = self.new_work()
         result = self.invoke("--work", work_id, "--variant", "missing", "status", expected=2)

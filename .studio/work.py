@@ -194,9 +194,13 @@ def read_json(path: Path) -> dict[str, Any]:
 
 def read_frontmatter(path: Path) -> dict[str, Any]:
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise HarnessError(f"Cannot read {path}: {exc}") from exc
+    return parse_frontmatter(path, text.splitlines())[0]
+
+
+def parse_frontmatter(path: Path, lines: list[str]) -> tuple[dict[str, Any], int]:
     if not lines or lines[0] != "---":
         raise HarnessError(f"Missing JSON front matter in {path}")
     try:
@@ -206,19 +210,26 @@ def read_frontmatter(path: Path) -> dict[str, Any]:
         raise HarnessError(f"Invalid JSON front matter in {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise HarnessError(f"Expected an object in {path} front matter")
-    return data
+    return data, end
 
 
 def document_body(path: Path) -> str:
     read_frontmatter(path)
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    return frontmatter_body(path.read_text(encoding="utf-8"))
+
+
+def frontmatter_body(text: str) -> str:
+    lines = text.splitlines(keepends=True)
     end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
     return "".join(lines[end + 1:])
 
 
 def script_text(path: Path, *, anchors: bool = False) -> str:
+    return script_narration(document_body(path), anchors=anchors)
+
+
+def script_narration(body: str, *, anchors: bool = False) -> str:
     """Extract narration only; planning indexes never reach reading or alignment input."""
-    body = document_body(path)
     start, end = "<!-- scene-index:start -->", "<!-- scene-index:end -->"
     if start in body or end in body:
         if body.count(start) != 1 or body.count(end) != 1 or body.index(start) > body.index(end):
@@ -1573,7 +1584,6 @@ def command_current(root: Path, args: argparse.Namespace) -> None:
 
 
 def command_list(root: Path, args: argparse.Namespace) -> None:
-    ensure_roots(root)
     rows = list_work_rows(root)
     if getattr(args, "archived", False):
         rows = [row for row in rows if row["location"] == "archive"]
@@ -2799,17 +2809,23 @@ def workflow_for(variant: Path, state: dict) -> dict:
     return workflow_config.resolve(read_frontmatter(variant.parent.parent / 'WORK.md'), state)
 
 
-def confirmed_input(variant: Path, state: dict, stage: str) -> bool:
-    path = input_path(variant, 'SCRIPT.md') if stage == 'script' else variant / 'ANIMATION_PLAN.md'
+def confirmed_input(variant: Path, state: dict, stage: str, *, snapshot=None) -> bool:
+    path = (snapshot[0] if snapshot is not None else
+            input_path(variant, 'SCRIPT.md') if stage == 'script' else variant / 'ANIMATION_PLAN.md')
     owner = read_frontmatter(variant.parent.parent / 'WORK.md') if stage == 'script' else state
     key = path.relative_to(variant.parent.parent).as_posix()
     record = owner.get('confirmations', {}).get(key)
-    return bool(record and record.get('sha256') == file_sha256(path)
-                and record.get('revision') == read_frontmatter(path).get('revision'))
+    if not record:
+        return False
+    if snapshot is not None:
+        _, digest, revision = snapshot
+        return record.get('sha256') == digest and record.get('revision') == revision
+    return record.get('sha256') == file_sha256(path) and record.get('revision') == read_frontmatter(path).get('revision')
 
 
-def script_confirmation(variant: Path, state: dict) -> bool:
-    return workflow_for(variant, state)['values']['human_confirmation']['script'] and not confirmed_input(variant, state, 'script')
+def script_confirmation(variant: Path, state: dict, *, snapshot=None) -> bool:
+    return (workflow_for(variant, state)['values']['human_confirmation']['script']
+            and not confirmed_input(variant, state, 'script', snapshot=snapshot))
 
 
 def plan_confirmation(root: Path, variant: Path, state: dict) -> bool:
@@ -5071,6 +5087,29 @@ def command_workflow_advance(root: Path, args: argparse.Namespace) -> None:
     print_result(root, args, {'stage': args.stage, **record, 'status': 'unchanged' if unchanged else 'advanced'})
 
 
+def script_sha256_arg(value: str) -> str:
+    if not re.fullmatch(r'[0-9a-f]{64}', value):
+        raise argparse.ArgumentTypeError('expected 64 lowercase hexadecimal characters')
+    return value
+
+
+def require_script_sha256(actual: str, expected: str | None) -> None:
+    if expected is not None and actual != expected:
+        raise HarnessError('Script SHA-256 mismatch; use the digest of the current script text')
+
+
+def preflight_tts_script(root: Path, args: argparse.Namespace) -> None:
+    if not args.work_override or not args.variant_override:
+        raise HarnessError('TTS requires explicit --work and --variant')
+    work, _ = selected_work(root, args)
+    variant, _ = selected_variant(root, work, args)
+    try:
+        text = script_text(input_path(variant, 'SCRIPT.md'))
+    except OSError as error:
+        raise HarnessError('TTS input/output failed; check the selected local files and permissions') from error
+    require_script_sha256(hashlib.sha256(text.encode('utf-8')).hexdigest(), args.script_sha256)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="work", description="Local creative Work lifecycle")
     parser.add_argument('--context', default=os.environ.get('HYPERFRAMES_CONTEXT', 'default'),
@@ -5312,6 +5351,8 @@ def build_parser() -> argparse.ArgumentParser:
     speech_commands = speech.add_subparsers(dest='tts_command', required=True)
     generate = speech_commands.add_parser('generate')
     generate.add_argument('--config', help='TTS provider configuration JSON; default Volcengine')
+    generate.add_argument('--script-sha256', type=script_sha256_arg, metavar='HEX64',
+                          help='Require the SHA-256 of current script text without the trailing newline')
     generate.add_argument('--anchor', action='append', help='Generate only these Script anchors; omission generates all')
     generate.set_defaults(handler=command_tts)
     batch = speech_commands.add_parser('import-batch', help='Validate external batch results and build a complete speech candidate')
@@ -5638,7 +5679,10 @@ def store_exclusive(args: argparse.Namespace) -> bool:
 @contextmanager
 def operation_lock(root: Path, args: argparse.Namespace):
     """Parallel Works: the store lock is shared except for store-wide changes; writers exclude per Work/Variant."""
-    from windows_runtime import file_lock
+    from windows_runtime import file_lock, readonly_argv
+    if readonly_argv(getattr(args, 'raw_argv', ())):
+        yield
+        return
     if (args.command in {'list', 'current', 'find', 'status'}
             or args.command == 'exports' and args.exports_command == 'reindex' and not args.apply
             or args.command == 'storage' and args.storage_command == 'plan'
@@ -5679,7 +5723,9 @@ def operation_lock(root: Path, args: argparse.Namespace):
 
 
 def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(raw_argv)
+    args.raw_argv = tuple(raw_argv)
     target_root = (root or repo_root()).resolve()
     try:
         with work_context.command(runtime_root(target_root), args.context):
@@ -5721,6 +5767,8 @@ def execute_command(target_root: Path, args: argparse.Namespace) -> int:
                     and not os.environ.get("HYPERFRAMES_AI_ASSET_REVIEW_ROOT")
                     or args.command == "request" and args.request_command not in {"freeze", "export", "feedback"}):
                 raise HarnessError("Review forbids production acceptance, installation and lifecycle promotion")
+        if args.command == 'tts' and args.tts_command == 'generate' and getattr(args, 'script_sha256', None) is not None:
+            preflight_tts_script(target_root, args)
         with operation_lock(target_root, args):
             args.handler(target_root, args)
         if (args.command in {"new", "successor", "name", "wait", "resume", "park", "archive", "reopen", "finalize", "use"}

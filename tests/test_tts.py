@@ -370,6 +370,41 @@ class TTSTests(unittest.TestCase):
                                candidate=result['id'], alignment='alignment.json')
         return api, args, project
 
+    def test_generate_provider_segments_come_from_the_checked_script_snapshot(self):
+        api, args, _ = self.adoption_fixture()
+        script = self.variant / 'SCRIPT.md'
+        # Exercise the confirmation receipt as well as universal newline normalization.
+        original = script.read_text().replace('approved', 'pending').replace('\n', '\r\n').encode('utf-8')
+        script.write_bytes(original)
+        owner = self.work / 'WORK.md'
+        metadata = work_api.read_frontmatter(owner)
+        metadata['confirmations'] = {'variants/main/SCRIPT.md': {'sha256': tts.digest(original), 'revision': 1}}
+        owner.write_text('---\n' + json.dumps(metadata) + '\n---\n')
+        args.tts_command = 'generate'
+        args.script_sha256 = tts.digest(work_api.script_text(script).encode('utf-8'))
+        config = self.root / 'alternate-provider.json'
+        config.write_text(json.dumps({**self.config, 'model': 'fresh-fixture'}))
+        args.config = str(config)
+        args.anchor = ['P001']
+        received = []
+        original_config = work_tts.generation_config
+        original_provider = tts.script_provider
+
+        def replace_after_read(*parameters):
+            script.write_bytes(original.replace('猫'.encode(), '狗'.encode()))
+            return original_config(*parameters)
+
+        def provider(request, command, directory):
+            received.append(request['text'])
+            return original_provider(request, command, directory)
+
+        with mock.patch.object(work_tts, 'generation_config', side_effect=replace_after_read), \
+                mock.patch.object(tts, 'script_provider', side_effect=provider):
+            with self.assertRaisesRegex(ValueError, 'Script changed during synthesis'):
+                work_tts.command(self.root, args, api)
+        self.assertEqual(['猫'], received)
+        self.assertIn('狗', script.read_text())
+
     def test_adoption_carries_frozen_reference_memory_to_the_new_plan_revision(self):
         api, args, _ = self.adoption_fixture()
         memory = work_api.visual_memory
