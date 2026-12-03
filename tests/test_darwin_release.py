@@ -118,3 +118,58 @@ class DarwinReleaseTests(unittest.TestCase):
     def test_source_runtime_paths_do_not_require_release_manifest(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(runtime.sys, 'platform', 'darwin'):
             self.assertEqual(Path(temp) / 'runtime/node/node', runtime.runtime_paths(Path(temp))['HYPERFRAMES_NODE'])
+
+
+class DeployRootLinkTests(unittest.TestCase):
+    def deploy(self, root, output):
+        args = type('Args', (), {'root': str(root), 'keep': 1, 'personal_source': None, 'config': None,
+                                 'output_dir': output, 'include': [], 'full': False, 'runtime_cache': None})()
+        with patch.object(release.sys, 'platform', 'darwin'), patch.object(release.platform, 'machine', return_value='arm64'):
+            return release.deploy_darwin(args)
+
+    def test_linked_roots_name_the_physical_root_before_building(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            real = base / 'real' / 'magic-video'
+            real.mkdir(parents=True)
+            (base / 'link').symlink_to(base / 'real', target_is_directory=True)
+            (base / 'root-link').symlink_to(real, target_is_directory=True)
+            for root in (base / 'link' / 'magic-video', base / 'root-link'):
+                with self.subTest(root=root):
+                    output = base / f'out-{root.name}'
+                    with self.assertRaises(ValueError) as caught:
+                        self.deploy(root, output)
+                    self.assertIn('Links are not allowed', str(caught.exception))
+                    self.assertIn(f'use the physical root {real}', str(caught.exception))
+                    self.assertFalse(output.exists())
+
+    def test_unresolvable_roots_keep_the_original_error(self):
+        def refuse(parent, name):
+            raise ValueError(f'Links are not allowed: {parent}')
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            (base / 'loop').symlink_to(base / 'loop')
+            for root in (base / 'missing' / 'magic-video', base / 'loop' / 'magic-video'):
+                with self.subTest(root=root), self.assertRaises(ValueError) as caught:
+                    release.checked_root(refuse, root)
+                self.assertEqual(f'Links are not allowed: {root.parent}', str(caught.exception))
+
+    def test_checked_root_passes_other_errors_and_unlinked_paths_through(self):
+        def unsafe(parent, name):
+            raise ValueError(f'Unsafe managed path: {name}')
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            physical = base / 'magic-video'
+            physical.mkdir()
+            with self.assertRaises(ValueError) as caught:
+                release.checked_root(unsafe, physical)
+            self.assertEqual('Unsafe managed path: magic-video', str(caught.exception))
+
+            def refuse(parent, name):
+                raise ValueError(f'Links are not allowed: {parent / name}')
+
+            with self.assertRaises(ValueError) as caught:
+                release.checked_root(refuse, physical)
+            self.assertEqual(f'Links are not allowed: {physical}', str(caught.exception))

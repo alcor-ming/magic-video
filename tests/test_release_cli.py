@@ -484,5 +484,77 @@ class ReleaseCliTest(unittest.TestCase):
                 RELEASE.stage_runtime(root, root / "cache")
 
 
+class ReleaseEnvironmentTest(unittest.TestCase):
+    def fake_repo(self, base: Path, *, python: bool = True, executable: bool = True) -> Path:
+        repo = base / "repo"
+        for name in ("acorn", "esbuild"):
+            (repo / ".studio/.runtime/dependency-parser/node_modules" / name).mkdir(parents=True)
+        if python:
+            interpreter = repo / ".venv/bin/python"
+            interpreter.parent.mkdir(parents=True)
+            interpreter.write_text("#!/bin/sh\n")
+            interpreter.chmod(0o755 if executable else 0o644)
+        return repo
+
+    def test_reexec_target_only_for_old_python_on_macos(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = self.fake_repo(Path(temporary))
+            with mock.patch.object(RELEASE, "REPO", repo):
+                self.assertEqual(repo / ".venv/bin/python", RELEASE.reexec_target("darwin", (3, 9, 6), {}))
+                self.assertIsNone(RELEASE.reexec_target("linux", (3, 9, 6), {}))
+                self.assertIsNone(RELEASE.reexec_target("darwin", (3, 12, 0), {}))
+                self.assertIsNone(RELEASE.reexec_target("darwin", (3, 9, 6), {RELEASE.REEXEC_ENV: "1"}))
+                self.assertIsNone(RELEASE.reexec_target("darwin", (3, 9, 6), {RELEASE.REEXEC_ENV: ""}))
+                with mock.patch.object(Path, "is_file", side_effect=PermissionError("denied")):
+                    self.assertIsNone(RELEASE.reexec_target("darwin", (3, 9, 6), {}))
+                with mock.patch.object(RELEASE.os, "access", side_effect=OSError("denied")):
+                    self.assertIsNone(RELEASE.reexec_target("darwin", (3, 9, 6), {}))
+
+    def test_reexec_target_requires_executable_interpreter(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            for repo in (self.fake_repo(base / "plain", executable=False), self.fake_repo(base / "none", python=False)):
+                with self.subTest(repo=repo), mock.patch.object(RELEASE, "REPO", repo):
+                    self.assertIsNone(RELEASE.reexec_target("darwin", (3, 9, 6), {}))
+
+    def test_entry_reexecs_with_forwarded_arguments(self):
+        target = Path("/fixture/.venv/bin/python")
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(RELEASE, "reexec_target", return_value=target), \
+                mock.patch.object(RELEASE.sys, "argv", ["release", "deploy", "--root", "/r"]), \
+                mock.patch.object(RELEASE.os, "execv") as execv, \
+                mock.patch.object(RELEASE, "main", return_value=0):
+            os.environ.pop(RELEASE.REEXEC_ENV, None)
+            RELEASE.entry()
+            execv.assert_called_once_with(target, [str(target), str(Path(RELEASE.__file__).resolve()), "deploy", "--root", "/r"])
+            self.assertEqual("1", os.environ.get(RELEASE.REEXEC_ENV))
+
+    def test_entry_falls_back_to_main_when_exec_fails(self):
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(RELEASE, "reexec_target", return_value=Path("/fixture/python")), \
+                mock.patch.object(RELEASE.os, "execv", side_effect=OSError("exec format error")), \
+                mock.patch.object(RELEASE, "main", return_value=7) as main:
+            os.environ.pop(RELEASE.REEXEC_ENV, None)
+            self.assertEqual(7, RELEASE.entry())
+            main.assert_called_once_with()
+            self.assertNotIn(RELEASE.REEXEC_ENV, os.environ)
+
+    def test_check_env_adds_preview_tools_on_macos_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = self.fake_repo(Path(temporary))
+            preview = repo / ".studio/.runtime/macos-preview/bin"
+            preview.mkdir(parents=True)
+            with mock.patch.object(RELEASE, "REPO", repo), mock.patch.dict(os.environ, {"PATH": "/usr/bin"}):
+                with mock.patch.object(RELEASE.sys, "platform", "darwin"):
+                    self.assertEqual([str(preview), "/usr/bin"], RELEASE.check_env()["PATH"].split(os.pathsep))
+                with mock.patch.object(RELEASE.sys, "platform", "linux"):
+                    self.assertEqual("/usr/bin", RELEASE.check_env()["PATH"])
+            with mock.patch.object(RELEASE, "REPO", repo), mock.patch.dict(os.environ, {}, clear=False), \
+                    mock.patch.object(RELEASE.sys, "platform", "darwin"):
+                os.environ.pop("PATH", None)
+                self.assertEqual([str(preview), *os.defpath.split(os.pathsep)],
+                                 RELEASE.check_env()["PATH"].split(os.pathsep))
+
+
 if __name__ == "__main__":
     unittest.main()

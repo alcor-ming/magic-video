@@ -12,6 +12,11 @@ macOS 使用 `release deploy` 生成 `darwin-arm64` 本地包并安装到指定�
 按 npm 锁 `npm ci --ignore-scripts` 安装的目录，以及锁定的官方 mac-arm64 浏览器 ZIP。
 准备器只生成缓存 ZIP 和哈希锁；检查锁与版本后再部署。依赖版本不随部署自动升级。
 
+干净检出第一次部署前，先运行 `dev-macos setup` 准备 `.studio/.runtime/macos-preview`
+（含 ffmpeg/ffprobe），再用 Python 3.11+（如仓库 `.venv/bin/python`）运行
+`.studio/prepare_windows_runtime.py dev-parser` 生成 `.studio/.runtime/dependency-parser`；
+部署前的测试关需要这两项。
+
 ```sh
 python3 release check-personal --personal-source /absolute/path/magic-video-personal
 python3 release deploy --root /absolute/path/magic-video \
@@ -21,6 +26,10 @@ cd /absolute/path/magic-video
 ./work doctor
 ./work --help
 ```
+
+- `--root` 必须是物理路径：路径上任一级是链接都会被拒绝；能解析出物理路径时，报错会直接给出。
+- 在 macOS 上用低于 3.11 的 Python 运行 `release` 时，会自动换用仓库 `.venv/bin/python` 重新执行。
+- macOS 上的测试关会把 `.studio/.runtime/macos-preview/bin` 放到 `PATH` 最前，ffmpeg/ffprobe 来自这里。
 
 首次配置提供绝对 `work_root`、`asset_root`、`design_root` 与 `asset_source_roots`；
 `work_root/works` 必须已存在。日常配置保存在部署根 `.studio/.runtime/local.json`，

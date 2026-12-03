@@ -23,6 +23,7 @@ import uuid
 
 
 REPO = Path(__file__).resolve().parent
+REEXEC_ENV = "MAGIC_VIDEO_RELEASE_REEXEC"
 RUNTIME_LOCK = REPO / "windows-runtime.lock.json"
 LOCAL_SKILLS = {
     "dbs": "16ed0c495f08595317e5ff7dd4105a624fb8681b8ab999c1121570c36a08fccb",
@@ -143,7 +144,27 @@ def check_env() -> dict:
     # Frozen source packages have no node_modules; reuse installed WSL test dependencies.
     env["NODE_PATH"] = os.pathsep.join([str(REPO / ".studio/parser/node_modules"),
                                       str(REPO / "node_modules"), env.get("NODE_PATH", "")])
+    # macOS checks need the ffmpeg/ffprobe that `dev-macos setup` binds for the preview runtime.
+    preview_bin = REPO / ".studio/.runtime/macos-preview/bin"
+    if sys.platform == "darwin" and preview_bin.is_dir():
+        env["PATH"] = os.pathsep.join([str(preview_bin), env.get("PATH") or os.defpath])
     return env
+
+
+def checked_root(safe, root: Path) -> None:
+    """Reject linked deployment roots; name the physical root when it resolves cleanly."""
+    try:
+        safe(root.parent, root.name)
+    except ValueError as exc:
+        if not str(exc).startswith("Links are not allowed"):
+            raise
+        try:
+            physical = root.resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise exc from None
+        if physical == root:
+            raise
+        raise ValueError(f"{exc}; use the physical root {physical}") from exc
 
 
 def release_checks(root: Path, *, packaged: bool = False) -> None:
@@ -925,7 +946,7 @@ def deploy_windows(args) -> dict:
     root = Path(run("wslpath", "-u", args.root, capture=True))
     sys.path.insert(0, str(REPO / ".studio"))
     from root_deploy import safe
-    safe(root.parent, root.name)
+    checked_root(safe, root)
     target = run("wslpath", "-w", str(root), capture=True)
     target_key = hashlib.sha256(target.casefold().encode()).hexdigest()[:16]
     parent = args.output_dir.resolve() / "deployments" / target_key
@@ -1060,7 +1081,7 @@ def deploy_darwin(args) -> dict:
     personal_source = args.personal_source.resolve() if args.personal_source else None
     sys.path.insert(0, str(REPO / ".studio"))
     from root_deploy import safe, preflight
-    safe(root.parent, root.name)
+    checked_root(safe, root)
     target = str(root)
     parent = args.output_dir.resolve() / "deployments" / hashlib.sha256(target.casefold().encode()).hexdigest()[:16]
     # Build artifacts must never become installed user content or contain the destination.
@@ -1156,5 +1177,30 @@ def main(arguments: list[str] | None = None) -> int:
     return 0
 
 
+def reexec_target(platform: str | None = None, version: tuple | None = None, environ=None) -> Path | None:
+    """The repo interpreter to re-run under when macOS starts release on Python older than 3.11."""
+    platform = sys.platform if platform is None else platform
+    version = sys.version_info if version is None else version
+    environ = os.environ if environ is None else environ
+    if platform != "darwin" or tuple(version[:2]) >= (3, 11) or REEXEC_ENV in environ:
+        return None
+    python = REPO / ".venv/bin/python"
+    try:
+        return python if python.is_file() and os.access(python, os.X_OK) else None
+    except OSError:
+        return None
+
+
+def entry() -> int:
+    python = reexec_target()
+    if python is not None:
+        os.environ[REEXEC_ENV] = "1"
+        try:
+            os.execv(python, [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
+        except OSError:
+            os.environ.pop(REEXEC_ENV, None)
+    return main()
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(entry())
