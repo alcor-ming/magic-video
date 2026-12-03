@@ -21,7 +21,7 @@
 - 实际视频或音频是时间轴权威，`SCRIPT.md` 是批准文案真源。
 - 区分三类时间：SCRIPT Scene 索引只给规划预算；正式音频与 `section_map.json` 保存实测时间；工程时间线决定画面实际出现与持续。Plan 只记录时间依据和必要节奏意图，不维护另一份精确时间表。
 - 对齐 JSON 必须保留每个非空白字符的 `characters[]`；有发音的字符包含 `start`、`end`，未对齐标点显式标记为 `aligned: false`。
-- `section_map.json` 继续表达 Script Anchor 的语义分段，但边界从字级时间证据聚合，不得丢弃或覆盖原始 `characters[]`。
+- `section_map.json` 继续表达 Script Anchor 的语义分段，但边界从字级时间证据聚合，不得丢弃或覆盖原始 `characters[]`；新采用的分段另记 `char_start`/`char_end`（在口播字符中的半开区间），供 Plan 按 Anchor 定位 cue。
 - 自然口语差异继续执行；改变事实、论点、段落结构或 Scene 映射时暂停。
 - 需要重新说出口的正文修改会使对应 Recording、Section Map 与引用画面失效；仅同步受影响 Scene 及必要衔接。旧 Accepted Draft 保持不变，新 Draft / Final 仍须经过现有适用性与快照校验。
 

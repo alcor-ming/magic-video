@@ -286,5 +286,18 @@ class AppearanceRebindTest(unittest.TestCase):
         self.assertEqual((Path(appearance.__file__).parent / "runtime/appearance.js").read_bytes(), runtime.read_bytes())
 
 
+    def test_previous_cues_runtime_upgrades_with_explicit_flag(self):
+        runtime = self.variant / "project/runtime/cues.js"
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        runtime.write_text("cues.js before anchor queries")
+        file_sha256 = cli.file_sha256
+        previous = "ea47be2cb7f25d452d50d58eaa2341337297aa4673da41fd5af9a0e779fc47c6"
+        self.assertIn(previous, appearance_rebind.KNOWN_CUE_RUNTIMES)
+        with patch.object(cli, "file_sha256", side_effect=lambda path: previous if Path(path) == runtime else file_sha256(path)):
+            with self.assertRaisesRegex(appearance.AppearanceError, "upgrade-runtime"):
+                self.update("--apply")
+            self.assertTrue(self.update("--apply", "--upgrade-runtime")["runtime_upgrade"])
+        self.assertEqual((Path(appearance.__file__).parent / "runtime/cues.js").read_bytes(), runtime.read_bytes())
+
 if __name__ == "__main__":
     unittest.main()

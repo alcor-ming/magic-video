@@ -186,3 +186,56 @@ class CapabilitiesTest(unittest.TestCase):
             args = SimpleNamespace(account=None, captions=None, apply=False, upgrade_runtime=False)
             report = appearance_rebind.rebind(self.root, self.root, self.root / 'variant', state, args, api)
         self.assertEqual('preview', report['status'])
+
+
+class StoryboardCapabilityTest(unittest.TestCase):
+    def caps(self, **changes):
+        caps = designs.legacy_capabilities('explainer')
+        caps.update({'checks': ['director'], **changes})
+        return caps
+
+    def test_storyboard_is_optional_and_strict(self):
+        self.assertNotIn('storyboard', designs.legacy_capabilities('explainer'))
+        for storyboard in ({'enabled': True}, {'enabled': True, 'start_roles': ['B', 'A']}, {'enabled': False}):
+            with self.subTest(storyboard=storyboard):
+                designs.validate_capabilities(self.caps(rolls=False, storyboard=storyboard))
+        bad = [dict(rolls=True, storyboard={'enabled': False}),
+               dict(rolls=False, storyboard={'enabled': False, 'start_roles': ['A']}),
+               dict(rolls=False, storyboard={'enabled': True, 'start_roles': []}),
+               dict(rolls=False, storyboard={'enabled': True, 'start_roles': None}),
+               dict(rolls=False, storyboard={'enabled': False, 'start_roles': None}),
+               dict(rolls=False, storyboard={'enabled': True, 'start_roles': 'A'}),
+               dict(rolls=False, storyboard={'enabled': True, 'start_roles': [{}]}),
+               dict(rolls=False, storyboard={'enabled': True, 'start_roles': [[]]}),
+               dict(rolls=False, storyboard={'enabled': True, 'start_roles': ['A', 'A']}),
+               dict(rolls=False, storyboard={'enabled': True, 'start_roles': ['C']}),
+               dict(rolls=False, storyboard={'enabled': 'yes'}),
+               dict(rolls=False, storyboard={'enabled': True, 'extra': 1}),
+               dict(rolls=False, checks=[], storyboard={'enabled': True}),
+               dict(rolls=False, unknown=True)]
+        for changes in bad:
+            with self.subTest(changes=changes), self.assertRaises(designs.DesignError):
+                designs.validate_capabilities(self.caps(**changes))
+
+    def test_policy_defaults_follow_rolls(self):
+        self.assertEqual({'enabled': True, 'start_roles': ['A']}, designs.storyboard_policy(self.caps(rolls=True)))
+        self.assertEqual({'enabled': False, 'start_roles': []}, designs.storyboard_policy(self.caps(rolls=False)))
+        self.assertEqual({'enabled': True, 'start_roles': ['A', 'B']},
+                         designs.storyboard_policy(self.caps(rolls=False, storyboard={'enabled': True, 'start_roles': ['A', 'B']})))
+
+    def test_storyboard_needs_ab_subjects_and_density_thresholds_are_positive(self):
+        card = designs._skeleton('board', 'design')
+        card['capabilities'].update(rolls=False, checks=['director'], storyboard={'enabled': True})
+        designs._validate_card('board', card, strict=True)
+        for subjects in ({}, {'A': {'primary': '', 'secondary': ''}}, {'A': {'primary': ''}, 'B': {'primary': '', 'secondary': ''}}):
+            with self.subTest(subjects=subjects), self.assertRaisesRegex(designs.DesignError, 'subjects'):
+                designs._validate_card('board', {**card, 'subjects': subjects}, strict=True)
+        free = designs._skeleton('free', 'design')
+        free['capabilities']['rolls'] = False
+        del free['subjects']
+        designs._validate_card('free', free, strict=True)
+        free['thresholds'] = {**free['thresholds'], 'max_screen_texts': 3, 'max_chars_per_text': 12}
+        designs._validate_card('free', free, strict=True)
+        for value in (0, -1, 1.5, True):
+            with self.subTest(value=value), self.assertRaises(designs.DesignError):
+                designs._validate_card('free', {**free, 'thresholds': {**free['thresholds'], 'max_screen_texts': value}}, strict=True)

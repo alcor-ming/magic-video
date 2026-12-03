@@ -29,7 +29,7 @@
 - **开一次预览**：`preview open current --no-open`，整段工作期间保持开着；改源后 Studio 一般会自动重载，没重载时按下面「无效采样」处理。
 - **取帧**：`preview diagnose current --range <段起> <段止> --frames`。要定点看，用 `--times a,b,c` 代替步长网格（每轮 ≤ 20 帧）。报告里：
   - `frames.directory` 下的 PNG 逐张用读图工具看；
-  - `determinism` 是 `--times` 每个时刻经「0 → 片尾 → 该时刻」重 seek 后的像素比对，必须全部 `identical: true`，不一致的会另存 `-reseek.png`；
+  - `determinism` 是 `--times` 每个时刻经「0 → 片尾 → 该时刻」重 seek 后的像素比对：每个请求时刻都要有条目，且全部 `within_tolerance: true` 才算通过（报告的 `determinism_ok` 即此判定）；有差异的条目用 `reseek` 指向另存的重采图，供人工核对；`identical: null` 且 `detail: initial_screenshot_missing` 的条目判失败，需重采。报告条目没有 `within_tolerance` 字段时（旧工具），每个请求时刻都必须有条目且 `identical: true` 才算通过；
   - `stage.findings`（`stage_empty` / `stage_sparse`）、`still`、`css_contract`、`engineering` 只覆盖本段的 Scene；`scope` 写明实际范围。
 - **预算**：每段最多 3 轮「改 → 取帧 → 看」；第 3 轮仍有问题，写进交付说明未处理项交给主控，不再盲改。
 - **无效采样不算一轮**：`sampling.ready` 为 0（报告带 `hint`），或报 `detached Frame`、Studio 重载，先 `preview stop`、再 `preview open` 一次，然后重跑；连续两次无效就停下报告，不扩大排查。

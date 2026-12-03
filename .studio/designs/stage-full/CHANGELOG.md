@@ -1,5 +1,6 @@
 # stage-full CHANGELOG
 
+- v14（2026-12-02）：`stages/draft.md` 的重 seek 判据由逐字节相同改为容差内：每个 `--times` 时刻都要有条目且 `within_tolerance: true`，差异条目以 `reseek` 指向重采图；旧工具的报告没有 `within_tolerance` 时仍按全部 `identical: true` 判定。报告新增 `within_tolerance`、`max_delta`、`diff_ratio`、`reseek` 与 `determinism_ok`。capabilities、积木与示例行为不变。
 - v13（2026-11-23）更新 A/B-roll 编排与主体默认值，明确分镜索引、Rolls 接线及三种文字落点。
 - v12（2026-11-21）：文字归属文档按世界里、页面里或屏幕上的落点改写，A1 与阅读保护引用通用规范；同步 Plan 说明、主体描述与文档摘要。capabilities、积木参数、运行时与示例行为不变。
 - v11（2026-10-30）：声音工具移出公开仓。删去 Plan `sound` 块与 `sound build`、`generate-sfx`、`import-bgm` 的引用；音轨以 `data-audio-role="stem"` 放进工程，`sfx.*` / `bgm.*` 配置字段不变。

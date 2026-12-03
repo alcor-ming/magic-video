@@ -205,7 +205,7 @@ work design compare my-stage
 work --work <Work-ID> --variant <Variant-ID> variant design-update
 ```
 
-新设计卡以 `capabilities` 描述能力，不必填写 `mode`：`layers.required/optional` 声明 background/stage/overlay/text；`rolls` 决定是否安装公开 Rolls 与 B-roll 镜头运行时（为 true 时需声明 `subjects`，挂载时必须提供 A 的 `text` 宿主）；`bindings` 分别声明 theme/background/motion 的 required/optional/none；`checks` 选择已注册的检查，`research_template` 和 `plan_template` 优先读取卡内同名模板，再使用工具默认模板。字幕默认值只读 `defaults.captions.enabled`。3.7.0 的七列分镜检查只在 `director` 和 `rolls` 都开启时运行，详见 [Plan 合同](.studio/spec/visual-design.md#plan-检查)。
+新设计卡以 `capabilities` 描述能力，不必填写 `mode`：`layers.required/optional` 声明 background/stage/overlay/text；`rolls` 决定是否安装公开 Rolls 与 B-roll 镜头运行时（为 true 时需声明 `subjects`，挂载时必须提供 A 的 `text` 宿主）；`bindings` 分别声明 theme/background/motion 的 required/optional/none；`checks` 选择已注册的检查，`research_template` 和 `plan_template` 优先读取卡内同名模板，再使用工具默认模板。字幕默认值只读 `defaults.captions.enabled`。3.7.0 的七列分镜检查在 `director` 开启且分镜开启时运行：可选的 `capabilities.storyboard` `{enabled, start_roles?}` 把分镜与 `rolls` 分开（省略时随 `rolls`；`start_roles` 可写 `["A","B"]` 允许 Scene 从 B1 起；开启分镜或 `rolls` 都要求 `subjects` 含 A、B 两组主体），`thresholds` 可另写非阻断的 `max_screen_texts`、`max_chars_per_text`。详见 [Plan 合同](.studio/spec/visual-design.md#plan-检查)。
 
 `optional` 继承账户但允许留空，`none` 不继承账户但允许显式选择；两张内置舞台卡的三个绑定均为 optional。`bindings.motion` 只对旧锁有意义（账号级 Motion 已退役，新 Work 不再选动作槽）；`showcase stage/cast` 可由任意设计卡显式调用。旧卡、旧 Lock 和旧 Variant 仍按固定兼容映射读取，不原地改写。新外观 Lock 保存能力声明及其摘要，诊断只报告 required 层的缺失。
 
@@ -214,6 +214,8 @@ work --work <Work-ID> --variant <Variant-ID> variant design-update
 第三方代码来源固定需要本机 Git，使用 `work design source-add <https-repository-url> --commit <完整40位SHA>`，只缓存到用户卡根 `.sources/`，不执行上游脚本、不安装为卡、不配送。`source.json` 保存每个文件的摘要与许可文件线索；`unreviewed` 必须经过逐文件许可核对，不能当成可复用许可。卡中 `borrowed.json.assets.<asset>.source` 可记录 `kind: "external"`、`url`、`commit`，以及按来源路径索引的 `files`（每项含 `sha256`、`license`、`attribution`）。先缓存新 commit，再用 `work design compare <card> <asset> --commit <SHA>` 查看已借用文件的变化；工具不自动同步。提示词合集仅作来源参考，不使用此命令收录。
 
 设计卡可用 `fonts` 声明卡内字体和许可文件；第 4/5 层与 embedded 文字统一使用。引擎型 module 提供完整 `texts()`，独立 embedded 文字的 `text_type` 必须命中该资产的 `text_ownership.kinds`。Draft 固定清单，接受时对实际包含嵌入文字的 Scene 逐项传入 `--confirm-embedded <Scene>`，仅用于记录用户真实确认。格式和检查边界见 [文字合同](.studio/spec/broll-assets.md#非-dom-文字与字体)。
+
+`work --work <id> --variant <id> text check [--target current|plan-vNNN|draft-vNNN] [--json]` 在登记前用浏览器核对文字与字体闭包，只读、不建锁、不写报告；输出 `{ok, target, blocking_errors, items_count}`，有阻塞项时仍打印完整结果并以退出码 2 结束。`preview diagnose` 在 `module_texts.blocking_errors` 写同一列表。工程里的 `<canvas>`、`createElement('canvas')` 或 `OffscreenCanvas` 也要求盘点（纯图形画布登记空的 `texts()`）；只由画布触发的 Draft 记 `module_texts_version: 2`，同样逐 Scene `--confirm-embedded`。升级说明：部署后，部署前登记、尚未接受、按新条件需要盘点（字体锁、模块锁或无锁画布）的 Draft 会被拒绝接受，重新登记即可，不必重新渲染。
 
 
 
@@ -332,7 +334,9 @@ Windows 入口固定本根的 `NODE_OPTIONS` 预加载器，通过锁定的 Koff
 
 产品包不携带本机开发用 Trellis：候选源选择排除开发目录与 Skills，显式 include 不可绕过；正式发行发现这些文件时拒绝构建，最终 ZIP 再检查一次。保留项目自身 Work CLI、轻量状态机与创作 Skills，Windows 根规则仍来自独立模板，运行不依赖开发仓。
 
-旧稳定包与历史 session 保留回退资料，不再作为新根的依赖。回滚程序不自动降级 Work schema、改资产绑定或删旧数据；旧工具无法读取时保留新数据与可用版本。实现、WSL/mock、Windows 原生 CLI、Studio、WebGL、带声短片及真实生产验收分别记录。
+旧稳定包与历史 session 保留回退资料，不再作为新根的依赖。回滚程序不自动降级 Work schema、改资产绑定或删旧数据；旧工具无法读取时保留新数据与可用版本。
+
+退回不支持文字盘点新规则（`module_texts_rules: 2`）的旧工具前，先暂停生产根写入，再做只读扫描：`python3 -c "import sys, json; sys.path.insert(0, '.studio'); import visual_plan; print(json.dumps(visual_plan.rollback_scan('.'), ensure_ascii=False, indent=2))"`（在工具根执行；卡根与 WorkStore 按工具自身配置解析）。结果分 `anchor`（Plan 或已登记快照用了 Script Anchor cue）、`new_card_fields`（卡、锁或冻结卡含 `capabilities.storyboard` 或文字密度阈值）、`module_texts_v2`、`generated_covers`、`legacy_canvas_drafts`（升级前登记、未接受、专由无锁画布触发的 Draft）与 `errors`，每条带来源路径。`phase` 为 `A`（五类全空且无错误）才可直接退回；否则按 Phase B 处理：保留新工具，或为命中的作品保留新工具副本。必须退回时，回退构建按三步组装：① 取回退版本的 `.studio/`；② 把新版 `.studio/module_texts.py` 中 `# --- rollback guard: begin ---` 到 `# --- rollback guard: end ---`（含两行）原样追加到回退版 `module_texts.py` 末尾；③ 在回退版 `work.py` 找到唯一一行 `    if metadata.get('module_texts_version') == 1:`（找不到或多于一行即停止），在它之前插入四行 `    import module_texts as _rollback_texts`、`    _reason = _rollback_texts.rollback_accept_guard(metadata, preview / 'source-snapshot')`、`    if _reason:`、`        raise HarnessError(_reason)`。守卫按快照内容拒绝 v2 Draft 与升级前登记的无锁画布 Draft；回退构建下这类工程无法接受 Draft，须等新工具恢复。组装后先在隔离夹具上验证再部署。实现、WSL/mock、Windows 原生 CLI、Studio、WebGL、带声短片及真实生产验收分别记录。
 
 生产会话直接制作视觉内容和效果；仅宿主、CLI、合同、加载、seek 或依赖装配缺口交给开发会话。`work request freeze` / `export` 冻结最小复现，开发会话在 WSL 私有副本修工具并交付安装候选，生产会话在 Review 验证；纯布局、图标或动作设计不走工具请求。完整参数见 [请求交接](.studio/workflow.md#复用与交接)。Review 不允许正式 Finalize、归档完成或保存平台草稿；模拟资产接纳仅留 Review，接纳交付不等于接受 Plan/Draft，不覆盖未受影响场景。
 

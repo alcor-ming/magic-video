@@ -79,4 +79,6 @@ Canvas/WebGL module 提供 `texts()` 完整清单；纯图形画布返回空数�
 
 设计卡 `fonts` 使用 `[{"family":"CardFont","path":"fonts/body.woff2","license":"fonts/OFL.txt","weight":400,"style":"normal"}]`，路径均在卡内。卡字体优先于 Theme 字体，Lock 保存摘要和项目内安装路径；第 4、5 层与适配引擎统一使用 `appearance.fontFamily`。字体与许可进入快照闭包；TTF/OTF/WOFF/WOFF2 的 Unicode cmap 加浏览器实际字体检查验证用字，缺字不能接受。信息文字与字幕采用卡字体；完整字体或覆盖 Draft 实际用字的子集均可。
 
-Draft 登记会固定 `module-texts.json` 及其摘要；包含 embedded 文字时，`preview accept <draft> --confirm-embedded S01 --confirm-embedded S02` 逐 Scene 记录用户已作出的确认，缺少任何 Scene 则拒绝。全局关闭 Draft 确认不会替代这项逐 Scene 确认。记录保存到 Draft 的 `embedded-text-acceptance.json` 和 Variant 接受状态。不得代替用户虚构确认。
+声明了卡字体（含空的 `fonts: []`）或 Theme 时只认声明的字体文件；两者都没有时才回退到页面从工程内加载的字体文件（经真实路径校验）。embedded 文字的每个字须同时满足：浏览器实际用的是自定义字体且有字形；该字的字体栈里命中的字族没有闭包外来源（`data:`、`blob:`、`ArrayBuffer`、`local()` 或未声明文件，否则 `ambiguous_non_closure_font_source`）；实际渲染的 OpenType 名（`name` 表 1/4/6/16）属于栈内的闭包字体文件，且不与闭包外字体重名、页面也没有无法核实来源的字体（否则 `ambiguous_font_provenance`）；该文件的 cmap 覆盖此字（否则 `cmap_missing`）。清单逐字输出 `missing_characters: [{char, codepoint, reason}]`。缺少 `appearance-lock.json` 视为无声明，锁文件损坏则盘点失败。
+
+Draft 登记会固定 `module-texts.json` 及其摘要；包含 embedded 文字时，`preview accept <draft> --confirm-embedded S01 --confirm-embedded S02`（或 `workflow advance draft ... --confirm-embedded S01`）逐 Scene 记录用户已作出的确认，缺少任何 Scene 则拒绝。全局关闭 Draft 确认不会替代这项逐 Scene 确认。记录保存到 Draft 的 `embedded-text-acceptance.json` 和 Variant 接受状态。不得代替用户虚构确认。

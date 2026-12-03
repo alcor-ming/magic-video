@@ -42,6 +42,7 @@ class ExportStageCardsTest(unittest.TestCase):
                          "designs/stage-full/assets/stage-kit/stage-kit.js", "designs/stage-light/design.json"} <= names)
         self.assertEqual([], EXPORT.scan(output))
         versions = {card: json.loads((REPO / f".studio/designs/{card}/design.json").read_text())["version"] for card in EXPORT.CARDS}
+        self.assertEqual(14, versions["stage-full"], "v14 judges determinism within tolerance")
         readme = (output / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"`stage-full` v{versions['stage-full']}、`stage-light` v{versions['stage-light']}", readme)
         self.assertNotIn("可运行示例", (output / "designs/stage-full/GUIDE.md").read_text(encoding="utf-8"))

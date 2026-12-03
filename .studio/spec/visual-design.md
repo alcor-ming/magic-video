@@ -77,9 +77,9 @@ Plan 与 Draft 共用本指南。来源与修订见 [creative.md](creative.md)�
 
 上屏提炼规则约束所有承载信息的文字，不论落点：新增解释文字提炼口播，保持结论和必要条件、数值、单位、比较对象与归属；不整段照搬或用拆行、拆卡、逐句揭示或少量换词规避。专有名词、定义与引语保留最小必要范围及来源，引用例外不覆盖周边说明。选取已有准确结论不等于必须换词，也不授予整段上屏许可。第 5 层口播原文不受上屏提炼规则约束，真实素材原生文字按证据用途核验。信息完整性的要求同样适用于所有承载信息的文字。
 
-逐项文字诊断使用就绪样本。`text` 是必需层时，只纳入采到的 `text` 层文字和已登记的 embedded 文字。`text` 不是必需层时，也纳入探针在其他层采到的可见 DOM 文字。节奏诊断的可见文字变化仍只取 `text` 层。第 2–4 层的其他可见变化可由节奏事件或像素采样观察。采样和归属不完整处标未验证。
+逐项文字诊断使用就绪样本。`text` 是必需层时，只纳入采到的 `text` 层文字和已登记的 embedded 文字。`text` 不是必需层时，也纳入探针在其他层采到的可见 DOM 文字。节奏诊断的可见文字变化在 `text` 是必需层时只取 `text` 层；不是必需层时也取 `stage` 与 `overlay` 层，仍不计 `captions` 与 `background`。第 2–4 层的其他可见变化可由节奏事件或像素采样观察。采样和归属不完整处标未验证。
 
-探针不会识别画在 canvas、图片或视频里的字，也不提取 shadow DOM 或伪元素的字。模块用 `texts()` / `__hfTextSources` 登记非 DOM 文字。按文字清单核对上屏提炼规则、信息完整性、数值事实与阅读时长。embedded 文字的位置、遮挡和挤动标为 `delegated`，由人工核对。动效镜头里的 embedded 独立文字须符合资产 `text_ownership` 的 `text_type` 声明。包含 embedded 文字的 Draft 以 `preview accept --confirm-embedded` 逐 Scene 记录用户实际确认。细则见 [B-roll 合同](broll-assets.md#非-dom-文字与字体)。
+探针不会识别画在 canvas、图片或视频里的字，也不提取 shadow DOM 或伪元素的字。模块用 `texts()` / `__hfTextSources` 登记非 DOM 文字；工程自带的画布同样要登记（`asset` 写 `project`，只允许 `attached` 或非 embedded；纯图形登记空清单），否则盘点失败。登记前可用 `text check` 预查，阻塞项与 `preview diagnose` 的 `module_texts.blocking_errors` 一致。按文字清单核对上屏提炼规则、信息完整性、数值事实与阅读时长。embedded 文字的位置、遮挡和挤动标为 `delegated`，由人工核对。动效镜头里的 embedded 独立文字须符合资产 `text_ownership` 的 `text_type` 声明。包含 embedded 文字的 Draft 以 `preview accept --confirm-embedded` 逐 Scene 记录用户实际确认。细则见 [B-roll 合同](broll-assets.md#非-dom-文字与字体)。
 
 以最小完整语义单元组织信息，在口播首次表达该含义的实际起点揭示，不等说完整句，不提前泄露后文。用 Script Anchor、正式音频与字词对齐定位，不均分、不插值；中性空间可先就位。
 
@@ -123,11 +123,11 @@ Plan 写声音意图：BGM 情绪、起止 cue，音效对应的画面事件。�
 
 ## Plan 检查
 
-3.7.0 新 Plan 读取冻结设计卡。开启 `director` 时检查导演 Brief。同时开启 `rolls` 时，公开解析器还检查 `## 分镜表`：
+3.7.0 新 Plan 读取冻结设计卡。开启 `director` 时检查导演 Brief。同时开启分镜（`capabilities.storyboard.enabled`；卡未声明时随 `rolls`）时，公开解析器还检查 `## 分镜表`：
 
 1. 每条数据行恰好七列，依次是段、起点口播词、观众看到什么、本段任务、主体、错相例外、对象接续。
 2. 段号形如 `S01·A1`。Scene ID 为 `S` 加数字，可带大写字母后缀。用 `·` 分隔 Scene ID 和段内编号，编号为正整数且无前导零。
-3. 每个 Scene 从 `A1` 开始，严格按 `A1`、`B1`、`A2`、`B2`……交替。段号不可重复。只含 `A1` 的 Scene 合法，以 B 结束也合法。
+3. 每个 Scene 从卡允许的起始角色的 1 号段开始（默认只允许 `A1`；`storyboard.start_roles` 为 `["A","B"]` 时也可从 `B1` 开始），之后 A、B 严格交替，两个角色各自从 1 递增：`A1`、`B1`、`A2`……或 `B1`、`A1`、`B2`……。段号不可重复。只含一个起始段的 Scene 合法，以任一角色结束也合法。`rolls` 关闭时第 6 列只能留空。
 4. 段号及其后三个内容列必填，即起点口播词、观众看到什么和本段任务。每段一个观看任务。
 5. 第 6 列只接受留空或 `cut`。只在对应 B 段需取消 Rolls 错相时填 `cut`。画面转场按卡内合同填写。卡自管切换时这一列留空。
 6. 同一 Scene 的行须相邻，不得与其他 Scene 的行交叉。分镜表中的 Scene 集合必须与 Plan 的 `## Sxx` 集合一致。

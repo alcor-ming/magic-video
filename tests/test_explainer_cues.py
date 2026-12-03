@@ -57,5 +57,107 @@ class CuesTests(unittest.TestCase):
                 explainer.find_cue(cues, query)
 
 
+# Shared with tests/cues-runtime.mjs: the JS runtime must return the same values and error codes.
+ANCHOR_TEXT = "甲说好。乙也说好。好"
+UNALIGNED = {3, 8, 9}
+
+
+def anchor_fixture():
+    characters = [{"char": char, "aligned": index not in UNALIGNED,
+                   "start": None if index in UNALIGNED else round(index * 0.2, 6),
+                   "end": None if index in UNALIGNED else round(index * 0.2 + 0.1, 6)}
+                  for index, char in enumerate(ANCHOR_TEXT)]
+    cues = explainer.validate_cues({"schema_version": 1, "text": ANCHOR_TEXT, "characters": characters,
+                                    "speech_intervals": []})
+    sections = [{"anchor": "P001", "start": 0, "end": 0.5, "char_start": 0, "char_end": 4},
+                {"anchor": "P002", "start": 0.8, "end": 1.5, "char_start": 4, "char_end": 9},
+                {"anchor": "P003", "start": 0, "end": 0, "char_start": 9, "char_end": 10}]
+    return cues, sections
+
+
+ANCHOR_CASES = [
+    ({"token": "好"}, "cue_ambiguous"),
+    ({"anchor": "P002", "token": "好"}, 1.4),
+    ({"anchor": "P002", "token": "说", "nth": 1}, 1.2),
+    ({"anchor": "P002", "token": "说", "nth": 2}, "cue_not_found"),
+    ({"anchor": "P001"}, 0),
+    ({"anchor": "P002", "edge": "end"}, 1.5),
+    ({"anchor": "P003"}, "anchor_unaligned"),
+    ({"anchor": "P009"}, "anchor_not_found"),
+    ({"token": "。", "within": [0, 5]}, "cue_not_found"),
+    ({"token": "乙", "within": [0.8, 1]}, 0.8),
+    # An explicit null is the same as leaving the field out, in Python and in the page runtime.
+    ({"anchor": "P002", "token": "好", "nth": None}, 1.4),
+    ({"token": "乙", "within": None, "anchor": None}, 0.8),
+]
+
+
+def overlap_fixture():
+    """Valid alignment whose first character ends after the second: a [0, 3], b [1, 2]."""
+    return explainer.validate_cues({"schema_version": 1, "text": "ab", "speech_intervals": [], "characters": [
+        {"char": "a", "aligned": True, "start": 0, "end": 3}, {"char": "b", "aligned": True, "start": 1, "end": 2}]})
+
+
+OVERLAP_CASES = [
+    ({"token": "ab", "within": [0, 2]}, "cue_not_found"),
+    ({"token": "ab", "within": [0, 3]}, 0),
+    ({"token": "b", "within": [0, 2]}, 1),
+]
+
+
+class AnchorCueTests(unittest.TestCase):
+    def test_within_holds_every_timed_character(self):
+        for query, expected in OVERLAP_CASES:
+            with self.subTest(query=query):
+                if isinstance(expected, str):
+                    with self.assertRaisesRegex(explainer.ExplainerError, expected):
+                        explainer.find_cue(overlap_fixture(), query)
+                else:
+                    self.assertEqual(expected, explainer.find_cue(overlap_fixture(), query))
+
+    def test_anchor_queries_match_the_shared_fixture(self):
+        cues, sections = anchor_fixture()
+        for query, expected in ANCHOR_CASES:
+            with self.subTest(query=query):
+                if isinstance(expected, str):
+                    with self.assertRaisesRegex(explainer.ExplainerError, expected):
+                        explainer.find_cue(cues, query, sections)
+                else:
+                    self.assertEqual(expected, explainer.find_cue(cues, query, sections))
+
+    def test_anchor_errors_and_legacy_section_maps(self):
+        cues, sections = anchor_fixture()
+        with self.assertRaisesRegex(explainer.ExplainerError, "anchor_requires_section_map"):
+            explainer.find_cue(cues, {"anchor": "P001"})
+        with self.assertRaisesRegex(explainer.ExplainerError, "anchor_ambiguous"):
+            explainer.find_cue(cues, {"anchor": "P001"}, sections + [sections[0]])
+        legacy = {"sections": [{key: value for key, value in item.items() if not key.startswith("char_")}
+                               for item in sections], "characters": cues["characters"]}
+        self.assertEqual(1.4, explainer.find_cue(cues, {"anchor": "P002", "token": "好"}, legacy))
+        self.assertEqual(0.8, explainer.find_cue(cues, {"anchor": "P002"}, legacy))
+        with self.assertRaisesRegex(explainer.ExplainerError, "anchor_unaligned"):
+            explainer.find_cue(cues, {"anchor": "P003"}, legacy)
+        with self.assertRaises(explainer.ExplainerError):
+            explainer.find_cue(cues, {"anchor": "P001", "nth": 1}, sections)
+
+    def test_plan_cue_short_forms_and_tts_character_ranges(self):
+        from visual_plan import VisualPlanError, plan_cue
+        self.assertEqual({"anchor": "P003"}, plan_cue("P003"))
+        self.assertEqual({"anchor": "P003", "token": "好"}, plan_cue("P003「好」"))
+        self.assertEqual({"anchor": "P003", "token": "好", "nth": 2}, plan_cue("P003「好」#2"))
+        self.assertEqual({"token": "好", "nth": 2}, plan_cue("好#2"))
+        self.assertEqual({"anchor": "P003", "edge": "end"}, plan_cue('{"anchor":"P003","edge":"end"}'))
+        for value in ('{"anchor":"P003","nth":2}', '{"anchor":"X1"}', '{"within":[0,1]}'):
+            with self.subTest(value=value), self.assertRaises(VisualPlanError):
+                plan_cue(value)
+        import tts
+        text = "甲说好。乙也说好。"
+        rows = [{"anchor": "P001", "text": "甲说好。"}, {"anchor": "P002", "text": "乙也说好。"}]
+        _, sections = tts.aligned_sections(text, rows, alignment(text), 2)
+        self.assertEqual([(0, 4), (4, 9)], [(item["char_start"], item["char_end"]) for item in sections["sections"]])
+        cues = explainer.build_cues(text, alignment(text))
+        self.assertEqual(1.4, explainer.find_cue(cues, {"anchor": "P002", "token": "好"}, sections))
+
+
 if __name__ == "__main__":
     unittest.main()

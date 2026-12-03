@@ -23,17 +23,81 @@ SCENE_ID = re.compile(r"S[0-9]+[A-Z]*")
 PLAN_FORMAT = '3.5.2'
 
 
+CUE_KEYS = {'token', 'nth', 'within', 'edge', 'anchor'}
+ANCHOR_ID = re.compile(r'P[0-9]+')
+ANCHOR_CUE = re.compile(r'(P[0-9]+)(?:「(.+?)」(?:#([1-9][0-9]*))?)?')
+
+
 def plan_cue(value):
+    """A Plan cue cell as a cue query: JSON, `Pxxx「词」#n`, `Pxxx「词」`, `Pxxx`, `词#n` or `词`."""
     if value.strip().startswith('{'):
         try:
             query = json.loads(value)
-            if not isinstance(query, dict) or not isinstance(query.get('token'), str) or not query['token'].strip() or set(query) - {'token', 'nth', 'within', 'edge'}:
+            if not isinstance(query, dict) or set(query) - CUE_KEYS:
                 raise ValueError('expected cue query')
+            anchor, token = query.get('anchor'), query.get('token')
+            if anchor is not None and (not isinstance(anchor, str) or not ANCHOR_ID.fullmatch(anchor)):
+                raise ValueError('expected Script Anchor')
+            if (token is not None or anchor is None) and (not isinstance(token, str) or not token.strip()):
+                raise ValueError('expected cue token')
+            if token is None and 'nth' in query:
+                raise ValueError('nth requires a token')
             return query
         except ValueError as error:
             raise VisualPlanError(f'invalid cue query: {value}') from error
+    match = ANCHOR_CUE.fullmatch(value.strip())
+    if match:
+        query = {'anchor': match[1]}
+        if match[2] is not None:
+            query['token'] = match[2]
+        if match[3] is not None:
+            query['nth'] = int(match[3])
+        return query
     match = re.fullmatch(r'(.+?)#([1-9][0-9]*)', value.strip())
     return {'token': match[1], 'nth': int(match[2])} if match else {'token': value.strip()}
+
+
+def anchor_queries(plan_text):
+    """Every Plan cue that queries a Script Anchor, which tools without anchor support cannot read.
+
+    A light, read-only walk over the cue columns (event rows, exception rows and storyboard
+    rows), independent of line or card validation, so it also works on old snapshots.
+    Raises VisualPlanError when the front matter or a JSON cue cannot be parsed."""
+    metadata = re.match(r'\A---\s*\n(.*?)\n---(?:\n|$)', plan_text, re.S)
+    if metadata:
+        try:
+            json.loads(metadata[1])
+        except ValueError as error:
+            raise VisualPlanError(f'invalid Plan front matter: {error}') from error
+    found, section = [], None
+    for match in markdown_structure_lines(plan_text):
+        line = match[0]
+        if re.match(r' {0,3}(`{3,}|~{3,})', line):
+            continue
+        heading = re.match(r'^## (.*)$', line)
+        if heading:
+            section = heading[1].strip()
+            continue
+        if not line.lstrip().startswith('|') or section is None:
+            continue
+        cells = [cell.strip() for cell in re.split(r'(?<!\\)\|', line.strip().strip('|'))]
+        scene = re.match(r'(S[0-9]+[A-Z]*)(?:\s|$)', section)
+        if section == '分镜表':
+            row = re.fullmatch(r'(S[0-9]+[A-Z]*)·[AB][1-9][0-9]*', cells[0])
+            columns = [(row[1], 'segment', cells[1])] if row and len(cells) == 7 else []
+        elif scene and cells[0] == '例外' and len(cells) == 5:
+            columns = [(scene[1], 'start_cue', cells[1]), (scene[1], 'end_cue', cells[2])]
+        elif scene and len(cells) == 4 and cells[1] in {'2', '3', '4'}:
+            columns = [(scene[1], 'event', cells[0])]
+        else:
+            columns = []
+        for sid, column, cell in columns:
+            if not cell:
+                continue
+            query = plan_cue(cell)
+            if 'anchor' in query:
+                found.append({'scene': sid, 'column': column, 'query': query})
+    return found
 
 
 def plan_source(value):
@@ -468,3 +532,258 @@ def serve(preview, hf_dist=None, port=0, review=None, *, layout=False):
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+
+
+# --------------------------------------------------------------------------- #
+# Rollback pre-scan (read-only): what an older tool could not read or would accept unsafely.
+# --------------------------------------------------------------------------- #
+
+ROLLBACK_KINDS = ('anchor', 'new_card_fields', 'module_texts_v2', 'generated_covers', 'legacy_canvas_drafts')
+
+
+def _new_card_fields(value, key=None):
+    """Card/lock fields older tools reject: capabilities.storyboard and text density thresholds."""
+    found = []
+    if isinstance(value, dict):
+        if key == 'capabilities' and 'storyboard' in value:
+            found.append('capabilities.storyboard')
+        if key == 'thresholds':
+            found.extend('thresholds.' + name for name in ('max_screen_texts', 'max_chars_per_text') if name in value)
+        for child, item in value.items():
+            found.extend(_new_card_fields(item, child))
+    elif isinstance(value, list):
+        for item in value:
+            found.extend(_new_card_fields(item, key))
+    return sorted(set(found))
+
+
+def _generated_cover_fields(value, key=None):
+    """Generated-cover records in cards, Variant state or Draft metadata."""
+    found = []
+    if isinstance(value, dict):
+        if key == 'cover' and 'mode' in value:
+            found.append('cover.mode')
+        for name in ('generated_covers', 'accepted_generated_covers', 'cover_mode', 'cover.mode'):
+            if name in value:
+                found.append(name)
+        for child, item in value.items():
+            found.extend(_generated_cover_fields(item, child))
+    elif isinstance(value, list):
+        for item in value:
+            found.extend(_generated_cover_fields(item, key))
+    return sorted(set(found))
+
+
+def _candidate_user_root(root, config):
+    """The configured user card root before its guard and any is_dir() filtering, so dangling links stay visible."""
+    import designs
+    base = designs.repository(root)
+    data = designs.load_config(base, config)
+    value = data.get('design_root')
+    if value is None:
+        work_root = os.environ.get('HYPERFRAMES_AI_WORK_ROOT') or data.get('work_root')
+        if work_root is None:
+            return None
+        if not isinstance(work_root, str) or not Path(work_root).is_absolute():
+            raise designs.DesignError('work_root requires an absolute path')
+        directory = Path(work_root) / 'asset-library' / 'designs'
+    else:
+        if not isinstance(value, str) or not Path(value).is_absolute():
+            raise designs.DesignError('design_root requires an absolute path')
+        directory = Path(value)
+    return directory, base, data
+
+
+def rollback_scan(root, config=None):
+    """Read-only Phase A pre-scan. Any hit or error means Phase B; every hit names its source."""
+    import designs
+    import module_texts
+    import stat
+    result = {kind: [] for kind in ROLLBACK_KINDS}
+    result['errors'] = []
+
+    def error(path, message, **extra):
+        result['errors'].append({'path': str(path), 'error': str(message), **extra})
+
+    def read_object(path, **extra):
+        """A JSON object, or None after recording why the file is unreadable or not an object."""
+        try:
+            value = json.loads(Path(path).read_text(encoding='utf-8'))
+        except (OSError, ValueError) as problem:
+            error(path, problem, **extra)
+            return None
+        if not isinstance(value, dict):
+            error(path, f'Expected a JSON object, found {type(value).__name__}', **extra)
+            return None
+        return value
+
+    def listing(directory, **extra):
+        """Sorted children; a missing directory is empty, an unreadable one is an error."""
+        try:
+            return sorted(Path(directory).iterdir())
+        except FileNotFoundError:
+            return []
+        except OSError as problem:
+            error(directory, problem, **extra)
+            return []
+
+    def card_fields(value, path, **extra):
+        for field in _new_card_fields(value):
+            result['new_card_fields'].append({'path': str(path), 'field': field, **extra})
+        for field in _generated_cover_fields(value):
+            result['generated_covers'].append({'path': str(path), 'field': field, **extra})
+
+    def plan_anchors(path, **extra):
+        try:
+            queries = anchor_queries(Path(path).read_text(encoding='utf-8'))
+        except (OSError, ValueError) as problem:
+            error(path, problem, **extra)
+            return
+        for item in queries:
+            result['anchor'].append({'path': str(path), **item, **extra})
+
+    # Card roots: built-in and configured user root, checked before reading, links never followed.
+    candidates = [designs.builtin_root(root)]
+    try:
+        configured = _candidate_user_root(root, config)
+    except (designs.DesignError, OSError, ValueError) as problem:
+        error('design_root', problem)
+        configured = None
+    if configured is not None:
+        user, base, data = configured
+        try:
+            designs._guard_user_root(base, user, data)
+            candidates.append(user)
+        except (designs.DesignError, OSError, ValueError) as problem:
+            error(user, problem)
+    seen = {}
+    for card_root in candidates:
+        try:
+            info = os.lstat(card_root)
+        except FileNotFoundError:
+            continue
+        except OSError as problem:
+            error(card_root, problem)
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            error(card_root, 'Linked design root')
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            error(card_root, 'Design root is not a directory')
+            continue
+        try:
+            entries = sorted(os.scandir(card_root), key=lambda item: item.name)
+        except OSError as problem:
+            error(card_root, problem)
+            continue
+        for entry in entries:
+            card_dir = Path(entry.path)
+            if entry.is_symlink():
+                error(card_dir, 'Linked design card')
+                continue
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            path = card_dir / 'design.json'
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+                error(path, 'Linked or irregular design card')
+                continue
+            if not designs.IDENTITY.fullmatch(entry.name):
+                error(card_dir, f'Invalid design identity: {entry.name!r}')
+                continue
+            if entry.name in seen:
+                error(card_dir, f'Duplicate design id {entry.name!r}: {seen[entry.name]} and {card_dir}')
+                continue
+            seen[entry.name] = card_dir
+            card = read_object(path, card=entry.name)
+            if card is not None:
+                card_fields(card, path, card=entry.name)
+
+    # WorkStore: the tool's own root resolution, every Work and Variant with its registered snapshots.
+    import work as work_cli
+    try:
+        works = work_cli.work_paths(Path(root))
+    except (work_cli.HarnessError, OSError, ValueError) as problem:
+        error('WorkStore', problem)
+        works = []
+
+    def scan_variant(work, variant):
+        where = {'work': work.name, 'variant': variant.name}
+        state = read_object(variant / 'variant.yaml', **where)
+        if state is None:
+            return
+        card_fields(state, variant / 'variant.yaml', **where)
+        receipt = state.get('design_files')
+        if receipt is not None:
+            if not isinstance(receipt, dict) or not isinstance(receipt.get('path'), str) or not receipt['path']:
+                error(variant / 'variant.yaml', 'design_files needs a non-empty path', **where)
+            else:
+                frozen = read_object(variant / receipt['path'] / 'card' / 'design.json', **where)
+                if frozen is not None:
+                    card_fields(frozen, variant / receipt['path'] / 'card' / 'design.json', **where)
+        if (variant / 'ANIMATION_PLAN.md').is_file():
+            plan_anchors(variant / 'ANIMATION_PLAN.md', **where)
+        previews = variant / 'previews'
+        for preview in listing(previews, **where):
+            purpose = re.fullmatch(r'(plan|draft)-v[0-9]{3}', preview.name)
+            at = {**where, 'draft': preview.name}
+            try:
+                if purpose and preview.is_dir():
+                    scan_preview(preview, purpose, state, at)
+            except Exception as problem:  # any unreadable or malformed record means Phase B, never a crash
+                error(preview, f'{type(problem).__name__}: {problem}', **at)
+
+    def scan_preview(preview, purpose, state, at):
+        try:
+            metadata = work_cli.read_frontmatter(preview / 'preview.md')
+        except (work_cli.HarnessError, OSError, ValueError) as problem:
+            error(preview / 'preview.md', problem, **at)
+            return
+        if not isinstance(metadata, dict):
+            error(preview / 'preview.md', 'Preview metadata is not an object', **at)
+            return
+        card_fields(metadata, preview / 'preview.md', **at)
+        if (preview / 'ANIMATION_PLAN.md').is_file():
+            plan_anchors(preview / 'ANIMATION_PLAN.md', **at)
+        for frozen_card in (preview / 'design-snapshot' / 'card' / 'design.json',):
+            if frozen_card.is_file():
+                card = read_object(frozen_card, **at)
+                if card is not None:
+                    card_fields(card, frozen_card, **at)
+        snapshot = preview / 'source-snapshot'
+        if (snapshot / 'appearance-lock.json').is_file():
+            lock = read_object(snapshot / 'appearance-lock.json', **at)
+            if lock is not None:
+                card_fields(lock, snapshot / 'appearance-lock.json', **at)
+        if purpose[1] != 'draft':
+            return
+        version = metadata.get('module_texts_version')
+        if version == 2:
+            result['module_texts_v2'].append({'path': str(preview), **at})
+        if (version in (None, 1) and metadata.get('module_texts_rules') != module_texts.RULES
+                and preview.name != state.get('accepted_preview') and snapshot.is_dir()):
+            try:
+                # The question is what the previous tool would do: its own lock reading, which fails on any
+                # damaged lock. A damaged lock is therefore an error here, never a silent "not legacy".
+                if (snapshot / 'COMPONENT_LOCK.json').is_file():
+                    module_texts._components(snapshot / 'COMPONENT_LOCK.json')
+                legacy = (module_texts.has_canvas_source(snapshot)
+                          and not module_texts._rollback_needs_inventory_v1(snapshot))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
+                error(snapshot, f'{type(problem).__name__}: {problem}', **at)
+                return
+            if legacy:
+                result['legacy_canvas_drafts'].append({'path': str(preview), **at})
+
+    for work, _container in works:
+        for variant in listing(work / 'variants', work=work.name):
+            try:
+                if not variant.is_symlink() and (variant / 'variant.yaml').is_file():
+                    scan_variant(work, variant)
+            except Exception as problem:  # any unreadable or malformed record means Phase B, never a crash
+                error(variant, f'{type(problem).__name__}: {problem}', work=work.name, variant=variant.name)
+    result['phase'] = 'A' if not any(result[kind] for kind in (*ROLLBACK_KINDS, 'errors')) else 'B'
+    return result

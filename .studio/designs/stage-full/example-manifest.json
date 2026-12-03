@@ -83,7 +83,7 @@
     {
       "source": ".studio/designs/stage-full/stages/draft.md",
       "target": "stages/draft.md",
-      "sha256": "6588b2d7d363a19162bd4827b68ccdece20e7d5315f522fe8f636934de6137b6",
+      "sha256": "ec7f6209bc5bca534523cf320f728237d6a041f755dfd72a3085c44de3d33968",
       "origin": "Project authored phase-specific guidance",
       "version": "1",
       "license": "Apache-2.0",

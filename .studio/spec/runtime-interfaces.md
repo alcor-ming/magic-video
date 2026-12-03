@@ -4,13 +4,16 @@
 
 ## cues.js
 
-用途：正式对齐的语义时间查询；画幅：16:9、9:16；占层：无。参数：`load(url?)` 或 `from(data)`；`find(token,{nth,within,edge})`。`load` 默认按 `document.baseURI` 解析 `runtime/cues.json`，只允许页面同源且不跟随重定向。返回 `data/find`，不创建播放时钟。
+用途：正式对齐的语义时间查询；画幅：16:9、9:16；占层：无。参数：`load(url?, {sections?, sectionsUrl?})` 或 `from(data, sections?)`；`find(token,{nth,within,edge,anchor})`。`load` 默认按 `document.baseURI` 解析 `runtime/cues.json`，只允许页面同源且不跟随重定向；只有给出 `sectionsUrl`（如 `runtime/section_map.json`）时才另取一次。返回 `data/find`，不创建播放时钟。
+
+`within:[start,end]` 只接受至少有一个已对齐字、且全部已对齐字落在窗口内的匹配。`anchor` 把查询限定在一个 Script Anchor 内（优先用 section map 的 `char_start`/`char_end`，旧 section map 按其起止时间内的已对齐字切片）：`find({anchor:'P003'})` 按 `edge` 取该 Anchor 首字开始或末字结束，`find('词',{anchor:'P003',nth:2})` 取该 Anchor 内第 2 次出现。没有 sections 报 `anchor_requires_section_map`，找不到或重复报 `anchor_not_found` / `anchor_ambiguous`，Anchor 内无对齐字报 `anchor_unaligned`。Python 侧 `explainer.find_cue(cues, query, sections)` 语义与错误码相同。
 
 已生成节拍网格时支持 `find({bar, beat})`：小节和拍从 1 编号；拍号和首个强拍必须明确，弱起不计入第一小节，缺网格或越界时报错。不要将小节/拍查询与词 cue 的 nth/edge 混用。
 
 ```js
-const cues = await HarnessCues.load();
+const cues = await HarnessCues.load('runtime/cues.json', {sectionsUrl: 'runtime/section_map.json'});
 const at = cues.find('主机', {nth: 1, edge: 'start'});
+const end = cues.find({anchor: 'P003', edge: 'end'});
 ```
 
 ## captions.js

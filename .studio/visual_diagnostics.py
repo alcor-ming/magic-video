@@ -23,9 +23,27 @@ def plan_information(text):
             {sid: list(row['screens']) for sid, row in scenes.items()})
 
 
-def rhythm_diagnostics(samples, scenes, *, plan='', cues=None, mode=None):
+def determinism_verdict(entries, times):
+    """Re-seek verdict per requested time: within_tolerance when present (new probe), else
+    identical is True (old probe); a requested time without an entry fails."""
+    failed = []
+    for time in times:
+        # Requested times are kept to 6 decimals, so neighbouring times never stand in for each other.
+        matched = [entry for entry in entries or [] if isinstance(entry, dict)
+                   and type(entry.get('time')) in (int, float) and round(entry['time'], 6) == round(time, 6)]
+        if not matched or not all(entry['within_tolerance'] is True if 'within_tolerance' in entry
+                                  else entry.get('identical') is True for entry in matched):
+            failed.append(time)
+    return {'ok': not failed, 'failed_times': failed}
+
+
+def rhythm_diagnostics(samples, scenes, *, plan='', cues=None, mode=None, sections=None, capabilities=None):
     """Locate gaps in observed layer 2-4 events, never issue an acceptance verdict."""
     from explainer import find_cue
+
+    def cue_at(query):
+        # Script Anchor queries need the frozen section map; plain token queries do not.
+        return find_cue(cues, query) if sections is None else find_cue(cues, query, sections)
     events, findings, unverified, declared = [], [], [], []
     samples = sorted(samples, key=lambda item: item['time'])
     candidates = {}
@@ -79,13 +97,17 @@ def rhythm_diagnostics(samples, scenes, *, plan='', cues=None, mode=None):
                 redundant.update([start['id'], end['id']])
     events = [event for event in events if event.get('id') not in redundant]
     # Visible text content is a layer-specific observation, not a pixel/tween count.
+    # Without a required text layer, on-screen words live on the stage and overlay layers.
+    required = ((capabilities or {}).get('layers') or {}).get('required')
+    text_layers = ({'text'} if capabilities is None or not isinstance(required, list) or 'text' in required
+                   else {'text', 'stage', 'overlay'})
     previous = None
     for sample in samples:
         if not sample.get('ready'):
             previous = None
             continue
-        text = sorted((item.get('scene') or '', item.get('selector') or '', item['text'])
-                      for item in sample.get('texts', []) if item.get('layer') == 'text')
+        text = sorted((item.get('layer') or '', item.get('scene') or '', item.get('selector') or '', item['text'])
+                      for item in sample.get('texts', []) if item.get('layer') in text_layers)
         if previous is not None and text != previous[1]:
             events.append({'time': sample['time'], 'kind': 'observed_text_change', 'layer': 'text',
                            'scene': None, 'sample_window': [previous[0], sample['time']]})
@@ -101,8 +123,9 @@ def rhythm_diagnostics(samples, scenes, *, plan='', cues=None, mode=None):
             location = {'scene': sid, 'target': target or None, 'cue': event['cue'], 'change': event.get('change', '')}
             try:
                 query = {'token': event['cue']} if isinstance(event['cue'], str) else event['cue']
-                start = find_cue(cues, query)
-                end = find_cue(cues, {**query, 'edge': 'end'}) if isinstance(query, dict) and 'token' in query else start
+                start = cue_at(query)
+                end = (cue_at({**query, 'edge': 'end'})
+                       if isinstance(query, dict) and ('token' in query or 'anchor' in query) else start)
                 if not target:
                     unverified.append({**location, 'reason': 'rhythm_declaration_target_missing'})
                 elif not any(hit['layer'] == {2: 'stage', 3: 'overlay', 4: 'text'}.get(event['layer'])
@@ -115,7 +138,7 @@ def rhythm_diagnostics(samples, scenes, *, plan='', cues=None, mode=None):
                 continue
             identities = [target] if target in planned else []
             try:
-                at = find_cue(cues, event['cue'])
+                at = cue_at(event['cue'])
                 scheduled.update((identity, at) for identity in identities)
             except (ValueError, TypeError, KeyError):
                 pass
@@ -136,7 +159,11 @@ def rhythm_diagnostics(samples, scenes, *, plan='', cues=None, mode=None):
             try:
                 if item.get('kind') not in {'pause', 'talking_head'} or not isinstance(item.get('reason'), str) or not item['reason'].strip():
                     raise ValueError('Exception requires pause/talking_head kind and reason')
-                start, end = (find_cue(cues, item[key]) for key in ('start_cue', 'end_cue'))
+                end_query = item['end_cue']
+                if isinstance(end_query, dict) and 'anchor' in end_query and 'token' not in end_query and 'edge' not in end_query:
+                    # A bare Script Anchor closing a pause means the end of that Anchor.
+                    end_query = {**end_query, 'edge': 'end'}
+                start, end = cue_at(item['start_cue']), cue_at(end_query)
                 if not bounds[sid][0] <= start < end <= bounds[sid][1]:
                     raise ValueError('Exception is outside its Scene')
                 if item['kind'] == 'talking_head' and mode != 'talking_head':

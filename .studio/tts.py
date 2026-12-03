@@ -409,6 +409,7 @@ def aligned_sections(text, rows, alignment_bytes, duration):
         timed = [c for c in span if c['aligned']]
         if not timed:
             raise ValueError('TTS anchor has no measured timing')
-        sections.append({'anchor': row['anchor'], 'start': timed[0]['start'], 'end': timed[-1]['end']})
+        sections.append({'anchor': row['anchor'], 'start': timed[0]['start'], 'end': timed[-1]['end'],
+                         'char_start': start, 'char_end': start + len(row['text'])})
         offset = start + len(row['text'])
     return cues, {'sections': sections, 'characters': cues['characters']}

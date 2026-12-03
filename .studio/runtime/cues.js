@@ -8,7 +8,31 @@
         || !Array.isArray(grid.times) || !grid.times.length || grid.times.some((t, i) => !Number.isFinite(t) || t < 0 || i > 0 && t <= grid.times[i - 1])
         || !Number.isSafeInteger(grid.first_downbeat) || grid.first_downbeat < 0 || grid.first_downbeat >= grid.times.length) throw new Error("invalid_beat_grid");
   }
-  function from(data) {
+  function sectionList(sections) {
+    const list = sections && !Array.isArray(sections) && typeof sections === "object" ? sections.sections : sections;
+    if (!Array.isArray(list) || list.some(item => !item || typeof item !== "object")) throw new Error("invalid_section_map");
+    return list;
+  }
+  // Character range [start, end) of one Script Anchor, matching explainer._anchor_slice.
+  function anchorSlice(chars, anchor, sections) {
+    if (sections === undefined || sections === null) throw new Error("anchor_requires_section_map");
+    const found = sectionList(sections).filter(item => item.anchor === anchor);
+    if (!found.length) throw new Error("anchor_not_found");
+    if (found.length > 1) throw new Error("anchor_ambiguous");
+    const section = found[0];
+    if ("char_start" in section || "char_end" in section) {
+      const { char_start: start, char_end: end } = section;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= end || end > chars.length) throw new Error("invalid_section_map");
+      return [start, end];
+    }
+    const low = section.start, high = section.end;
+    if (typeof low !== "number" || typeof high !== "number") throw new Error("anchor_unaligned");
+    const inside = [];
+    chars.forEach((c, i) => { if (c.aligned && c.start >= low && c.end <= high) inside.push(i); });
+    if (!inside.length) throw new Error("anchor_unaligned");
+    return [inside[0], inside.at(-1) + 1];
+  }
+  function from(data, sections) {
     if (data?.schema_version !== 1 || !Array.isArray(data.characters) || typeof data.text !== "string") throw new Error("invalid_cues");
     if ("beat_grid" in data) validateBeatGrid(data.beat_grid);
     let previous = 0;
@@ -34,16 +58,33 @@
         if (index >= grid.times.length) throw new Error("beat_not_found");
         return grid.times[index];
       }
-      const { nth, within, edge = "start" } = options;
-      if (Object.keys(options).some(key => !["token", "nth", "within", "edge"].includes(key)) || typeof token !== "string" || !token || !["start", "end"].includes(edge)
-          || nth !== undefined && (!Number.isInteger(nth) || nth < 1)
+      // As in Python, an explicit null means the field was not given.
+      options = { ...options };
+      for (const key of ["token", "nth", "within", "anchor"]) if (options[key] === null) delete options[key];
+      if (token === null) token = undefined;
+      const { nth, within, edge = "start", anchor } = options;
+      if (Object.keys(options).some(key => !["token", "nth", "within", "edge", "anchor"].includes(key))) throw new Error("invalid_cue_query");
+      if (anchor !== undefined && (typeof anchor !== "string" || !anchor)) throw new Error("invalid_cue_query");
+      if ((token !== undefined || anchor === undefined) && (typeof token !== "string" || !token)) throw new Error("invalid_cue_query");
+      if (!["start", "end"].includes(edge)
+          || nth !== undefined && (token === undefined || !Number.isInteger(nth) || nth < 1)
           || within !== undefined && (!Array.isArray(within) || within.length !== 2 || !within.every(Number.isFinite) || within[0] < 0 || within[0] > within[1])) throw new Error("invalid_cue_query");
+      const characters = data.characters;
+      const [low, high] = anchor === undefined ? [0, characters.length] : anchorSlice(characters, anchor, sections);
+      if (token === undefined) {
+        const timed = characters.slice(low, high).filter(c => c.aligned);
+        if (!timed.length) throw new Error("anchor_unaligned");
+        const at = edge === "start" ? timed[0].start : timed.at(-1).end;
+        if (within && (at < within[0] || at > within[1])) throw new Error("cue_not_found");
+        return at;
+      }
       const letters = Array.from(token), matches = [];
-      for (let i = 0; i <= data.characters.length - letters.length; i++) {
-        const chars = data.characters.slice(i, i + letters.length);
+      for (let i = low; i <= high - letters.length; i++) {
+        const chars = characters.slice(i, i + letters.length);
         if (!chars.every((c, j) => c.char === letters[j])) continue;
         const known = chars.filter(c => c.aligned);
-        if (within && known.length && (known[0].start < within[0] || known.at(-1).end > within[1])) continue;
+        // A window only admits matches it can place: at least one timed character, all inside it.
+        if (within && (!known.length || known.some(c => c.start < within[0] || c.end > within[1]))) continue;
         matches.push(chars);
       }
       if (!matches.length || nth > matches.length) throw new Error("cue_not_found");
@@ -53,12 +94,19 @@
       return edge === "start" ? chars[0].start : chars.at(-1).end;
     } };
   }
-  async function load(url = "runtime/cues.json") {
+  async function fetchLocal(url, missing) {
     const target = new URL(url, document.baseURI);
     if (target.origin !== location.origin) throw new Error("cues_require_local_url");
     const response = await fetch(target, { redirect: "error" });
-    if (!response.ok) throw new Error("cues_not_found");
-    return from(await response.json());
+    if (!response.ok) throw new Error(missing);
+    return response.json();
+  }
+  // load() keeps its single fetch; anchors need sections given inline or fetched from sectionsUrl.
+  async function load(url = "runtime/cues.json", options = {}) {
+    const data = await fetchLocal(url, "cues_not_found");
+    let sections = options.sections;
+    if (sections === undefined && options.sectionsUrl !== undefined) sections = await fetchLocal(options.sectionsUrl, "section_map_not_found");
+    return from(data, sections);
   }
   global.HarnessCues = { load, from };
 })(window);

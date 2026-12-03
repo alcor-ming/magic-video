@@ -3027,12 +3027,18 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
         adopt_card_files(state, design_snapshot.freeze(variant, state['design']))
     previews = variant / "previews"
     previews.mkdir(parents=True, exist_ok=True)
+    texts_key = None
+    if purpose == 'draft':
+        import module_texts
+        # Inventory version and rules join the dedupe key: Drafts registered under other rules are not reused.
+        texts_key = (module_texts.texts_version(project), module_texts.RULES)
     existing = sorted(path for path in previews.glob(f"{purpose}-v[0-9][0-9][0-9]") if path.is_dir())
     for path in existing:
         metadata = preview_metadata(path)
         if (
             metadata.get("draft_sha256") == draft_digest
             and (purpose != "draft" or metadata.get("design_files") == state.get("design_files"))
+            and (purpose != "draft" or (metadata.get("module_texts_version"), metadata.get("module_texts_rules")) == texts_key)
             and metadata.get("snapshot_sha256") == source_digest
             and metadata.get("script_revision") == state.get("script_revision")
             and metadata.get("plan_revision") == state.get("plan_revision")
@@ -3090,7 +3096,8 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
         }
         if purpose == 'draft':
             import module_texts
-            metadata['module_texts_version'] = 1
+            metadata['module_texts_version'] = module_texts.texts_version(staging / 'source-snapshot')
+            metadata['module_texts_rules'] = module_texts.RULES
             if module_texts.needs_inventory(staging / 'source-snapshot'):
                 inventory = module_texts.collect(staging / 'source-snapshot',
                     scenes or scene_projection(project, plan_text), state.get('appearance_lock') or {})
@@ -3227,9 +3234,33 @@ def command_preview_accept(root: Path, args: argparse.Namespace) -> None:
         write_variant(variant, state)
         print(draft_id)
         return
+    checked = draft_acceptance_check(root, args, variant, state, draft_id)
+    accept_checked_draft(variant, state, draft_id, checked)
+    if not getattr(args, '_automatic', False) and not getattr(args, '_receipt', False):
+        print(draft_id)
+
+
+def embedded_receipt_scenes(preview: Path, metadata: dict[str, Any]) -> list[str]:
+    """Scenes confirmed by the existing receipt, only if it belongs to exactly this Draft and inventory."""
+    path = preview / 'embedded-text-acceptance.json'
+    if not path.is_file():
+        return []
+    receipt = read_json(path)
+    if (receipt.get('snapshot_sha256') != metadata.get('snapshot_sha256')
+            or receipt.get('module_texts_sha256') != metadata.get('module_texts_sha256')
+            or not isinstance(receipt.get('scenes'), list)):
+        raise HarnessError('Embedded text receipt does not match this Draft; confirm with --confirm-embedded')
+    return [item.get('scene') for item in receipt['scenes'] if isinstance(item, dict) and item.get('confirmed') is True]
+
+
+def draft_acceptance_check(root: Path, args: argparse.Namespace, variant: Path, state: dict[str, Any],
+                           draft_id: str, *, reuse_receipt: bool = False) -> dict[str, Any]:
+    """Every check before accepting a Draft; writes nothing (shared by preview accept and workflow advance)."""
+    preview = variant / "previews" / draft_id
     if not preview.is_dir() or not (preview / "source-snapshot").is_dir():
         raise HarnessError(f"Incomplete preview: {draft_id}")
-    metadata = preview_metadata(preview)
+    # Frozen files (snapshot, Plan, design snapshot, projection) are checked the same way on both entries.
+    _, metadata = checked_preview(variant, draft_id)
     assert_full_draft(metadata)
     assert_preview_inputs(preview, metadata, variant)
     if metadata.get("review_mode") == "studio":
@@ -3253,18 +3284,41 @@ def command_preview_accept(root: Path, args: argparse.Namespace) -> None:
     if state.get('line') or metadata.get("source_plan") or metadata.get("review_mode") == "studio":
         assert_preview_ready(variant, state, direction_approval=direction_approval)
     embedded_confirmations = []
-    if metadata.get('module_texts_version') == 1:
-        import module_texts
-        if module_texts.needs_inventory(preview / 'source-snapshot'):
-            inventory_path = preview / 'module-texts.json'
-            if not inventory_path.is_file() or file_sha256(inventory_path) != metadata.get('module_texts_sha256'):
-                raise HarnessError('Frozen module text inventory changed or is missing')
-            try:
-                embedded_confirmations = module_texts.confirmation(read_json(inventory_path),
-                    getattr(args, 'confirm_embedded', None) or [], automatic=getattr(args, '_automatic', False))
-            except ValueError as error:
-                raise HarnessError(str(error)) from error
-    if not direction_approval:
+    import module_texts
+    snapshot = preview / 'source-snapshot'
+    version, rules = metadata.get('module_texts_version'), metadata.get('module_texts_rules')
+    if rules not in (None, module_texts.RULES):
+        raise HarnessError(f'Unsupported module_texts_rules {rules!r}; use a newer tool')
+    if version not in ((None, 1) if rules is None else (1, 2)):
+        raise HarnessError(f'Unsupported module_texts_version {version!r}; use a newer tool')
+    try:
+        # Registered before the font closure and canvas rules: accept only if those rules need no inventory.
+        stale = rules is None and module_texts.needs_inventory(snapshot)
+        needed = rules is not None and module_texts.needs_inventory(snapshot, include_canvas=version == 2)
+    except (OSError, ValueError) as error:
+        raise HarnessError(str(error)) from error
+    if stale:
+        raise HarnessError('Inventory rules were updated; register this Draft again (no re-render needed) before accepting')
+    if needed:
+        inventory_path = preview / 'module-texts.json'
+        if not inventory_path.is_file() or file_sha256(inventory_path) != metadata.get('module_texts_sha256'):
+            raise HarnessError('Frozen module text inventory changed or is missing')
+        confirmed = getattr(args, 'confirm_embedded', None) or []
+        if reuse_receipt and not confirmed and state.get('accepted_preview') == draft_id:
+            confirmed = embedded_receipt_scenes(preview, metadata)
+        try:
+            embedded_confirmations = module_texts.confirmation(read_json(inventory_path), confirmed,
+                                                               automatic=getattr(args, '_automatic', False))
+        except ValueError as error:
+            raise HarnessError(str(error)) from error
+    return {'preview': preview, 'metadata': metadata, 'effective': effective,
+            'direction_approval': direction_approval, 'embedded_confirmations': embedded_confirmations}
+
+
+def accept_checked_draft(variant: Path, state: dict[str, Any], draft_id: str, checked: dict[str, Any]) -> None:
+    preview, metadata = checked['preview'], checked['metadata']
+    embedded_confirmations = checked['embedded_confirmations']
+    if not checked['direction_approval']:
         plan_path = variant / 'ANIMATION_PLAN.md'
         text = plan_path.read_text(encoding='utf-8')
         plan = read_frontmatter(plan_path)
@@ -3274,8 +3328,8 @@ def command_preview_accept(root: Path, args: argparse.Namespace) -> None:
         atomic_write(plan_path, '---\n' + json.dumps(plan, ensure_ascii=False) + text[text.index('\n---', 3):])
     if state.get('line'):
         state['draft_acceptance'] = {'draft_id': draft_id, 'snapshot_sha256': metadata['snapshot_sha256'],
-                                     'plan_revision': metadata['plan_revision'], 'settings': effective,
-                                     'direction_approval': direction_approval,
+                                     'plan_revision': metadata['plan_revision'], 'settings': checked['effective'],
+                                     'direction_approval': checked['direction_approval'],
                                      'embedded_text_confirmations': embedded_confirmations,
                                      'module_texts_sha256': metadata.get('module_texts_sha256')}
     if embedded_confirmations:
@@ -3291,8 +3345,6 @@ def command_preview_accept(root: Path, args: argparse.Namespace) -> None:
         next_action="Prepare the final render from the accepted snapshot",
     )
     write_variant(variant, state)
-    if not getattr(args, '_automatic', False):
-        print(draft_id)
 
 
 def runtime_path(value: str | None, variable: str) -> Path:
@@ -3488,6 +3540,47 @@ def diagnose_frames_directory(variant: Path) -> Path:
     return target
 
 
+def module_text_inventory(project: Path, scenes: list, lock: dict) -> dict | None:
+    """The text inventory of a project, a failure record when it cannot be taken, or None if not needed."""
+    import module_texts
+    try:
+        if not module_texts.needs_inventory(project):
+            return None
+    except (ValueError, OSError) as error:
+        return {'complete': False, 'failure': str(error), 'items': []}
+    return module_texts.inventory_or_failure(project, scenes, lock)
+
+
+def command_text_check(root: Path, args: argparse.Namespace) -> None:
+    """Browser text and font closure check of current or a registered Plan/Draft; read-only."""
+    import module_texts
+    work, _ = selected_work(root, args, allow_archive=True)
+    require_workflow(work, 'hyperframes_video')
+    variant, state = selected_variant(root, work, args)
+    target = args.target if args.target == 'current' else validate_id(args.target, 'preview')
+    sample_scenes = None
+    if target == 'current':
+        project, settings = variant / 'project', state
+        plan_text = (variant / 'ANIMATION_PLAN.md').read_text(encoding='utf-8')
+    else:
+        preview, metadata = checked_preview(variant, target)
+        if metadata.get('purpose') not in {'plan', 'draft'} or metadata.get('kind', 'executable') != 'executable':
+            raise HarnessError('text check target must be current or a registered executable Plan or Draft')
+        project, settings = preview / 'source-snapshot', metadata.get('adopted_settings', state)
+        plan_text = (preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8')
+        # A Scene-scoped sample covers only its listed Scenes, as in preview diagnose.
+        if metadata.get('scope') == 'scene':
+            sample_scenes = metadata.get('sample_scenes')
+    scenes = scene_projection(project, plan_with_card(plan_text, settings), sample_scenes)
+    inventory = module_text_inventory(project, scenes, settings.get('appearance_lock') or {})
+    errors = [] if inventory is None else module_texts.blocking_errors(inventory)
+    # Always the full result on stdout, never a report file: the check stays read-only.
+    print(json.dumps({'ok': not errors, 'target': target, 'blocking_errors': errors,
+                      'items_count': len((inventory or {}).get('items', []))}, ensure_ascii=False, indent=2))
+    if errors:
+        raise HarnessError(f'text check found {len(errors)} blocking errors')
+
+
 def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
     if not args.work_override or not args.variant_override:
         raise HarnessError('Diagnostics require explicit --work and --variant; no Current fallback')
@@ -3564,6 +3657,10 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
         if getattr(args, '_evidence_dir', None):
             request['evidence_dir'] = str(args._evidence_dir)
     declared, carry_unverified = {}, []
+    try:
+        sections = explainer.load_section_map(project)
+    except explainer.ExplainerError:
+        sections = None
     if line:
         declared = {}
         cue_path = project / 'runtime/cues.json'
@@ -3574,27 +3671,27 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
                     continue
                 try:
                     from visual_plan import plan_cue
-                    at = explainer.find_cue(cues, plan_cue(segment['cue']))
+                    at = explainer.find_cue(cues, plan_cue(segment['cue']), sections)
                     declared.setdefault(round(at, 6), []).extend(segment['carry'])
                 except (ValueError, TypeError, KeyError):
                     carry_unverified.append({'reason': 'carry_cue_unresolved', 'segment': segment['id']})
         request['boundaries'] = list(declared)
     sampled = visual_diagnostics.probe(request, os.environ.get('HYPERFRAMES_NODE', 'node'))
     lock_path = project / 'appearance-lock.json'
-    diagnostic_lock = read_json(lock_path) if lock_path.is_file() else {}
+    try:
+        diagnostic_lock = read_json(lock_path) if lock_path.is_file() else {}
+    except (HarnessError, OSError, ValueError):
+        diagnostic_lock = {}  # reported below as inventory_failed by the shared text check
     import module_texts
     declared_texts = {json.dumps([item.get('scene'), item.get('asset'), item['id']]): item
                       for sample in sampled['samples'] for item in sample.get('module_texts', [])}
     font_unverified = []
-    if module_texts.needs_inventory(project):
-        try:
-            inventory_result = module_texts.collect(project, scenes, diagnostic_lock)
-            for item in inventory_result['items']:
-                declared_texts[json.dumps([item.get('scene'), item.get('asset'), item['id']])] = item
-            if (inventory_result.get('dom_fonts') or {}).get('coverage') is False:
-                font_unverified.append({'reason':'card_font_coverage_failed', **inventory_result['dom_fonts']})
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            font_unverified.append({'reason':'module_text_inventory_unverified', 'detail':str(error)})
+    inventory_result = module_text_inventory(project, scenes, diagnostic_lock)
+    blocking_texts = [] if inventory_result is None else module_texts.blocking_errors(inventory_result)
+    for item in (inventory_result or {}).get('items', []):
+        declared_texts[json.dumps([item.get('scene'), item.get('asset'), item['id']])] = item
+    if blocking_texts:
+        print(f'warning: text check found {len(blocking_texts)} blocking errors', file=sys.stderr)
     text_samples = [*sampled['samples'], *({'time': item['start'], 'ready': True, 'texts': [item]} for item in declared_texts.values())]
     text = visual_diagnostics.text_diagnostics(text_samples, contents['SCRIPT.md'], contents['RESEARCH.md'],
                                                contents['ANIMATION_PLAN.md'], minimum=args.minimum,
@@ -3611,12 +3708,14 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
     report = {'status': 'diagnostic_only' if before == after else 'stale',
               'work': work.name, 'variant': variant.name, 'target': target, **before,
               'parameters': {**parameters, 'minimum': args.minimum, 'similarity': args.similarity},
-              'd1': text, 'module_texts': {**module_texts.diagnostics(list(declared_texts.values())), 'unverified': font_unverified},
+              'd1': text, 'module_texts': {**module_texts.diagnostics(list(declared_texts.values())), 'unverified': font_unverified,
+                                           'blocking_errors': blocking_texts},
               'timeline': sampled.get('timeline', []),
               'rhythm': visual_diagnostics.rhythm_diagnostics(sampled['samples'], scoped_scenes,
                   plan=contents['ANIMATION_PLAN.md'],
                   cues=read_json(project / 'runtime/cues.json') if (project / 'runtime/cues.json').is_file() else None,
-                  mode='talking_head' if state.get('template') == 'talking_head' else diagnostic_lock.get('mode')),
+                  mode='talking_head' if state.get('template') == 'talking_head' else diagnostic_lock.get('mode'),
+                  sections=sections, capabilities=diagnostic_lock.get('capabilities')),
               'samples': sampled['samples'], 'viewport': sampled.get('viewport'),
               'unverified': sampled.get('unverified', []) + carry_unverified + [
                   {'reason': 'finite_sampling_not_full_playback_or_quality_acceptance'},
@@ -3630,6 +3729,9 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
         report['unverified'].append({'reason': 'range_limited_sampling', 'range': scope['range']})
     if sampled.get('determinism') is not None:
         report['determinism'] = sampled['determinism']
+        verdict = visual_diagnostics.determinism_verdict(sampled['determinism'], (scope or {}).get('times') or [])
+        report['determinism_ok'] = verdict['ok']
+        report['determinism_failed_times'] = verdict['failed_times']
     if getattr(args, 'frames', False):
         report['frames'] = {'directory': str(args._evidence_dir), 'files': [
             {'time': sample['time'], 'file': sample['screenshot']} for sample in sampled['samples'] if sample.get('screenshot')],
@@ -5037,6 +5139,10 @@ def command_workflow(root: Path, args: argparse.Namespace) -> None:
             atomic_write(work / 'WORK.md', '---\n' + json.dumps(metadata, ensure_ascii=False) + '\n---\n'
                          + document_body(work / 'WORK.md'))
     report = workflow_config.resolve(metadata, state)
+    if args.workflow_command == 'show':
+        report['variant_state'] = {key: state.get(key) for key in (
+            'status', 'wait_for', 'next_action', 'script_revision', 'plan_revision', 'accepted_visual_plan',
+            'accepted_preview', 'accepted_script_revision', 'accepted_plan_revision', 'current_final')}
     if args.workflow_command == 'stage':
         report['stage'] = args.stage
         card = lines.frozen(state) or lines.select(state)
@@ -5057,14 +5163,25 @@ def command_workflow_advance(root: Path, args: argparse.Namespace) -> None:
     work, _ = selected_work(root, args)
     require_workflow(work, 'hyperframes_video')
     variant, state = selected_variant(root, work, args)
+    if getattr(args, 'confirm_embedded', None) and args.stage != 'draft':
+        raise HarnessError('--confirm-embedded is only valid for workflow advance draft')
     if args.stage == 'draft':
         if not args.draft:
             raise HarnessError('Draft advancement requires --draft with the reviewed snapshot ID')
         _, metadata = checked_preview(variant, args.draft)
         if metadata.get('snapshot_sha256') != args.sha256:
             raise HarnessError('Draft changed; advance the exact reviewed snapshot')
-        args.draft_id = args.draft
-        command_preview_accept(root, args)
+        if read_frontmatter(work / "WORK.md").get("purpose") == "test":
+            raise HarnessError("test Work does not grant production acceptance")
+        draft_id = validate_id(args.draft, "draft id")
+        # Validate first; an already accepted Draft keeps its receipts and nothing is written.
+        checked = draft_acceptance_check(root, args, variant, state, draft_id, reuse_receipt=True)
+        unchanged = state.get('accepted_preview') == draft_id
+        if not unchanged:
+            accept_checked_draft(variant, state, draft_id, checked)
+        print_result(root, args, {'stage': 'draft', 'draft': draft_id, 'sha256': args.sha256,
+                                  'status': 'unchanged' if unchanged else 'advanced', 'confirmed': True,
+                                  'detail': 'already_confirmed' if unchanged else 'confirmed'})
         return
     path = input_path(variant, 'SCRIPT.md') if args.stage == 'script' else variant / 'ANIMATION_PLAN.md'
     digest = file_sha256(path)
@@ -5084,7 +5201,8 @@ def command_workflow_advance(root: Path, args: argparse.Namespace) -> None:
             atomic_write(work / 'WORK.md', '---\n' + json.dumps(owner, ensure_ascii=False) + '\n---\n' + document_body(work / 'WORK.md'))
         else:
             write_variant(variant, owner)
-    print_result(root, args, {'stage': args.stage, **record, 'status': 'unchanged' if unchanged else 'advanced'})
+    print_result(root, args, {'stage': args.stage, **record, 'status': 'unchanged' if unchanged else 'advanced',
+                              'confirmed': True, 'detail': 'already_confirmed' if unchanged else 'confirmed'})
 
 
 def script_sha256_arg(value: str) -> str:
@@ -5163,12 +5281,19 @@ def build_parser() -> argparse.ArgumentParser:
     cover_render.add_argument('--browser')
     cover_render.set_defaults(handler=command_cover)
     cover_commands.add_parser('export').set_defaults(handler=command_cover)
+    text_parser = commands.add_parser('text', help='Read-only text and font closure checks')
+    text_commands = text_parser.add_subparsers(dest='text_command', required=True)
+    text_check = text_commands.add_parser('check', help='Inventory embedded and DOM text against the font closure; exit 2 on blocking errors')
+    text_check.add_argument('--target', default='current', help='current, plan-vNNN or draft-vNNN')
+    text_check.set_defaults(handler=command_text_check)
     flow = commands.add_parser('workflow', help='Independent human gates and stage-scoped guidance')
     flow_commands = flow.add_subparsers(dest='workflow_command', required=True)
     advance = flow_commands.add_parser('advance', help='Advancing confirms only the exact reviewed input')
     advance.add_argument('stage', choices=('script', 'plan', 'draft'))
     advance.add_argument('--sha256', required=True)
     advance.add_argument('--draft')
+    advance.add_argument('--confirm-embedded', action='append', metavar='SCENE',
+                         help='Draft only: confirm embedded text for this Scene, as preview accept; repeat per Scene')
     advance.set_defaults(handler=command_workflow_advance)
     flow_commands.add_parser('show').set_defaults(handler=command_workflow)
     flow_put = flow_commands.add_parser('put')
@@ -5687,6 +5812,7 @@ def operation_lock(root: Path, args: argparse.Namespace):
             or args.command == 'exports' and args.exports_command == 'reindex' and not args.apply
             or args.command == 'storage' and args.storage_command == 'plan'
             or args.command == 'preview' and args.preview_command in {'diagnose', 'list', 'diff', 'context'}
+            or args.command == 'text' and args.text_command == 'check'
             or args.command == 'component' and args.component_command in {'list', 'interface', 'validate', 'verify', 'trace'}):
         yield
         return
@@ -5763,6 +5889,7 @@ def execute_command(target_root: Path, args: argparse.Namespace) -> int:
             if (args.command in {"finalize", "archive", "reopen", "park", "review", "migrate", "successor"}
                     or args.command == "root" and args.root_command == "set"
                     or args.command == "preview" and (args.preview_command == "accept" or getattr(args, "final", False))
+                    or args.command == "workflow" and args.workflow_command == "advance" and args.stage == "draft"
                     or args.command == "component" and args.component_command in {"install", "accept"}
                     and not os.environ.get("HYPERFRAMES_AI_ASSET_REVIEW_ROOT")
                     or args.command == "request" and args.request_command not in {"freeze", "export", "feedback"}):

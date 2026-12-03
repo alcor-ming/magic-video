@@ -3,8 +3,115 @@ import os from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
+import {crc32, inflateSync} from 'node:zlib';
 
 export const defaults = {step: 0.5, width: 960, timeout_ms: 5000};
+export const determinismDefaults = {max_channel_delta: 2, max_diff_ratio: 0.0005};
+
+// Re-seek comparison bounds: at most 8 levels per channel and 0.5% of pixels.
+export function parseDeterminismTolerance(raw) {
+  if (raw === undefined || raw === null) return {...determinismDefaults};
+  if (typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => !(key in determinismDefaults)))
+    throw new Error('Invalid determinism tolerance');
+  const value = {...determinismDefaults, ...raw};
+  if (!Number.isInteger(value.max_channel_delta) || value.max_channel_delta < 0 || value.max_channel_delta > 8)
+    throw new Error('Invalid determinism tolerance: max_channel_delta must be an integer 0..8');
+  if (typeof value.max_diff_ratio !== 'number' || !Number.isFinite(value.max_diff_ratio) || value.max_diff_ratio < 0 || value.max_diff_ratio > 0.005)
+    throw new Error('Invalid determinism tolerance: max_diff_ratio must be 0..0.005');
+  return value;
+}
+
+// Decode a non-interlaced 8-bit grey/RGB/grey-alpha/RGBA PNG to RGBA pixels.
+export function decodePng(buffer) {
+  if (buffer.length < 33 || buffer.toString('hex', 0, 8) !== '89504e470d0a1a0a') throw new Error('not a PNG');
+  let at = 8, header, chunks = [], ended = false;
+  while (at + 12 <= buffer.length) {
+    const length = buffer.readUInt32BE(at), type = buffer.toString('ascii', at + 4, at + 8);
+    if (at + 12 + length > buffer.length) throw new Error('truncated PNG');
+    if (crc32(buffer.subarray(at + 4, at + 8 + length)) !== buffer.readUInt32BE(at + 8 + length)) throw new Error('PNG chunk CRC mismatch: ' + type);
+    const data = buffer.subarray(at + 8, at + 8 + length);
+    if (type === 'IHDR') header = data;
+    else if (type === 'IDAT') chunks.push(data);
+    else if (type === 'IEND') { ended = true; break; }
+    at += 12 + length;
+  }
+  if (!header) throw new Error('PNG has no IHDR');
+  if (!ended) throw new Error('truncated PNG: no IEND');
+  const width = header.readUInt32BE(0), height = header.readUInt32BE(4), depth = header[8], color = header[9];
+  const channels = {0: 1, 2: 3, 4: 2, 6: 4}[color];
+  if (depth !== 8 || !channels || header[12] !== 0) throw new Error('unsupported PNG format');
+  const raw = inflateSync(Buffer.concat(chunks)), stride = width * channels;
+  if (raw.length !== height * (stride + 1)) throw new Error('PNG image data has the wrong length');
+  const rows = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)], line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const left = x >= channels ? rows[y * stride + x - channels] : 0, up = y ? rows[(y - 1) * stride + x] : 0;
+      const corner = x >= channels && y ? rows[(y - 1) * stride + x - channels] : 0;
+      let value = line[x];
+      if (filter === 1) value += left;
+      else if (filter === 2) value += up;
+      else if (filter === 3) value += (left + up) >> 1;
+      else if (filter === 4) {
+        const p = left + up - corner, pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - corner);
+        value += pa <= pb && pa <= pc ? left : pb <= pc ? up : corner;
+      } else if (filter !== 0) throw new Error('invalid PNG filter');
+      rows[y * stride + x] = value & 255;
+    }
+  }
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    const source = rows.subarray(i * channels, (i + 1) * channels);
+    const [r, g, b] = channels >= 3 ? source : [source[0], source[0], source[0]];
+    rgba.set([r, g, b, channels === 4 ? source[3] : channels === 2 ? source[1] : 255], i * 4);
+  }
+  return {width, height, rgba};
+}
+
+// Count pixels whose largest channel difference exceeds max_channel_delta; equal ratio still passes.
+export function compareDeterminismBuffers(first, again, tolerance = determinismDefaults) {
+  const identical = Buffer.compare(Buffer.from(first), Buffer.from(again)) === 0;
+  let a, b;
+  // Identical bytes still have to be a readable frame; two equal broken captures prove nothing.
+  try { a = decodePng(Buffer.from(first)); b = identical ? a : decodePng(Buffer.from(again)); }
+  catch (error) { return {identical, within_tolerance: false, max_delta: null, diff_ratio: null, detail: 'decode_failed: ' + error.message}; }
+  if (identical) return {identical, within_tolerance: true, max_delta: 0, diff_ratio: 0};
+  if (a.width !== b.width || a.height !== b.height)
+    return {identical, within_tolerance: false, max_delta: null, diff_ratio: null, detail: 'size_mismatch'};
+  let count = 0, max = 0;
+  for (let i = 0; i < a.rgba.length; i += 4) {
+    const delta = Math.max(Math.abs(a.rgba[i] - b.rgba[i]), Math.abs(a.rgba[i + 1] - b.rgba[i + 1]),
+      Math.abs(a.rgba[i + 2] - b.rgba[i + 2]), Math.abs(a.rgba[i + 3] - b.rgba[i + 3]));
+    if (delta > max) max = delta;
+    if (delta > tolerance.max_channel_delta) count++;
+  }
+  const diff_ratio = count / (a.width * a.height);
+  return {identical, within_tolerance: diff_ratio <= tolerance.max_diff_ratio, max_delta: max, diff_ratio};
+}
+
+// One entry per requested time, in request order; a missing first capture is a failed entry, never skipped.
+export async function determinismEntries({times, samples, duration, evidenceDir, tolerance, reseek}) {
+  const entries = [], last = Math.max(0, duration - 0.001), via = [0, last];
+  for (const time of times) {
+    const sampleTime = Math.round(Math.min(last, Math.max(0, time)) * 1e6) / 1e6;
+    const value = samples.get(sampleTime);
+    const base = {time, sample_time: value?.time ?? sampleTime, via};
+    if (!value?.screenshot) { entries.push({...base, identical: null, within_tolerance: false, detail: 'initial_screenshot_missing'}); continue; }
+    try {
+      const again = Buffer.from(await reseek(value));
+      const first = await fs.readFile(path.join(evidenceDir, value.screenshot));
+      const entry = {...base, ...compareDeterminismBuffers(first, again, tolerance)};
+      if (!entry.identical) {
+        entry.reseek = value.screenshot.replace(/\.png$/, '-reseek.png');
+        await fs.writeFile(path.join(evidenceDir, entry.reseek), again);
+      }
+      entries.push(entry);
+    } catch (error) {
+      entries.push({...base, identical: null, within_tolerance: false, detail: error.message});
+    }
+  }
+  return entries;
+}
 
 export function inspectCarry() {
   const result = [];
@@ -391,6 +498,7 @@ export async function inspectFrame(scenes, time) {
 export async function probe(input) {
   const deadline = Date.now() + 25 * 60 * 1000;
   const parameters = {...defaults, ...input.parameters};
+  const tolerance = parseDeterminismTolerance(input.determinism_tolerance);
   if (input.fps !== undefined && (!Number.isFinite(input.fps) || input.fps <= 0)) throw new Error('Invalid frame rate');
   for (const key of Object.keys(defaults)) if (!Number.isFinite(parameters[key]) || parameters[key] <= 0)
     throw new Error('Invalid positive parameter: ' + key);
@@ -565,25 +673,15 @@ export async function probe(input) {
     if (explicit) result.unverified.push('Explicit sample times: boundary and helper samples skipped.');
     if (input.measurements && explicit && input.evidence_dir) {
       // Re-seek each explicit time through both ends of the film and compare pixels with the first capture.
-      result.determinism = [];
-      for (const time of [...times].sort((a, b) => a - b)) {
-        const value = samples.get(Math.round(Math.min(duration - 0.001, Math.max(0, time)) * 1e6) / 1e6);
-        if (!value?.screenshot) continue;
-        const via = [0, last];
-        try {
+      result.determinism_tolerance = tolerance;
+      result.determinism = await determinismEntries({times: [...times].sort((a, b) => a - b), samples, duration,
+        evidenceDir: input.evidence_dir, tolerance, reseek: async value => {
           const recheckDeadline = Date.now() + parameters.timeout_ms * 3;
           const remaining = () => ({timeout: Math.max(1, recheckDeadline - Date.now())});
-          for (const stop of [...via, value.time]) await settle(stop, remaining);
+          for (const stop of [0, last, value.time]) await settle(stop, remaining);
           const box = await iframe.boundingBox();
-          const again = Buffer.from(await page.screenshot({type: 'png', clip: box}));
-          const first = await fs.readFile(path.join(input.evidence_dir, value.screenshot));
-          const identical = first.equals(again);
-          if (!identical) await fs.writeFile(path.join(input.evidence_dir, value.screenshot.replace(/\.png$/, '-reseek.png')), again);
-          result.determinism.push({time: value.time, via, identical});
-        } catch (error) {
-          result.determinism.push({time: value.time, via, identical: null, detail: error.message});
-        }
-      }
+          return page.screenshot({type: 'png', clip: box});
+        }});
     }
     if (input.measurements && !explicit) {
       const boundaries = new Set([...(input.scenes || []).map(scene => scene.start), ...(input.boundaries || [])]);

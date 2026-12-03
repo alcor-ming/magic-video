@@ -10,7 +10,83 @@ import net from 'node:net';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
-import {probe} from '../.studio/visual_probe.mjs';
+import {deflateSync} from 'node:zlib';
+import {probe, determinismDefaults, parseDeterminismTolerance, compareDeterminismBuffers, decodePng, determinismEntries}
+  from '../.studio/visual_probe.mjs';
+
+// Pure determinism checks first: they need no Studio or browser.
+const crcTable = Array.from({length: 256}, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+const crc = data => { let c = 0xffffffff; for (const byte of data) c = crcTable[(c ^ byte) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const chunk = (type, data) => { const out = Buffer.alloc(12 + data.length); out.writeUInt32BE(data.length, 0); out.write(type, 4, 'ascii');
+  data.copy(out, 8); out.writeUInt32BE(crc(out.subarray(4, 8 + data.length)), 8 + data.length); return out; };
+// RGBA PNG; rows cycle through filters 0..4 so the decoder is exercised on every filter type.
+function png(width, height, pixel) {
+  const stride = width * 4, rows = Buffer.alloc(height * stride), raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) rows.set(pixel(x, y), y * stride + x * 4);
+  for (let y = 0; y < height; y++) {
+    const filter = y % 5; raw[y * (stride + 1)] = filter;
+    for (let x = 0; x < stride; x++) {
+      const left = x >= 4 ? rows[y * stride + x - 4] : 0, up = y ? rows[(y - 1) * stride + x] : 0, corner = x >= 4 && y ? rows[(y - 1) * stride + x - 4] : 0;
+      const p = left + up - corner, pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - corner);
+      const predicted = [0, left, up, (left + up) >> 1, pa <= pb && pa <= pc ? left : pb <= pc ? up : corner][filter];
+      raw[y * (stride + 1) + 1 + x] = (rows[y * stride + x] - predicted) & 255;
+    }
+  }
+  const header = Buffer.alloc(13); header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 6;
+  return {rows, buffer: Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])};
+}
+{
+  // Row 0 has R = 0, so setting R to 255 there is a delta of exactly 255; G stays below 253.
+  const base = (x, y) => [y === 0 ? 0 : (x * 7 + y) & 255, (y * 2) & 255, (x ^ y) & 255, 255];
+  const hot = count => png(200, 100, (x, y) => y === 0 && x < count ? [255, ...base(x, y).slice(1)] : base(x, y)).buffer;
+  const reference = png(200, 100, base);
+  assert.deepEqual(Buffer.from(decodePng(reference.buffer).rgba), reference.rows, 'decoder handles filters 0..4');
+  const near = delta => png(200, 100, (x, y) => base(x, y).map((value, channel) => channel === 1 ? Math.min(255, value + delta) : value)).buffer;
+  const cases = [
+    ['identical', reference.buffer, true],
+    ['one pixel at 255', hot(1), true],
+    ['every pixel at 2', near(2), true],
+    ['a few pixels at 3', png(200, 100, (x, y) => y === 0 && x < 5 ? base(x, y).map((value, channel) => channel === 1 ? value + 3 : value) : base(x, y)).buffer, true],
+    ['every pixel at 3', near(3), false],
+    ['ten pixels at 255', hot(10), true],
+    ['eleven pixels at 255', hot(11), false],
+    ['different size', png(100, 200, base).buffer, false],
+  ];
+  assert(decodePng(reference.buffer).rgba.every((value, index) => index % 4 !== 1 || value <= 252), 'every G moves by the full delta');
+  for (const [name, other, expected] of cases)
+    assert.equal(compareDeterminismBuffers(reference.buffer, other).within_tolerance, expected, name);
+  assert.equal(compareDeterminismBuffers(reference.buffer, near(3)).diff_ratio, 1);
+  assert.deepEqual([compareDeterminismBuffers(reference.buffer, hot(11)).max_delta, compareDeterminismBuffers(reference.buffer, hot(11)).diff_ratio], [255, 11 / 20000]);
+  assert.equal(compareDeterminismBuffers(reference.buffer, png(100, 200, base).buffer).detail, 'size_mismatch');
+  assert.match(compareDeterminismBuffers(reference.buffer, Buffer.from('not a png')).detail, /^decode_failed/);
+  const truncated = reference.buffer.subarray(0, reference.buffer.length - 12); // IEND removed
+  assert.equal(compareDeterminismBuffers(truncated, Buffer.from(truncated)).within_tolerance, false, 'a PNG without IEND is unreadable');
+  const flipped = Buffer.from(reference.buffer); flipped[40] ^= 1; // inside IDAT: CRC no longer matches
+  assert.match(compareDeterminismBuffers(flipped, Buffer.from(flipped)).detail, /^decode_failed: PNG chunk CRC mismatch/);
+  const broken = Buffer.from('same broken capture');
+  assert.deepEqual([compareDeterminismBuffers(broken, broken).identical, compareDeterminismBuffers(broken, broken).within_tolerance], [true, false],
+    'two identical unreadable captures do not pass');
+  assert.equal(compareDeterminismBuffers(reference.buffer, near(3), {max_channel_delta: 3, max_diff_ratio: 0}).within_tolerance, true);
+  assert.deepEqual(parseDeterminismTolerance(undefined), determinismDefaults);
+  assert.deepEqual(parseDeterminismTolerance({max_channel_delta: 8}), {...determinismDefaults, max_channel_delta: 8});
+  for (const bad of [{max_channel_delta: 9}, {max_channel_delta: -1}, {max_channel_delta: 1.5}, {max_diff_ratio: 0.0051},
+    {max_diff_ratio: -0.1}, {max_diff_ratio: Infinity}, {max_diff_ratio: '0.001'}, {extra: 1}, [], 'loose'])
+    assert.throws(() => parseDeterminismTolerance(bad), /Invalid determinism tolerance/, JSON.stringify(bad));
+  const evidenceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hf-determinism-'));
+  await fs.writeFile(path.join(evidenceDir, 'f1.png'), reference.buffer);
+  await fs.writeFile(path.join(evidenceDir, 'f2.png'), reference.buffer);
+  const samples = new Map([[1, {time: 1, screenshot: 'f1.png'}], [3.999, {time: 3.999, screenshot: 'f2.png'}]]);
+  const entries = await determinismEntries({times: [1, 2, 4], samples, duration: 4, evidenceDir, tolerance: determinismDefaults,
+    reseek: async value => value.time === 1 ? reference.buffer : near(3)});
+  assert.deepEqual(entries.map(entry => entry.time), [1, 2, 4], 'one entry per requested time, in request order');
+  assert.deepEqual(entries.map(entry => [entry.identical, entry.within_tolerance]), [[true, true], [null, false], [false, false]]);
+  assert.equal(entries[1].detail, 'initial_screenshot_missing');
+  assert.equal(entries[2].sample_time, 3.999, 'the end time is sampled just inside the composition');
+  assert.equal(entries[2].reseek, 'f2-reseek.png');
+  assert.deepEqual(await fs.readFile(path.join(evidenceDir, entries[2].reseek)), near(3), 'reseek evidence is readable');
+  assert.equal('reseek' in entries[0], false);
+  await fs.rm(evidenceDir, {recursive: true});
+}
 
 const {HF_PACKAGE, CHROME_PATH, VIDEO_FIXTURE} = process.env;
 assert(HF_PACKAGE && CHROME_PATH, 'Set HF_PACKAGE and CHROME_PATH');
@@ -154,8 +230,9 @@ try {
       assert.deepEqual(exact.samples.map(item => item.time), [2.5, 3.25], 'explicit times replace the grid');
       assert(exact.samples.every(item => item.screenshot), 'explicit samples are saved as frames');
       for (const item of exact.samples) await fs.access(path.join(evidence, item.screenshot));
-      assert.deepEqual(exact.determinism.map(item => [item.time, item.identical]), [[2.5, true], [3.25, true]],
+      assert.deepEqual(exact.determinism.map(item => [item.time, item.identical, item.within_tolerance]), [[2.5, true, true], [3.25, true, true]],
         'every explicit time is re-seeked through both ends and compared');
+      assert.deepEqual(exact.determinism_tolerance, determinismDefaults);
       checks.push({mode: 'transition-scoped', samples: ranged.samples.length + exact.samples.length});
     }
     checks.push({mode, samples: report.samples.length});

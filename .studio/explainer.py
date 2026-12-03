@@ -80,7 +80,45 @@ def build_cues(text, alignment_bytes):
             "mismatches": mismatches, "speech_intervals": intervals}
 
 
-def find_cue(cues, query):
+CUE_QUERY_KEYS = {"token", "nth", "within", "edge", "anchor"}
+
+
+def _section_list(sections):
+    """Accept section_map.json ({sections, characters}) or its bare sections list."""
+    if isinstance(sections, dict):
+        sections = sections.get("sections")
+    if not isinstance(sections, list) or any(not isinstance(item, dict) for item in sections):
+        raise ExplainerError("invalid_section_map")
+    return sections
+
+
+def _anchor_slice(chars, anchor, sections):
+    """Character range [start, end) of one Script Anchor in the cue characters."""
+    if sections is None:
+        raise ExplainerError("anchor_requires_section_map")
+    found = [item for item in _section_list(sections) if item.get("anchor") == anchor]
+    if not found:
+        raise ExplainerError("anchor_not_found")
+    if len(found) > 1:
+        raise ExplainerError("anchor_ambiguous")
+    section = found[0]
+    if "char_start" in section or "char_end" in section:
+        start, end = section.get("char_start"), section.get("char_end")
+        if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(chars)):
+            raise ExplainerError("invalid_section_map")
+        return start, end
+    # Older section maps only carry measured times: slice by the aligned characters inside them.
+    low, high = section.get("start"), section.get("end")
+    if type(low) not in (int, float) or type(high) not in (int, float):
+        raise ExplainerError("anchor_unaligned")
+    inside = [index for index, char in enumerate(chars)
+              if char["aligned"] and char["start"] >= low and char["end"] <= high]
+    if not inside:
+        raise ExplainerError("anchor_unaligned")
+    return inside[0], inside[-1] + 1
+
+
+def find_cue(cues, query, sections=None):
     query = {"token": query} if isinstance(query, str) else query
     if isinstance(query, dict) and ({'bar', 'beat'} & query.keys()):
         if set(query) != {'bar', 'beat'}:
@@ -92,14 +130,18 @@ def find_cue(cues, query):
             return find_beat(cues['beat_grid'], query['bar'], query['beat'])
         except ValueError as exc:
             raise ExplainerError(str(exc)) from exc
-    if (not isinstance(query, dict) or set(query) - {"token", "nth", "within", "edge"}
-            or not isinstance(query.get("token"), str) or not query["token"]):
+    if not isinstance(query, dict) or set(query) - CUE_QUERY_KEYS:
         raise ExplainerError("Invalid cue query")
-    token, edge = query["token"], query.get("edge", "start")
+    anchor, token = query.get("anchor"), query.get("token")
+    if anchor is not None and (not isinstance(anchor, str) or not anchor):
+        raise ExplainerError("Invalid cue anchor")
+    if (token is not None or anchor is None) and (not isinstance(token, str) or not token):
+        raise ExplainerError("Invalid cue query")
+    edge = query.get("edge", "start")
     if edge not in ("start", "end"):
         raise ExplainerError("Invalid cue edge")
     nth = query.get("nth")
-    if nth is not None and (type(nth) is not int or nth < 1):
+    if nth is not None and (token is None or type(nth) is not int or nth < 1):
         raise ExplainerError("Invalid cue nth")
     window = query.get("within")
     if window is not None:
@@ -108,13 +150,23 @@ def find_cue(cues, query):
         number(window[0], "cue window start")
         number(window[1], "cue window end", minimum=window[0])
     text, chars = cues["text"], cues["characters"]
+    low, high = _anchor_slice(chars, anchor, sections) if anchor is not None else (0, len(chars))
+    if token is None:
+        timed = [char for char in chars[low:high] if char["aligned"]]
+        if not timed:
+            raise ExplainerError("anchor_unaligned")
+        at = timed[0]["start"] if edge == "start" else timed[-1]["end"]
+        if window is not None and not window[0] <= at <= window[1]:
+            raise ExplainerError("cue_not_found")
+        return at
     matches = []
-    offset = text.find(token)
-    while offset >= 0:
+    offset = text.find(token, low)
+    while 0 <= offset and offset + len(token) <= high:
         span = chars[offset:offset + len(token)]
         aligned = all(char["aligned"] for char in span)
         known = [char for char in span if char["aligned"]]
-        if window is None or not known or known[0]["start"] >= window[0] and known[-1]["end"] <= window[1]:
+        # A window only admits matches it can place: at least one timed character, all inside it.
+        if window is None or known and all(window[0] <= char["start"] and char["end"] <= window[1] for char in known):
             matches.append((span, aligned))
         offset = text.find(token, offset + 1)
     if not matches or nth is not None and nth > len(matches):
@@ -125,6 +177,14 @@ def find_cue(cues, query):
     if not aligned:
         raise ExplainerError("cue_unaligned")
     return span[0]["start"] if edge == "start" else span[-1]["end"]
+
+
+def load_section_map(project):
+    """The frozen Script Anchor sections of a project, or None when it has none."""
+    path = Path(project) / "runtime/section_map.json"
+    if not path.is_file():
+        return None
+    return _section_list(read_json(path))
 
 
 def validate_cues(data):

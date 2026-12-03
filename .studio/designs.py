@@ -69,6 +69,8 @@ CHECKS = {"english": "english_plan.py", "director": "director_plan.py",
           "css-contract": "css_contract.py", "frame-blank": "stage_checks.py"}
 # Checks of retired cards: still readable in frozen snapshots and old Locks, never run.
 RETIRED_CHECKS = ("math", "math-complete")
+# Optional, advisory text density limits a card may declare in its thresholds.
+TEXT_DENSITY_THRESHOLDS = ("max_screen_texts", "max_chars_per_text")
 
 
 def legacy_capabilities(mode: str) -> dict:
@@ -96,7 +98,7 @@ def capabilities(value: dict) -> dict:
 
 def validate_capabilities(value: object) -> None:
     required = {"layers", "rolls", "bindings", "checks", "research_template"}
-    if not isinstance(value, dict) or set(value) != required:
+    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {"storyboard"}:
         raise DesignError("capabilities requires layers, rolls, bindings, checks and research_template")
     layers = value["layers"]
     if not isinstance(layers, dict) or set(layers) != {"required", "optional"}:
@@ -121,6 +123,39 @@ def validate_capabilities(value: object) -> None:
     if (not isinstance(template, str) or not template or Path(template).name != template
             or template in (".", "..")):
         raise DesignError("Invalid research_template reference")
+    if "storyboard" in value:
+        _validate_storyboard(value)
+
+
+def _validate_storyboard(value: dict) -> None:
+    storyboard = value["storyboard"]
+    if (not isinstance(storyboard, dict) or set(storyboard) not in ({"enabled"}, {"enabled", "start_roles"})
+            or type(storyboard["enabled"]) is not bool):
+        raise DesignError("capabilities.storyboard requires enabled and optional start_roles")
+    given = "start_roles" in storyboard
+    roles = storyboard.get("start_roles")
+    if given and not isinstance(roles, list):
+        raise DesignError("capabilities.storyboard.start_roles must be a list")
+    if not storyboard["enabled"]:
+        if value["rolls"]:
+            raise DesignError("capabilities.storyboard cannot be disabled while rolls is true")
+        if given and roles != []:
+            raise DesignError("Disabled capabilities.storyboard takes no start_roles")
+        return
+    if "director" not in value["checks"]:
+        raise DesignError("capabilities.storyboard requires the director check")
+    if given and (not roles or any(role not in ("A", "B") for role in roles) or len(roles) != len(set(roles))):
+        raise DesignError("capabilities.storyboard.start_roles must list A and/or B once each")
+
+
+def storyboard_policy(caps: dict) -> dict:
+    """Whether the A/B storyboard is checked, and which roles may open a Scene."""
+    storyboard = caps.get("storyboard")
+    if storyboard is None:
+        return {"enabled": bool(caps["rolls"]), "start_roles": ["A"] if caps["rolls"] else []}
+    if not storyboard["enabled"]:
+        return {"enabled": False, "start_roles": []}
+    return {"enabled": True, "start_roles": list(storyboard.get("start_roles", ["A"]))}
 
 # Leaf schema shared by the card `defaults` and every layer `overrides`.
 SCHEMA = {
@@ -508,8 +543,18 @@ def _validate_runtime(identity: str, value) -> None:
 
 def _validate_design_body(identity: str, card: dict) -> None:
     caps = capabilities(card)
-    if caps["rolls"] and not isinstance(card.get("subjects"), dict):
-        raise DesignError(f"rolls requires subjects: {identity}")
+    if caps["rolls"] or storyboard_policy(caps)["enabled"]:
+        subjects = card.get("subjects")
+        if not isinstance(subjects, dict) or any(
+                not isinstance(subjects.get(role), dict)
+                or not all(isinstance(subjects[role].get(key), str) for key in ("primary", "secondary"))
+                for role in ("A", "B")):
+            raise DesignError(f"rolls or storyboard requires A/B subjects: {identity}")
+    thresholds = card.get("thresholds")
+    if isinstance(thresholds, dict):
+        for key in TEXT_DENSITY_THRESHOLDS:
+            if key in thresholds and (type(thresholds[key]) is not int or thresholds[key] < 1):
+                raise DesignError(f"thresholds.{key} must be a positive integer: {identity}")
     fields = card.get("fields")
     if not isinstance(fields, list) or any(field not in FIELDS for field in fields):
         raise DesignError(f"Invalid design field declaration: {identity}")

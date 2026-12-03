@@ -324,5 +324,45 @@ class VisualTextTests(unittest.TestCase):
             self.assertEqual('/title', entries[-1]['pointer'])
 
 
+class TextChangeLayerAndDeterminismTests(unittest.TestCase):
+    """Without a required text layer, stage and overlay words count as visible text changes."""
+
+    def changes(self, layer, capabilities):
+        from visual_diagnostics import rhythm_diagnostics
+        samples = [{'time': time, 'ready': True, 'texts': [{'layer': layer, 'scene': 'S01', 'selector': '#t', 'text': word}]}
+                   for time, word in ((0, 'one'), (1, 'two'))]
+        report = rhythm_diagnostics(samples, [{'id': 'S01', 'start': 0, 'duration': 2}], capabilities=capabilities)
+        return [event['time'] for event in report['events'] if event['kind'] == 'observed_text_change']
+
+    def test_observed_text_layers_follow_the_required_layers(self):
+        optional = {'layers': {'required': ['background', 'stage'], 'optional': ['text']}}
+        required = {'layers': {'required': ['text', 'stage'], 'optional': []}}
+        self.assertEqual([1], self.changes('stage', optional))
+        self.assertEqual([1], self.changes('overlay', optional))
+        self.assertEqual([], self.changes('captions', optional))
+        self.assertEqual([], self.changes('background', optional))
+        self.assertEqual([], self.changes('stage', required))
+        self.assertEqual([], self.changes('stage', None))
+        self.assertEqual([1], self.changes('text', required))
+
+    def test_determinism_verdict_by_requested_time(self):
+        from visual_diagnostics import determinism_verdict
+        old = [{'time': 1, 'identical': True}, {'time': 2, 'identical': True}]
+        self.assertEqual({'ok': True, 'failed_times': []}, determinism_verdict(old, [1, 2]))
+        self.assertEqual([2], determinism_verdict([old[0], {'time': 2, 'identical': False}], [1, 2])['failed_times'])
+        self.assertEqual([2], determinism_verdict(old[:1], [1, 2])['failed_times'])
+        new = [{'time': 1, 'identical': False, 'within_tolerance': True},
+               {'time': 3.0, 'sample_time': 2.999, 'identical': True, 'within_tolerance': True},
+               {'time': 2, 'identical': None, 'within_tolerance': False, 'detail': 'initial_screenshot_missing'}]
+        self.assertEqual({'ok': False, 'failed_times': [2]}, determinism_verdict(new, [1, 2, 3]))
+        self.assertEqual({'ok': True, 'failed_times': []}, determinism_verdict(new, [1, 3]))
+        self.assertEqual([3], determinism_verdict([{'time': 2.999, 'identical': True}], [3])['failed_times'],
+                         'an old entry at the clamped sample time does not stand in for the requested end time')
+        near = [{'time': 0.3, 'within_tolerance': True}, {'time': 0.300001, 'within_tolerance': False}]
+        self.assertEqual([0.300001], determinism_verdict(near, [0.3, 0.300001])['failed_times'],
+                         'neighbouring requested times never stand in for each other')
+        twice = [{'time': 1, 'within_tolerance': True}, {'time': 1, 'within_tolerance': False}]
+        self.assertEqual([1], determinism_verdict(twice, [1])['failed_times'], 'every entry for a time must pass')
+
 if __name__ == '__main__':
     unittest.main()

@@ -13,7 +13,7 @@ import critic
 import explainer
 import visual_memory as memory
 from storage import scoped_path
-from visual_plan import plan_scene_rows, scene_projection
+from visual_plan import plan_cue, plan_scene_rows, scene_projection
 
 
 def context(api, root, args):
@@ -128,9 +128,10 @@ def segment_frames(api, variant, target, segment):
         if position is None:
             raise ValueError('Unknown storyboard segment')
         cues = memory.read(preview / 'source-snapshot/runtime/cues.json')
-        start = explainer.find_cue(cues, segments[position]['cue'])
+        sections = explainer.load_section_map(preview / 'source-snapshot')
+        start = explainer.find_cue(cues, plan_cue(segments[position]['cue']), sections)
         if position + 1 < len(segments):
-            end = explainer.find_cue(cues, segments[position + 1]['cue'])
+            end = explainer.find_cue(cues, plan_cue(segments[position + 1]['cue']), sections)
         role = segments[position]['role']
     if not scene['start'] <= start < end <= scene['start'] + scene['duration']:
         raise ValueError('Sample segment lies outside its Scene')
