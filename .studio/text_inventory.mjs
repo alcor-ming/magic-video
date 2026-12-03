@@ -85,6 +85,7 @@ const mediaPlaceholder = Buffer.from([
 ].join(''), 'base64');
 const browser = await puppeteer.launch({executablePath: process.env.HYPERFRAMES_BROWSER_PATH || process.env.CHROME_PATH || '/usr/bin/google-chrome', headless: true, args: process.platform === 'linux' ? ['--no-sandbox'] : []});
 const errors = [], items = new Map(), domTexts = [];
+const loadedLocalFonts = new Set();
 try {
   const page = await browser.newPage();
   await page.setViewport({width: input.width || 1920, height: input.height || 1080});
@@ -127,6 +128,7 @@ try {
           contentType: image ? 'image/png' : 'video/webm'});
       }
       const types = {'.js':'text/javascript', '.mjs':'text/javascript', '.json':'application/json', '.html':'text/html', '.css':'text/css', '.woff':'font/woff', '.woff2':'font/woff2', '.ttf':'font/ttf', '.otf':'font/otf'};
+      if (['.otf', '.ttf', '.woff', '.woff2'].includes(path.extname(file).toLowerCase())) loadedLocalFonts.add(file);
       await request.respond({status: 200, body: await fs.readFile(file), contentType: (types[path.extname(file)] || 'application/octet-stream') + (['.html','.js','.mjs','.css','.json'].includes(path.extname(file)) ? '; charset=utf-8' : '')});
     } catch (error) { errors.push(error.message); await request.abort(); }
   });
@@ -208,11 +210,14 @@ try {
   }
   await cdp.detach();
   let fonts = lock.card_fonts?.fonts;
-  if (!fonts && lock.selection.theme) {
+  if (!fonts && lock.selection?.theme) {
     const asset = lock.assets.find(asset => asset.ref === lock.selection.theme.ref);
     const metadata = JSON.parse(await fs.readFile(path.join(directory,asset.vendor_path,'asset.json'),'utf8'));
     const theme = JSON.parse(await fs.readFile(path.join(directory,asset.vendor_path,metadata.entry),'utf8'));
     fonts = (theme.fonts || []).map(font => ({...font,path:asset.vendor_path+'/'+font.path}));
+  }
+  if (!fonts && !lock.selection?.theme && loadedLocalFonts.size) {
+    fonts = [...loadedLocalFonts].map(file => ({path: path.relative(directory, file)}));
   }
   let captionText = '';
   try {
