@@ -72,7 +72,7 @@ try {
   browser = await puppeteer.launch({
     executablePath: browserPath, userDataDir: profile, headless: true,
     args: ['--disable-dev-shm-usage', '--allow-file-access-from-files', '--hide-scrollbars', '--no-first-run',
-      ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
+      ...(process.platform === 'linux' || process.env.HYPERFRAMES_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
   });
   const page = await browser.newPage();
   page.on('pageerror', (error) => report.pageErrors.push(String(error)));

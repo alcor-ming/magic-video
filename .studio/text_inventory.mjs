@@ -89,7 +89,7 @@ const mediaPlaceholder = Buffer.from([
   'debngQCjh4IAAID4//6jooEAB4AQAgCdASoCAAIAC8cIhYWIhYSIP4IADA1gAP7mtQCjh4IAFYD4//6jh4IAKYD4//6jh4IA',
   'PYD4//6jh4IAUYD4//6gkKGHggBlAPj//nWihADN/mA=',
 ].join(''), 'base64');
-const browser = await puppeteer.launch({executablePath: process.env.HYPERFRAMES_BROWSER_PATH || process.env.CHROME_PATH || '/usr/bin/google-chrome', headless: true, args: process.platform === 'linux' ? ['--no-sandbox'] : []});
+const browser = await puppeteer.launch({executablePath: process.env.HYPERFRAMES_BROWSER_PATH || process.env.CHROME_PATH || '/usr/bin/google-chrome', headless: true, args: process.platform === 'linux' || process.env.HYPERFRAMES_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : []});
 const errors = [], items = new Map(), domTexts = [];
 // Font files served from inside the closure, by request URL.
 const closureFontsByUrl = new Map();

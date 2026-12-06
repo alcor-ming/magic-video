@@ -516,7 +516,7 @@ export async function probe(input) {
   try {
     browser = await puppeteer.launch({executablePath: input.browser, userDataDir: profile, headless: true, protocolTimeout: 30000,
       args: ['--disable-dev-shm-usage', '--disable-background-networking', '--disable-component-update',
-        '--no-first-run', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])]});
+        '--no-first-run', ...(process.platform === 'linux' || process.env.HYPERFRAMES_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])]});
     const page = await browser.newPage();
     await page.evaluateOnNewDocument(() => {
       window.addEventListener('message', event => {

@@ -6,7 +6,7 @@ if (!process.env.HYPERFRAMES_CLI) throw new Error('Runtime is not configured: HY
 const puppeteer = createRequire(process.env.HYPERFRAMES_CLI)('puppeteer-core');
 const [directory, width, height] = process.argv.slice(2);
 const browser = await puppeteer.launch({headless:true, executablePath:process.env.CHROME_PATH || process.env.HYPERFRAMES_BROWSER_PATH,
-  args:process.platform === 'linux' ? ['--no-sandbox'] : []});
+  args:process.platform === 'linux' || process.env.HYPERFRAMES_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : []});
 try {
   const page = await browser.newPage();
   await page.setViewport({width:Number(width),height:Number(height),deviceScaleFactor:1});
