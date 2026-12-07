@@ -15,9 +15,11 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 
 from component_harness import package_write_lock
+import storage
 from storage import scoped_path
 from windows_runtime import validate_review_path
 
@@ -65,11 +67,11 @@ def _empty_index():
 
 
 def _read_index(path):
-    if not path.exists():
+    try:
+        content, _ = storage.read_verified_file(path.parent, path.name)
+    except FileNotFoundError:
         return _empty_index()
-    if path.stat().st_nlink != 1:
-        raise ValueError('Linked export index')
-    data = json.loads(path.read_text(encoding='utf-8'))
+    data = json.loads(content)
     if not isinstance(data, dict) or data.get('schema_version') != 3 or not isinstance(data.get('episodes'), dict):
         raise ValueError('Invalid export index')
     return data
@@ -90,9 +92,12 @@ def _write_atomic(folder, path, text, encoding='utf-8'):
         temporary.unlink(missing_ok=True)
 
 
-def _copy_verified(source, target, digest):
+def _copy_verified(source, target, digest, *, payload=None):
     """Copy through ``.partial`` and link into place; an existing target must already hold these bytes."""
-    temporary = target.with_name(target.name + '.partial')
+    temporary = scoped_path(target.parent, target.name + '.partial')
+    for path in (target, temporary):
+        if path.exists() and not stat.S_ISREG(os.lstat(path).st_mode):
+            raise ValueError('Irregular export destination; refusing to overwrite')
     if target.exists():
         if (temporary.exists() and target.stat().st_nlink == 2
                 and os.path.samefile(temporary, target) and sha256(target) == digest):
@@ -105,8 +110,12 @@ def _copy_verified(source, target, digest):
             raise ValueError('Incomplete export copy requires inspection')
     else:
         try:
-            with source.open('rb') as incoming, temporary.open('xb') as outgoing:
-                shutil.copyfileobj(incoming, outgoing)
+            with temporary.open('xb') as outgoing:
+                if payload is None:
+                    with source.open('rb') as incoming:
+                        shutil.copyfileobj(incoming, outgoing)
+                else:
+                    outgoing.write(payload)
                 outgoing.flush()
                 os.fsync(outgoing.fileno())
         except Exception:
@@ -175,114 +184,241 @@ def _sync_log(root, data):
     _write_atomic(root, path, text.getvalue(), encoding='utf-8-sig')
 
 
-def place(export_root, target, sources, record, mode='copy'):
-    """Make ``sources`` ({role: path}) the current package of one episode; returns the receipt.
+class ExportConflictError(ValueError):
+    pass
 
-    ``target`` is (account folder, series folder, stem); ``record`` carries the Work, Variant, revision and the
-    display names for the publish log.
-    """
+
+def episode_snapshot(episode):
+    if episode is None:
+        return None
+    rows = [item for item in episode['files'] if item['current']]
+    current = {item['role']: item for item in rows}
+    if len(rows) != len(current):
+        raise ValueError('Duplicate current export role')
+    return {'version': episode['version'], 'current': current}
+
+
+def _post_export(root, target, sources, hashes, record, mode, expected):
+    prefix = '/'.join(target[:2])
+    stem = target[2]
+    current = expected['current'] if expected else {}
+    version = expected['version'] if expected else 0
+    sha_changed = any(current.get(role, {}).get('sha256') != digest for role, digest in hashes.items())
+    converting = any(not item.get('indexed') for item in current.values())
+    if mode == 'index':
+        changed = sha_changed or (not converting and current.keys() != hashes.keys())
+        version += int(changed)
+        paths = {role: Path(os.path.relpath(path, root.parent)).as_posix() for role, path in sources.items()}
+        digests = hashes
+    else:
+        changed = sha_changed
+        version += int(changed)
+        digests = {**{role: item['sha256'] for role, item in current.items()}, **hashes}
+        paths = {role: (f'{prefix}/{stem}_v{version:02d}'
+                        + (sources[role] if role in sources else Path(current[role]['file'])).suffix.lower())
+                 if changed else current[role]['file'] for role in digests}
+    post = {role: {'role': role, 'current': True, 'file': paths[role], 'sha256': digests[role], 'version': version,
+                   **{name: record[name] for name in ('work', 'variant', 'revision')},
+                   **({'indexed': True} if mode == 'index' else {}),
+                   **({'migrated': True} if record.get('migrated') else {})} for role in sorted(digests)}
+    return post, version, changed, converting
+
+
+def _retired_path(file):
+    path = Path(file)
+    return (path.parent / SUPERSEDED / path.name).as_posix()
+
+
+def _shelf_digest(root, relative):
+    return storage.read_verified_file(root, relative)[1]
+
+
+def _already_placed(root, mode, episode, post, version, record, current, changed, retain_copies):
+    if (episode is None or episode['version'] != version
+            or any(episode.get(key) != record[key] for key in ('work', 'variant'))):
+        return False
+    actual = episode_snapshot(episode)['current']
+    if actual.keys() != post.keys():
+        return False
+    for role, row in post.items():
+        if (any(actual[role].get(key) != row[key] for key in ('file', 'sha256', 'version', 'work', 'variant', 'revision'))
+                or bool(actual[role].get('indexed')) != (mode == 'index')):
+            return False
+    history = [row for row in episode['files'] if not row['current']]
+    if mode == 'index':
+        return not retain_copies or all({**row, 'current': False} in history
+                                        for row in current.values() if not row.get('indexed'))
+    try:
+        if any(_shelf_digest(root, row['file']) != row['sha256'] for row in post.values()):
+            return False
+        for row in current.values() if changed else ():
+            kept = _retired_path(row['file'])
+            if (os.path.lexists(scoped_path(root, row['file'])) or _shelf_digest(root, kept) != row['sha256']
+                    or {**row, 'file': kept, 'current': False} not in history):
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _place_locked(root, target, sources, record, mode, hashes, *, payloads=None, reconcile=False,
+                  expected_episode=None, retain_copies=False):
+    key = '/'.join(target)
+    index_path = scoped_path(root, INDEX)
+    data = _read_index(index_path)
+    episode = data['episodes'].get(key)
+    observed = episode_snapshot(episode)
+    base = expected_episode if reconcile else observed
+    current = base['current'] if base else {}
+    post, version, changed, converting = _post_export(root, target, sources, hashes, record, mode, base)
+    folder = next(iter(sources.values())).parent if mode == 'index' else scoped_path(root, '/'.join(target[:2]))
+    success = reconcile and _already_placed(root, mode, episode, post, version, record, current, changed, retain_copies)
+    if reconcile and not success and observed != expected_episode:
+        raise ExportConflictError('Export episode changed while publication was pending: ' + key)
+    if not success:
+        if mode == 'copy':
+            _place_copies(root, folder, sources, hashes, post, current, changed, payloads)
+        write = observed != {'version': version, 'current': post} or (retain_copies and converting)
+        if write:
+            history = [item for item in (episode or {}).get('files', []) if not item['current']]
+            if mode == 'index' and (changed or converting and retain_copies):
+                history.extend({**item, 'current': False} for item in current.values())
+            elif mode == 'copy' and changed:
+                history.extend({**item, 'file': _retired_path(item['file']), 'current': False}
+                               for item in current.values())
+            episode = {'stem': target[2], 'version': version, 'files': [*history, *post.values()],
+                       **{name: record[name] for name in ('work', 'variant', 'account_name', 'series_name', 'number')}}
+            data['episodes'][key] = episode
+            _write_atomic(root, index_path, json.dumps(data, ensure_ascii=False, indent=2))
+    receipt = {'directory': str(folder), 'name': target[2], 'version': version,
+               'files': {role: Path(item['file']).name for role, item in post.items()}, 'log': str(scoped_path(root, LOG)),
+               **{name: record[name] for name in ('work', 'variant', 'revision')}}
+    try:
+        _sync_log(root, data)
+    except OSError as error:
+        receipt['log_error'] = f'{LOG} not updated ({error}); close it in other programs and export again'
+    return receipt
+
+
+def _place_copies(root, folder, sources, hashes, post, current, changed, payloads):
+    if not changed:
+        for role, source in sources.items():
+            _copy_verified(source, scoped_path(root, current[role]['file']), hashes[role],
+                           payload=None if payloads is None else payloads[role])
+        return
+    package, contents = dict(sources), dict(payloads or {})
+    for role in current.keys() - sources.keys():
+        row = current[role]
+        relative = row['file']
+        if not os.path.lexists(scoped_path(root, relative)):
+            relative = _retired_path(relative)
+        data, digest = storage.read_verified_file(root, relative)
+        if digest != row['sha256']:
+            raise ValueError('Existing export differs; refusing to overwrite')
+        package[role] = scoped_path(root, relative)
+        contents[role] = data
+    folder.mkdir(parents=True, exist_ok=True)
+    for role, item in post.items():
+        _copy_verified(package[role], scoped_path(root, item['file']), item['sha256'], payload=contents.get(role))
+    for role in sorted(current):
+        _retire(root, dict(current[role]))
+
+
+def place(export_root, target, sources, record, mode='copy'):
+    """Publish an episode or migrate a legacy shelf copy."""
     root = Path(export_root).absolute()
     validate_review_path(root)
-    account_folder, series_folder, stem = (component(part) for part in target)
-    hashes = {role: sha256(path) for role, path in sources.items()}
-    root.mkdir(parents=True, exist_ok=True)
-    folder = scoped_path(root, f'{account_folder}/{series_folder}')
+    target = tuple(component(part) for part in target)
     with package_write_lock(scoped_path(root, '.export.lock')):
-        index_path = scoped_path(root, INDEX)
-        data = _read_index(index_path)
-        key = f'{account_folder}/{series_folder}/{stem}'
-        episode = data['episodes'].setdefault(key, {'stem': stem, 'version': 0, 'files': []})
-        current = {item['role']: item for item in episode['files'] if item['current']}
-        changed = any(current.get(role, {}).get('sha256') != hashes[role] for role in sources)
-        if mode == 'index':
-            folder = next(iter(sources.values())).parent
-            if changed or any(not item.get('indexed') for item in current.values()):
-                version = episode['version'] + int(changed)
-                if changed:
-                    for item in current.values():
-                        item['current'] = False
-                else:
-                    episode['files'] = [item for item in episode['files'] if not item['current']]
-                for role in sorted(sources):
-                    episode['files'].append({'role': role,
-                                             'file': Path(os.path.relpath(sources[role], root.parent)).as_posix(),
-                                             'sha256': hashes[role], 'current': True, 'version': version,
-                                             'indexed': True,
-                                             **{name: record[name] for name in ('work', 'variant', 'revision')}})
-                episode.update(version=version, **{name: record[name] for name in
-                                                   ('work', 'variant', 'account_name', 'series_name', 'number')})
-                _write_atomic(root, index_path, json.dumps(data, ensure_ascii=False, indent=2))
-        elif changed:
-            # Unchanged roles of the episode carry forward so one version is one complete upload package.
-            carried = {role: scoped_path(root, item['file']) for role, item in current.items() if role not in sources}
-            for role, path in carried.items():
-                if not path.is_file() or path.stat().st_nlink != 1 or sha256(path) != current[role]['sha256']:
-                    raise ValueError('Existing export differs; refusing to overwrite')
-            package = {**carried, **sources}
-            digests = {**{role: current[role]['sha256'] for role in carried}, **hashes}
-            version = episode['version'] + 1
-            folder.mkdir(parents=True, exist_ok=True)
-            copies = {role: scoped_path(folder, f'{stem}_v{version:02d}{path.suffix.lower()}')
-                      for role, path in package.items()}
-            for role in sorted(package):
-                _copy_verified(package[role], copies[role], digests[role])
-            for role in sorted(current):
-                _retire(root, current[role])
-            for role in sorted(package):
-                episode['files'].append({'role': role, 'file': copies[role].relative_to(root).as_posix(),
-                                         'sha256': digests[role], 'current': True, 'version': version,
-                                         **{name: record[name] for name in ('work', 'variant', 'revision')},
-                                         **({'migrated': True} if record.get('migrated') else {})})
-            episode.update(version=version, **{name: record[name] for name in
-                                               ('work', 'variant', 'account_name', 'series_name', 'number')})
-            _write_atomic(root, index_path, json.dumps(data, ensure_ascii=False, indent=2))
-        else:
-            for role in sources:
-                _copy_verified(sources[role], scoped_path(root, current[role]['file']), hashes[role])
-        log_error = None
-        try:
-            _sync_log(root, data)
-        except OSError as error:
-            # Exported files are in place; the log is rebuilt from the index on the next export.
-            log_error = f'{LOG} not updated ({error}); close it in other programs and export again'
-    files = {item['role']: Path(item['file']).name for item in episode['files'] if item['current']}
-    receipt = {'directory': str(folder), 'name': stem, 'version': episode['version'], 'files': files,
-               'log': str(scoped_path(root, LOG)), **{name: record[name] for name in ('work', 'variant', 'revision')}}
-    return {**receipt, 'log_error': log_error} if log_error else receipt
+        hashes = {role: sha256(path) for role, path in sources.items()}
+        return _place_locked(root, target, sources, record, mode, hashes)
 
 
-def publish(export_root, work, variant, files, *, series=None, number=None, account=None, label=None,
-            series_name=None, account_name=None, revision=1, review=False, mode='copy'):
+def validate_publish_eligibility(export_root, work, variant, sources, *, target, revision, review, mode):
     if mode not in ('copy', 'index'):
         raise ValueError('export_mode must be copy or index')
     if review:
         raise ValueError('Review/test-work cannot publish exports')
-    if type(revision) is not int or revision < 1 or not isinstance(files, dict) or not files:
+    if type(revision) is not int or revision < 1 or not isinstance(sources, dict) or not sources:
         raise ValueError('Export requires a positive revision and delivery files')
-    if set(files) - {'video', 'cover'}:
+    if set(sources) - {'video', 'cover'}:
         raise ValueError('Unknown export media role')
-    root = Path(export_root).absolute()
-    for path in (root, Path(work), Path(variant)):
+    root, work, variant = (Path(path).absolute() for path in (export_root, work, variant))
+    for path in (root, work, variant):
         validate_review_path(path)
-    work, variant = Path(work).resolve(), Path(variant).resolve()
+    variant_input = variant
+    work, variant = work.resolve(), variant.resolve()
     if not variant.is_relative_to(work):
         raise ValueError('Variant must belong to Work')
-    sources = {}
-    for role, source in files.items():
-        source = Path(source).absolute()
-        if not source.is_relative_to(variant):
-            raise ValueError('Export source must belong to Variant')
-        source = scoped_path(variant, source.relative_to(variant).as_posix())
-        if not source.is_file() or source.stat().st_nlink != 1:
-            raise ValueError('Export source must be an unlinked regular file')
-        if source.suffix.lower() not in ({'.mp4'} if role == 'video' else {'.png', '.jpg', '.jpeg', '.webp'}):
-            raise ValueError('Unexpected export media extension')
-        sources[role] = source
-    target = shelf_target(work.name, variant.name, series=series, number=number, account=account, label=label)
-    shelf = (root / target[0] / target[1]).resolve()
-    if shelf.is_relative_to(variant) or variant.is_relative_to(shelf):
+    if not isinstance(target, (tuple, list)) or len(target) != 3:
+        raise ValueError('Invalid export target')
+    target = tuple(component(part) for part in target)
+    shelf = scoped_path(root, '/'.join(target[:2]))
+    if shelf.is_relative_to(variant) or variant.is_relative_to(shelf) or root.resolve().is_relative_to(variant):
         raise ValueError('Export shelf must be separate from Variant source')
-    return place(root, target, sources, {'work': work.name, 'variant': variant.name, 'revision': revision,
+    checked = {}
+    for role, source in sources.items():
+        source = Path(source).absolute()
+        origin = variant_input if source.is_relative_to(variant_input) else variant
+        if not source.is_relative_to(origin):
+            raise ValueError('Export source must belong to Variant')
+        relative = source.relative_to(origin).as_posix()
+        checked[role] = scoped_path(variant, relative)
+        if source.suffix.lower() not in ({'.mp4'} if role == 'video' else storage.COVER_SUFFIXES):
+            raise ValueError('Unexpected export media extension')
+    return root, variant, target, checked
+
+
+def reconcile_pending_place(export_root, work, variant, target, sources, record, *, mode, retain_copies,
+                            expected_episode, expected_hashes: dict[str, str] | None = None,
+                            verify_files: dict[str, tuple[Path, str]] | None = None, review=False):
+    variant_input = Path(variant).absolute()
+    root, variant, target, sources = validate_publish_eligibility(
+        export_root, work, variant_input, sources, target=target, revision=record.get('revision'), review=review, mode=mode)
+    if (record.get('work') != Path(work).name or record.get('variant') != variant.name
+            or not {'account_name', 'series_name', 'number'} <= record.keys()):
+        raise ValueError('Pending export belongs to a different Work or Variant')
+    if expected_hashes is not None and (set(expected_hashes) != sources.keys()
+                                        or not all(map(storage.is_sha256, expected_hashes.values()))):
+        raise ValueError('Invalid frozen export hashes')
+    checked_files = {}
+    for role, (path, digest) in (verify_files or {}).items():
+        path = Path(path).absolute()
+        origin = variant_input if path.is_relative_to(variant_input) else variant
+        if not path.is_relative_to(origin):
+            # A direct caller may supply a path with an alias above the verified Variant.
+            origin = next((parent for parent in reversed(path.parents) if parent.resolve() == variant), None)
+        if origin is None or not storage.is_sha256(digest):
+            raise ValueError('Invalid additional frozen export file')
+        checked_files[role] = scoped_path(variant, path.relative_to(origin).as_posix()), digest
+    with package_write_lock(scoped_path(root, '.export.lock')):
+        hashes, payloads, measured = {}, {}, {}
+        for role, path in sources.items():
+            content, digest = storage.read_verified_file(variant, path.relative_to(variant).as_posix())
+            if expected_hashes is not None and expected_hashes[role] != digest:
+                raise ValueError('Frozen export source changed: ' + role)
+            hashes[role] = digest
+            measured[path] = digest
+            if mode == 'copy':
+                payloads[role] = content
+        for role, (path, expected) in checked_files.items():
+            digest = measured.get(path)
+            if digest is None:
+                digest = storage.read_verified_file(variant, path.relative_to(variant).as_posix())[1]
+            if digest != expected:
+                raise ValueError('Frozen export source changed: ' + role)
+        return _place_locked(root, target, sources, record, mode, hashes, payloads=payloads, reconcile=True,
+                             expected_episode=expected_episode, retain_copies=retain_copies)
+
+
+def publish(export_root, work, variant, files, *, series=None, number=None, account=None, label=None,
+            series_name=None, account_name=None, revision=1, review=False, mode='copy'):
+    target = shelf_target(Path(work).name, Path(variant).name, series=series, number=number, account=account, label=label)
+    root, variant, target, sources = validate_publish_eligibility(
+        export_root, work, variant, files, target=target, revision=revision, review=review, mode=mode)
+    for path in sources.values():
+        storage.read_verified_file(variant, path.relative_to(variant).as_posix())
+    return place(root, target, sources, {'work': Path(work).name, 'variant': variant.name, 'revision': revision,
                                          'account_name': account_name or account or '',
                                          'series_name': series_name or series or '', 'number': number}, mode=mode)
 
@@ -292,31 +428,60 @@ def reindex_copies(export_root, data, legacy, works, statuses, *, delete=False):
     from datetime import datetime
 
     root = Path(export_root).absolute()
-    hashes = {}
+    hashes, broken_variants = {}, set()
     for work_id, work in works.items():
-        hashes[work_id] = set()
+        hashes[work_id] = {'video': set(), 'cover': set()}
         for variant in sorted(work.glob('variants/*')):
             if not variant.is_dir():
                 continue
-            final = scoped_path(work, f'variants/{variant.name}/final')
-            media = [final / 'final.mp4', *final.glob('history/*/final.mp4')]
-            package = scoped_path(final, 'package.json')
-            if package.is_file():
-                media.extend(scoped_path(final, item['file'])
-                             for item in json.loads(package.read_text(encoding='utf-8'))['covers'])
-            for path in media:
-                path = scoped_path(work, path.relative_to(work).as_posix())
-                if path.is_file():
-                    hashes[work_id].add(sha256(path))
+            try:
+                storage.scoped_path(work, f'variants/{variant.name}/final')
+                if os.path.lexists(scoped_path(variant, '.runtime/final-promotion/prepared.json')):
+                    raise ValueError('Final promotion recovery pending')
+                package_path = 'final/package.json'
+                try:
+                    data_bytes, package_sha = storage.read_verified_file(variant, package_path)
+                except FileNotFoundError:
+                    package = None
+                    package_sha = None
+                else:
+                    package = storage.validate_package_schema(json.loads(data_bytes))
+                for relative in ('.runtime/finalize.json', '.runtime/final-package.json'):
+                    try:
+                        receipt = json.loads(storage.read_verified_file(variant, relative)[0])
+                    except FileNotFoundError:
+                        continue
+                    if ('package_sha256' in receipt or relative.endswith('final-package.json')) and (
+                            not storage.is_sha256(receipt.get('package_sha256'))
+                            or receipt['package_sha256'] != package_sha or receipt.get('package') != package):
+                        raise ValueError('Final package receipt changed')
+                video_hashes = set()
+                paths = [variant / 'final/final.mp4', *(variant / 'final/history').glob('*/final.mp4')]
+                for path in paths:
+                    try:
+                        _, digest = storage.read_verified_file(variant, path.relative_to(variant).as_posix())
+                    except FileNotFoundError:
+                        continue
+                    video_hashes.add(digest)
+                cover_hashes = set()
+                for row in (package or {}).get('covers', []):
+                    digest = _shelf_digest(variant, 'final/' + row['file'])
+                    if digest != row['sha256']:
+                        raise ValueError('Final package cover changed')
+                    cover_hashes.add(digest)
+                hashes[work_id]['video'].update(video_hashes)
+                hashes[work_id]['cover'].update(cover_hashes)
+            except (ValueError, OSError, AttributeError, TypeError):
+                broken_variants.add((work_id, variant.name))
     candidates = {}
     for key, episode in data['episodes'].items():
         for item in episode['files']:
             if not item.get('indexed'):
                 path = scoped_path(root, item['file'])
                 if path.is_file():
-                    candidate = candidates.setdefault(path, {'owners': set(), 'works': set(), 'items': [], 'legacy': False})
+                    candidate = candidates.setdefault(path, {'owners': set(), 'bindings': set(), 'items': [], 'legacy': False})
                     candidate['owners'].add(key)
-                    candidate['works'].add(episode['work'])
+                    candidate['bindings'].add((episode['work'], episode['variant'], item['role'], item['sha256']))
                     candidate['items'].append(item)
     for entry in legacy:
         owners = {key for key, episode in data['episodes'].items()
@@ -324,9 +489,9 @@ def reindex_copies(export_root, data, legacy, works, statuses, *, delete=False):
         for role, source in entry['files'].items():
             path = scoped_path(root, source.relative_to(root).as_posix())
             if path.is_file():
-                candidate = candidates.setdefault(path, {'owners': set(), 'works': set(), 'items': [], 'legacy': False})
+                candidate = candidates.setdefault(path, {'owners': set(), 'bindings': set(), 'items': [], 'legacy': False})
                 candidate['owners'].update(owners)
-                candidate['works'].add(entry['work'])
+                candidate['bindings'].add((entry['work'], entry['variant'], role, entry['hashes'][role]))
                 candidate['legacy'] = True
                 # Legacy media also gets a historical entry in the central index
                 # when deleted, leaving the old layout's index intact.
@@ -339,15 +504,24 @@ def reindex_copies(export_root, data, legacy, works, statuses, *, delete=False):
                             'variant': entry['variant'], 'revision': entry['revision']}))
     copies, empty_dirs = [], set()
     for path, candidate in sorted(candidates.items()):
-        digest = sha256(path)
-        deletable = (all(digest in hashes.get(work_id, set()) for work_id in candidate['works'])
-                     and all(statuses[key] != 'cover_mismatch' for key in candidate['owners']))
-        item = {'path': path.relative_to(root).as_posix(), 'bytes': path.stat().st_size,
-                'sha256': digest, 'class': 'deletable' if deletable else 'unique', 'deleted': False}
-        if (delete and deletable and candidate['owners']
-                and all(statuses[key] in ('already_indexed', 'converted') for key in candidate['owners'])):
-            checked = scoped_path(root, item['path'])
-            if sha256(checked) == digest:
+        relative = path.relative_to(root).as_posix()
+        try:
+            content, digest = storage.read_verified_file(root, relative)
+        except (OSError, ValueError):
+            continue
+        deletable = (all((work_id, variant) not in broken_variants and declared == digest
+                         and digest in hashes.get(work_id, {}).get(role, ())
+                         for work_id, variant, role, declared in candidate['bindings'])
+                     and all(statuses.get(key) in ('already_indexed', 'converted') for key in candidate['owners']))
+        item = {'path': relative, 'bytes': len(content), 'sha256': digest,
+                'class': 'deletable' if deletable else 'unique', 'deleted': False}
+        if delete and deletable and candidate['owners']:
+            checked = scoped_path(root, relative)
+            try:
+                unchanged = _shelf_digest(root, relative) == digest
+            except (OSError, ValueError):
+                unchanged = False
+            if unchanged:
                 checked.unlink()
                 item['deleted'] = True
                 stamp = datetime.now().astimezone().isoformat(timespec='seconds')

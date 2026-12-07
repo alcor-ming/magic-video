@@ -725,6 +725,53 @@ class RollbackScanTest(unittest.TestCase):
         result = self.scan()
         self.assertEqual(({'errors': 1}, 'B'), (self.hits(result), result['phase']))
 
+    def test_scan_final_promotion_and_both_pending_receipts(self):
+        variant = self.variant()
+        runtime = variant / '.runtime'
+        journal = runtime / 'final-promotion'
+        journal.mkdir(parents=True)
+        (journal / 'prepared.json').write_text(json.dumps({'schema_version': 2}))
+        (runtime / 'finalize.json').write_text(json.dumps({'state': 'promoted', 'package': {}}))
+        (runtime / 'final-package.json').write_text(json.dumps({'export_pending': {'source': 'reindex'}}))
+        report = self.scan()
+        self.assertEqual(({'final_promotion': 3}, 'B'), (self.hits(report), report['phase']))
+        (journal / 'prepared.json').unlink()
+        (runtime / 'finalize.json').write_text(json.dumps({'state': 'complete', 'package': {}}))
+        (runtime / 'final-package.json').write_text(json.dumps({'schema_version': 1}))
+        self.assertEqual('A', self.scan()['phase'])
+
+    def test_scan_cover_mode_in_card_declaration_work_and_control_plane(self):
+        cards = self.temp / 'cards'
+        declaration = self.card(cards / 'fixture-card', fields=['cover.mode'])
+        variant = self.variant()
+        work_doc = variant.parent.parent / 'WORK.md'
+        override = {'overrides': {'cover': {'mode': 'generated'}}}
+        work_doc.write_text('---\n' + json.dumps(override) + '\n---\n')
+        account = self.root / '.studio/.runtime/control-plane/account/fixture.json'
+        account.parent.mkdir(parents=True)
+        account.write_text(json.dumps(override))
+        report = self.scan({'design_root': str(cards)})
+        self.assertEqual('B', report['phase'])
+        self.assertEqual({str(declaration), str(work_doc), str(account)},
+                         {item['path'] for item in report['generated_covers']})
+
+    def test_scan_rejects_linked_parents_and_unfiltered_old_archive_documents(self):
+        variant = self.variant()
+        archive = self.root / 'works/archive/2026-01/fixture'
+        archive.mkdir(parents=True)
+        (archive / 'WORK.md').symlink_to(self.temp / 'absent')
+        target = self.temp / 'outside'
+        target.mkdir()
+        runtime = variant / '.runtime'
+        runtime.symlink_to(target, target_is_directory=True)
+        report = self.scan()
+        self.assertEqual('B', report['phase'])
+        self.assertEqual({str(archive / 'WORK.md'), str(runtime)}, {item['path'] for item in report['errors']})
+        runtime.unlink()
+        runtime.mkdir()
+        (runtime / 'final-promotion').symlink_to(target, target_is_directory=True)
+        self.assertIn(str(runtime / 'final-promotion'), {item['path'] for item in self.scan()['errors']})
+
     @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'permissions do not stop root')
     def test_unreadable_directories_are_errors_not_crashes(self):
         variant = self.variant()

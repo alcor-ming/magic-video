@@ -47,3 +47,45 @@ class DraftCoverTest(unittest.TestCase):
                 cli.prepare_draft_cover(Path(tmp), state)
             self.assertIn('title is not adopted', state['cover_issue'])
             render.assert_not_called()
+
+    def test_generated_status_disabled_and_current_cover_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()) as reports:
+            work = Path(tmp).resolve()
+            variant = work / 'variants/main'
+            variant.mkdir(parents=True)
+            document = work / 'WORK.md'
+            document.write_text('# Fixture\n')
+            state = {'design_values': {'cover.mode': 'generated'}}
+            cli.prepare_draft_cover(variant, state, work=work)
+            self.assertEqual('pending', state['generated_cover_status'])
+            document.write_text('- 封面：`cover.png`\n')
+            cli.prepare_draft_cover(variant, state, work=work)
+            self.assertEqual('invalid', state['generated_cover_status'])
+            self.assertIn('cover_issue', state)
+            (work / 'cover.png').write_bytes(b'image')
+            cli.prepare_draft_cover(variant, state, work=work)
+            self.assertEqual('ready', state['generated_cover_status'])
+            self.assertEqual('cover.png', state['generated_covers'][0]['source'])
+            state['design_values']['cover.enabled'] = False
+            cli.prepare_draft_cover(variant, state, work=work)
+            self.assertEqual({'cover_mode': 'generated'}, cli._expected_draft_cover_meta(state))
+            self.assertNotIn('generated_covers', state)
+            self.assertNotIn('Cover incomplete', reports.getvalue())
+            state['current_cover'] = 'cover.png'
+            with self.assertRaisesRegex(cli.HarnessError, 'current_cover'):
+                cli.prepare_draft_cover(variant, state, work=work)
+            with self.assertRaisesRegex(cli.HarnessError, 'cover render'):
+                cli.render_variant_cover(variant, state, 'Fixture')
+
+    def test_refresh_clears_generated_activity_and_keeps_accepted_receipts(self):
+        accepted = [{'file': 'cover.png', 'source': 'cover.png', 'sha256': 'a' * 64}]
+        receipt = {'cover_mode': 'generated', 'generated_covers': accepted}
+        state = {'cover': {'mode': 'generated', 'enabled': True}, 'design_values': {'cover.mode': 'generated'},
+                 'generated_covers': accepted, 'generated_cover_status': 'invalid', 'cover_issue': 'fixture',
+                 'accepted_generated_covers': accepted, 'draft_acceptance': receipt}
+        cli.refresh_card_values(state, cli.designs.require('stage-full'))
+        self.assertEqual({'enabled': True}, state['cover'])
+        for field in ('generated_covers', 'generated_cover_status', 'cover_issue'):
+            self.assertNotIn(field, state)
+        self.assertEqual(accepted, state['accepted_generated_covers'])
+        self.assertEqual(receipt, state['draft_acceptance'])

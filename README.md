@@ -106,7 +106,7 @@ Draft 与 Final 生命周期：
 
 成片与封面导出到 `<导出根>/<账号>/<系列>/`（上传按账号进行，所以账号在第一层），文件名 `<系列>_E012_<账号>_v01.mp4`（封面同名 `.png`），用系列与账号 ID、期号是系列号而不是 Work 号。一个版本是一整个上传包：视频或封面变了，整期一起升到 v02，上一版按原名移入 `_superseded/`，文件夹里留下的就是要上传的版本。导出根的 `publish-log.csv`（Excel 可直接打开）一期一行：工具维护编号、账号、系列、期数、版本与文件名；状态、发布日期、链接、备注和你自己加的列工具不动，已发的期出了新版本状态变为「待重发」。Finalize 同时在 Variant 的 `final/` 生成含封面、可用简介 `简介.md` 和 `package.json` 的发布包，`export_mode` 默认 `copy`，设为 `index` 时仅在导出根记录指向发布包的相对路径而不复制媒体，且封面发布须先有成片。
 
-设为 `index` 后可用 `work exports reindex` 只读预演、加 `--apply` 转换匹配的旧副本，再加 `--delete-copies` 删除已核验与 Work 留存媒体相同的副本，视频或封面不匹配的期保留原状。
+设为 `index` 后可用 `work exports reindex` 只读预演、加 `--apply` 转换匹配的旧副本，再加 `--delete-copies` 删除已核验与 Work 留存媒体相同的副本，视频、封面或索引路径不匹配的期保留原状。换封面与重索引中断后，重跑原命令或 `work finalize` 可重放已提交的包。工具在导出架锁内重验冻结摘要，发现并发冲突时保留待发布收据。
 
 对成片不满意，取消原 Variant 归档继续改，不新建 Work 或 successor。新增版本或重开任一版本后 Work 回 active，其他版本保持归档；零版本不自动完成。未导出版本可手动归档并显示未导出。归档与恢复不搬目录；`park` 只暂停 Work，`resume` 解除暂停，不改等待事项、兄弟版本归档或 Studio 路径。
 
@@ -124,7 +124,7 @@ Theme/Background 使用单资产合同与工程内的精确 vendor/lock；账号
 
 Motion v3 增加风格入退场、一次性强调与转场、back-out/spring 及 cue 相位 hold_fps；允许不同槽混用 v2/v3，新 lock 采用最高能力版本，旧冻结 Work 不自动升级。完整账号外观指定 Theme/Background；跨账号风格叠加省略 theme，保留各自账号 Theme。B-roll module 可通过 `component list --broll-role hook|concept|transition --tag <style>` 查询，接口卡显示完整挂载示例和插槽；这是 B-roll 的一种资产。开启 Rolls 的 Scene 按分镜索引手动接线，沿用既有 Binding schema。合同与生产源自检见 [镜头创作指南](.studio/spec/broll-assets.md)。
 
-封面按账号模板合成；账号角色库图片用任意生图工具生成透明 PNG，`account character add <账号> --name <角色名> --image <PNG> --prompt <提示词> --model <模型> [--tool <工具>]` 登记到账号。本工具不生成、不混合 BGM 与音效：音轨自备，以 `data-audio-role="stem"` 的本地 `<audio>` 放进工程。
+封面默认沿用账号模板。设计卡或覆盖层设为 `cover.mode: generated` 时，把图像存到 Work 内，在 `WORK.md` 正文首条 `- 封面：` 后按顺序登记反引号包裹的相对路径。Draft 登记和接受都核对路径与摘要，`cover.enabled: false` 时跳过封面任务。账号角色库图片用任意生图工具生成透明 PNG，`account character add <账号> --name <角色名> --image <PNG> --prompt <提示词> --model <模型> [--tool <工具>]` 登记到账号。本工具不生成、不混合 BGM 与音效：音轨自备，以 `data-audio-role="stem"` 的本地 `<audio>` 放进工程。
 
 所有新视频 Work 默认把 Script/Research 放在 `shared/`，各 Variant 通过 `shared_inputs` 引用同一源，Plan/工程/接受/Final 各自独立。`variant add --from <variant-id>` 显式创建内容分支，不是仅为了新增账号而必需；旧 Variant 内文稿仍按原位置读取。创建隔离测试可用 `work new "联动测试" --workflow hyperframes_video --purpose test --batch <batch-id>`，只进行 Studio 验证，不导出视频。
 
@@ -336,7 +336,7 @@ Windows 入口固定本根的 `NODE_OPTIONS` 预加载器，通过锁定的 Koff
 
 旧稳定包与历史 session 保留回退资料，不再作为新根的依赖。回滚程序不自动降级 Work schema、改资产绑定或删旧数据；旧工具无法读取时保留新数据与可用版本。
 
-退回不支持文字盘点新规则（`module_texts_rules: 2`）的旧工具前，先暂停生产根写入，再做只读扫描：`python3 -c "import sys, json; sys.path.insert(0, '.studio'); import visual_plan; print(json.dumps(visual_plan.rollback_scan('.'), ensure_ascii=False, indent=2))"`（在工具根执行；卡根与 WorkStore 按工具自身配置解析）。结果分 `anchor`（Plan 或已登记快照用了 Script Anchor cue）、`new_card_fields`（卡、锁或冻结卡含 `capabilities.storyboard` 或文字密度阈值）、`module_texts_v2`、`generated_covers`、`legacy_canvas_drafts`（升级前登记、未接受、专由无锁画布触发的 Draft）与 `errors`，每条带来源路径。`phase` 为 `A`（五类全空且无错误）才可直接退回；否则按 Phase B 处理：保留新工具，或为命中的作品保留新工具副本。必须退回时，回退构建按三步组装：① 取回退版本的 `.studio/`；② 把新版 `.studio/module_texts.py` 中 `# --- rollback guard: begin ---` 到 `# --- rollback guard: end ---`（含两行）原样追加到回退版 `module_texts.py` 末尾；③ 在回退版 `work.py` 找到唯一一行 `    if metadata.get('module_texts_version') == 1:`（找不到或多于一行即停止），在它之前插入四行 `    import module_texts as _rollback_texts`、`    _reason = _rollback_texts.rollback_accept_guard(metadata, preview / 'source-snapshot')`、`    if _reason:`、`        raise HarnessError(_reason)`。守卫按快照内容拒绝 v2 Draft 与升级前登记的无锁画布 Draft；回退构建下这类工程无法接受 Draft，须等新工具恢复。组装后先在隔离夹具上验证再部署。实现、WSL/mock、Windows 原生 CLI、Studio、WebGL、带声短片及真实生产验收分别记录。
+退回不支持文字盘点新规则（`module_texts_rules: 2`）的旧工具前，先暂停生产根写入，再做只读扫描：`python3 -c "import sys, json; sys.path.insert(0, '.studio'); import visual_plan; print(json.dumps(visual_plan.rollback_scan('.'), ensure_ascii=False, indent=2))"`（在工具根执行；卡根与 WorkStore 按工具自身配置解析）。结果分 `anchor`（Plan 或已登记快照用了 Script Anchor cue）、`new_card_fields`（卡、锁或冻结卡含 `capabilities.storyboard` 或文字密度阈值）、`module_texts_v2`、`generated_covers`、`legacy_canvas_drafts`（升级前登记、未接受、专由无锁画布触发的 Draft）、`final_promotion`（待回滚提升或待发布收据）与 `errors`，每条带来源路径。`phase` 为 `A`（无命中且无错误）才可直接退回。Phase B 保留新工具或为命中的作品保留新工具副本。若命中 `final_promotion`，先用新工具恢复并复扫；生成封面配置可在新版清退或重选后再扫描。必须退回时，回退构建按三步组装：① 取回退版本的 `.studio/`；② 把新版 `.studio/module_texts.py` 中 `# --- rollback guard: begin ---` 到 `# --- rollback guard: end ---`（含两行）原样追加到回退版 `module_texts.py` 末尾；③ 在回退版 `work.py` 找到唯一一行 `    if metadata.get('module_texts_version') == 1:`（找不到或多于一行即停止），在它之前插入四行 `    import module_texts as _rollback_texts`、`    _reason = _rollback_texts.rollback_accept_guard(metadata, preview / 'source-snapshot')`、`    if _reason:`、`        raise HarnessError(_reason)`。守卫按快照内容拒绝 v2 Draft 与升级前登记的无锁画布 Draft；回退构建下这类工程无法接受 Draft，须等新工具恢复。组装后先在隔离夹具上验证再部署。实现、WSL/mock、Windows 原生 CLI、Studio、WebGL、带声短片及真实生产验收分别记录。
 
 生产会话直接制作视觉内容和效果；仅宿主、CLI、合同、加载、seek 或依赖装配缺口交给开发会话。`work request freeze` / `export` 冻结最小复现，开发会话在 WSL 私有副本修工具并交付安装候选，生产会话在 Review 验证；纯布局、图标或动作设计不走工具请求。完整参数见 [请求交接](.studio/workflow.md#复用与交接)。Review 不允许正式 Finalize、归档完成或保存平台草稿；模拟资产接纳仅留 Review，接纳交付不等于接受 Plan/Draft，不覆盖未受影响场景。
 

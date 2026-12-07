@@ -15,9 +15,11 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, Iterable
 from types import SimpleNamespace
@@ -113,11 +115,16 @@ def now() -> str:
 
 
 def atomic_write(path: Path, content: str | bytes) -> None:
+    data = content if isinstance(content, bytes) else content.encode('utf-8')
+    transaction_temp = getattr(_VARIANT_WRITES, 'promotion_temps', {}).get(path)
+    if transaction_temp is not None:
+        _replace_bytes(path, transaction_temp, data)
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as handle:
-            handle.write(content.encode('utf-8') if isinstance(content, str) else content)
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
@@ -554,7 +561,8 @@ def adopted_settings(root: Path, args: argparse.Namespace, work: Path | None = N
                       "captions": values.get("captions.enabled", False),
                       "sfx": {"enabled": values.get("sfx.enabled"), "policy": values.get("sfx.policy")},
                       **({"bgm": {"enabled": values["bgm.enabled"], "policy": values.get("bgm.policy")}} if "bgm.enabled" in values else {}),
-                      "cover": {"enabled": values.get("cover.enabled")}}
+                      "cover": {"enabled": values.get("cover.enabled"),
+                                 **({"mode": values["cover.mode"]} if "cover.mode" in values else {})}}
     appearance_overrides = {key: value for key, value in (account.get("overrides") or {}).items()
                             if key in ("theme", "background", "motion")}
     appearance_account = {key: value for key, value in account.items() if key != "overrides"}
@@ -1343,10 +1351,41 @@ def selected_variant_id(root: Path, work: Path, args: argparse.Namespace) -> str
     return variant_id
 
 
+def promotion_journal_pending(variant: Path) -> bool:
+    try:
+        path = storage.scoped_path(variant, PROMOTION_JOURNAL + '/prepared.json')
+        return os.path.lexists(path)
+    except (ValueError, OSError):
+        return True
+
+
+def _pending_export_state(variant):
+    try:
+        finalize, _ = _read_final_record(variant, FINALIZE_RECEIPT)
+        package, _ = _read_final_record(variant, PACKAGE_RECEIPT)
+        first = (finalize or {}).get('export_pending')
+        second = (package or {}).get('export_pending')
+        if any(value is not None and not isinstance(value, dict) for value in (first, second)):
+            raise ValueError('Invalid pending Final export receipt')
+        if first and second and first != second:
+            raise ValueError('Final export receipts disagree')
+        if second or first:
+            return {**(finalize or package), 'export_pending': second or first}
+        if finalize and finalize.get('state') == 'promoted':
+            return finalize
+        return None
+    except (ValueError, OSError) as error:
+        raise HarnessError('Cannot verify Final export state: ' + str(error)) from error
+
+
 def final_recovery_pending(path: Path) -> bool:
-    receipt_path = path / '.runtime/finalize.json'
-    return (path / '.runtime/final-promotion/prepared.json').exists() or (
-        receipt_path.is_file() and read_json(receipt_path).get('state') == 'promoted')
+    return promotion_journal_pending(path) or _pending_export_state(path) is not None
+
+
+def _cover_export_can_replay(variant, args):
+    return (getattr(args, 'command', None) == 'cover' and getattr(args, 'cover_command', None) == 'export'
+            and not promotion_journal_pending(variant)
+            and ((_pending_export_state(variant) or {}).get('export_pending') or {}).get('source') == 'cover_export')
 
 
 def selected_variant(root: Path, work: Path, args: argparse.Namespace, *, refresh_live: bool = True) -> tuple[Path, dict[str, Any]]:
@@ -1378,7 +1417,7 @@ def selected_variant(root: Path, work: Path, args: argparse.Namespace, *, refres
     if (state.get('retirement') or read_frontmatter(work / 'WORK.md').get('retirement')) and (
             not readonly or command in {'reopen', 'finalize'}):
         raise HarnessError('This item is retired; historical material remains readable')
-    if final_recovery_pending(path) and not readonly:
+    if not readonly and final_recovery_pending(path) and not _cover_export_can_replay(path, args):
         raise HarnessError("Final recovery pending; run finalize before changing production inputs")
     if not readonly and variant_lifecycle(work, state) == "archived":
         raise HarnessError(f"Variant is archived; run 'work reopen {work.name} --variant-id {path.name}' first")
@@ -2143,8 +2182,20 @@ def compute_card_values(persisted_state, card):
 
 
 def refresh_card_values(state, card):
+    previous_mode = effective_cover_mode(state)
     values, sources, capabilities = compute_card_values(state, card)
     state.update(design_values=values, design_sources=sources)
+    if isinstance(state.get('cover'), dict):
+        state['cover']['enabled'] = values.get('cover.enabled')
+        if 'cover.mode' in values:
+            state['cover']['mode'] = values['cover.mode']
+        else:
+            state['cover'].pop('mode', None)
+    if values.get('cover.mode') != 'generated':
+        state.pop('generated_covers', None)
+        state.pop('generated_cover_status', None)
+        if previous_mode == 'generated':
+            state.pop('cover_issue', None)
     if 'capabilities' in state or 'capabilities' in card:
         state['capabilities'] = capabilities
 
@@ -2240,6 +2291,7 @@ def command_variant_design_update(root, args):
         plan_key = plan_path.relative_to(work).as_posix()
         state.get('confirmations', {}).pop(plan_key, None)
         state.pop('draft_acceptance', None)
+        state.pop('accepted_generated_covers', None)
         state.update(accepted_visual_plan=None, accepted_visual_plan_design_files_sha256=None,
                      accepted_preview=None, accepted_cover=None, accepted_plan_revision=None,
                      accepted_script_revision=None, current_final=None, plan_revision=state.get('plan_revision', 1) + 1)
@@ -2738,7 +2790,6 @@ def command_variant_reselect(root: Path, args: argparse.Namespace) -> None:
         'source_snapshot': backup.relative_to(variant).as_posix(), 'source_sha256': digest,
         'configuration': {key: state[key] for key in keys if key in state},
         'accepted_preview': state.get('accepted_preview'), 'current_final': state.get('current_final')}]
-    updated.pop('draft_acceptance', None)
     updated.update(revision=state.get('revision', 1) + 1,
                    plan_revision=state.get('plan_revision', 1) + 1,
                    line={'id': settings['design'], 'version': settings['design_version']},
@@ -2747,7 +2798,8 @@ def command_variant_reselect(root: Path, args: argparse.Namespace) -> None:
                    current_preview=None, current_final=None, current_cover=None, accepted_cover=None,
                    status='waiting_user', wait_for='plan_approval',
                    next_action='Refresh and review Plan, rebuild Draft against the selected configuration')
-    for key in ('cover_recipe', 'cover_id', 'cover_issue', 'cover_character'):
+    for key in ('cover_recipe', 'cover_id', 'cover_issue', 'cover_character', 'generated_covers',
+                'generated_cover_status', 'accepted_generated_covers', 'draft_acceptance'):
         updated.pop(key, None)
     if getattr(args, '_migration_record', None):
         updated['design_migration'] = args._migration_record
@@ -3232,7 +3284,8 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
             adopt_card_files(state, design_snapshot.freeze_staged(variant, staged))
         if getattr(args, 'cover_title', None) is not None:
             state['cover_title'] = args.cover_title
-        prepare_draft_cover(variant, state)
+        prepare_draft_cover(variant, state, work=work)
+    cover_meta = _expected_draft_cover_meta(state) if purpose == 'draft' else {}
     previews = variant / "previews"
     previews.mkdir(parents=True, exist_ok=True)
     texts_key = None
@@ -3247,6 +3300,8 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
             metadata.get("draft_sha256") == draft_digest
             and (purpose != 'plan' or metadata.get('reviewed_design_files_sha256') == reviewed_digest)
             and (purpose != "draft" or metadata.get("design_files") == state.get("design_files"))
+            and (purpose != "draft" or all(metadata.get(key) == cover_meta.get(key) for key in
+                ('cover_mode', 'generated_cover_status', 'generated_covers', 'cover_issue')))
             and (purpose != "draft" or (metadata.get("module_texts_version"), metadata.get("module_texts_rules")) == texts_key)
             and metadata.get("snapshot_sha256") == source_digest
             and metadata.get("script_revision") == state.get("script_revision")
@@ -3265,6 +3320,7 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
                 raise HarnessError("Preview snapshot changed")
             if metadata.get('reference_memory_sha256'):
                 visual_memory.frozen(path / 'reference-memory', metadata['reference_memory_sha256'])
+            _maybe_auto_accept_draft(root, args, work, variant, state, path.name, metadata)
             print(path.name)
             return
     version = max((int(path.name.removeprefix(f"{purpose}-v")) for path in existing), default=0) + 1
@@ -3306,6 +3362,7 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
         if purpose == 'plan' and reviewed_digest is not None:
             metadata['reviewed_design_files_sha256'] = reviewed_digest
         if purpose == 'draft':
+            metadata.update(cover_meta)
             import module_texts
             metadata['module_texts_version'] = module_texts.texts_version(staging / 'source-snapshot')
             metadata['module_texts_rules'] = module_texts.RULES
@@ -3369,14 +3426,18 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
         state['design_draft_files'] = state['design_files']
     state.update(status="waiting_user", wait_for="plan_approval" if purpose == "plan" else "draft_feedback", next_action=f"Review {draft_id}")
     write_variant(variant, state)
-    if (purpose == 'draft' and read_frontmatter(work / 'WORK.md').get('purpose') != 'test'
+    _maybe_auto_accept_draft(root, args, work, variant, state, draft_id, metadata)
+    print(draft_id)
+
+
+def _maybe_auto_accept_draft(root, args, work, variant, state, draft_id, metadata):
+    if (metadata.get('purpose') == 'draft' and read_frontmatter(work / 'WORK.md').get('purpose') != 'test'
             and os.environ.get('HYPERFRAMES_AI_REVIEW') != '1'
             and not workflow_for(variant, state)['values']['human_confirmation']['draft']
             and not metadata.get('embedded_text_scenes')):
         auto_args = argparse.Namespace(**vars(args))
         auto_args.draft_id, auto_args._automatic = draft_id, True
         command_preview_accept(root, auto_args)
-    print(draft_id)
 
 
 def command_preview_accept(root: Path, args: argparse.Namespace) -> None:
@@ -3537,8 +3598,24 @@ def draft_acceptance_check(root: Path, args: argparse.Namespace, variant: Path, 
                                                                automatic=getattr(args, '_automatic', False))
         except ValueError as error:
             raise HarnessError(str(error)) from error
+    mode = effective_cover_mode(state)
+    covers = []
+    if mode == 'generated':
+        _reject_generated_current_cover(state)
+        expected = state
+        if _cover_active(state):
+            if metadata.get('generated_cover_status') == 'invalid' or state.get('cover_issue'):
+                raise HarnessError('Generated cover registration is invalid; register the corrected Draft')
+            covers = _cover_summaries(resolve_work_md_covers(variant.parent.parent))
+            expected = {**state, 'generated_cover_status': 'ready' if covers else 'pending',
+                        'generated_covers': covers}
+        cover_meta = _expected_draft_cover_meta(expected)
+        if any(metadata.get(key) != cover_meta.get(key) for key in
+               ('cover_mode', 'generated_cover_status', 'generated_covers', 'cover_issue')):
+            raise HarnessError('Generated covers changed; register the current Draft before accepting')
     return {'preview': preview, 'metadata': metadata, 'effective': effective,
-            'direction_approval': direction_approval, 'embedded_confirmations': embedded_confirmations}
+            'direction_approval': direction_approval, 'embedded_confirmations': embedded_confirmations,
+            'cover_mode': mode, 'accepted_generated_covers': covers}
 
 
 def accept_checked_draft(variant: Path, state: dict[str, Any], draft_id: str, checked: dict[str, Any]) -> None:
@@ -3558,6 +3635,14 @@ def accept_checked_draft(variant: Path, state: dict[str, Any], draft_id: str, ch
                                      'direction_approval': checked['direction_approval'],
                                      'embedded_text_confirmations': embedded_confirmations,
                                      'module_texts_sha256': metadata.get('module_texts_sha256')}
+    if checked['cover_mode'] == 'generated':
+        covers = checked['accepted_generated_covers']
+        state['accepted_generated_covers'] = covers
+        state.pop('cover_issue', None)
+        if state.get('line'):
+            state['draft_acceptance'].update(cover_mode='generated', generated_covers=covers)
+    else:
+        state.pop('accepted_generated_covers', None)
     if embedded_confirmations:
         write_json(preview / 'embedded-text-acceptance.json', {'snapshot_sha256': metadata['snapshot_sha256'],
             'module_texts_sha256': metadata['module_texts_sha256'], 'scenes': embedded_confirmations, 'at': now()})
@@ -4422,137 +4507,445 @@ def reclaim_browser_caches(variant: Path, *, apply: bool = True) -> tuple[list[d
     return reclaimed, skipped, errors
 
 
-def write_final_package(work: Path, variant: Path, state: dict) -> dict:
-    import hashlib
-    import re
-    import tempfile
+FINAL_PACKAGE = 'final/package.json'
+FINAL_VIDEO = 'final/final.mp4'
+FINAL_MANIFEST = 'final/manifest.json'
+FINALIZE_RECEIPT = '.runtime/finalize.json'
+PACKAGE_RECEIPT = '.runtime/final-package.json'
+PROMOTION_JOURNAL = '.runtime/final-promotion'
 
-    final = storage.scoped_path(variant, 'final')
-    package_path = storage.scoped_path(final, 'package.json')
-    previous = read_json(package_path) if package_path.exists() else {}
-    lines = (work / 'WORK.md').read_text(encoding='utf-8').splitlines()
+
+def _verified_optional(root, relative):
+    try:
+        return storage.read_verified_file(root, relative)
+    except FileNotFoundError:
+        return None, None
+
+
+def _json_object(content, relative):
+    if content is None:
+        return None
+    value = json.loads(content)
+    if not isinstance(value, dict):
+        raise ValueError('Expected an object in ' + relative)
+    return value
+
+
+def _read_final_record(variant, relative):
+    content, digest = _verified_optional(variant, relative)
+    return _json_object(content, relative), digest
+
+
+def _work_md_lines(content):
+    lines = content.decode('utf-8').splitlines()
     if lines and lines[0] == '---':
-        end = lines.index('---', 1)
-        lines = lines[end + 1:]
-    sources = []
-    if state.get('current_cover'):
-        source = storage.scoped_path(variant, state['current_cover'])
-        sources.append((source, source.relative_to(variant).as_posix()))
-    else:
-        for line in lines:
-            if line.startswith(('- 封面：', '- 封面:')):
-                for value in re.findall(r'`([^`]+)`', line):
-                    source = storage.scoped_path(work, value)
-                    if source.is_file() and source.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp'):
-                        sources.append((source, source.relative_to(work).as_posix()))
-                break
-    description = ''
-    for line in lines:
+        lines = lines[lines.index('---', 1) + 1:]
+    return lines
+
+
+def parse_work_md_description(work, *, content=None):
+    if content is None:
+        content, _ = storage.read_verified_file(work, 'WORK.md')
+    for line in _work_md_lines(content):
         if line.startswith(('- 作品简介：', '- 作品简介:')):
-            description = line[len('- 作品简介：'):].strip()
-            break
-    reserved = {'final.mp4', 'manifest.json', 'package.json', '简介.md'}
-    old_covers = {item['file']: item for item in previous.get('covers', [])}
-    covers, contents, origins = [], {}, {}
-    for source, relative in sources:
-        name = source.name
-        target = storage.scoped_path(final, name)
-        if (name in reserved or name in origins
-                or target.exists() and name not in old_covers):
-            raise HarnessError('Final package cover name collision: ' + name)
-        origins[name] = source
-        content = source.read_bytes()
-        digest = hashlib.sha256(content).hexdigest()
-        covers.append({'file': name, 'sha256': digest, 'source': relative})
-        contents[name] = content
-    description_entry = None
-    if description:
-        content = (description + '\n').encode('utf-8')
-        contents['简介.md'] = content
-        description_entry = {'file': '简介.md', 'sha256': hashlib.sha256(content).hexdigest()}
-    package = {'schema_version': 1, 'covers': covers, 'description': description_entry,
-               'missing': ([] if covers else ['cover']) + ([] if description else ['description'])}
-    final.mkdir(parents=True, exist_ok=True)
-    for name, content in contents.items():
-        target = storage.scoped_path(final, name)
-        if target.exists() and file_sha256(target) == hashlib.sha256(content).hexdigest():
-            continue
-        stream = tempfile.NamedTemporaryFile(dir=final, prefix='.package-', suffix='.pending', delete=False)
-        temporary = Path(stream.name)
+            return line[len('- 作品简介：'):].strip()
+    return ''
+
+
+def _work_md_cover_refs(content):
+    for line in _work_md_lines(content):
+        if line.startswith(('- 封面：', '- 封面:')):
+            return re.findall(r'`([^`]+)`', line)
+    return []
+
+
+def _cover_summaries(covers):
+    return [{key: item[key] for key in ('file', 'source', 'sha256')} for item in covers]
+
+
+def _cover_source(root, relative):
+    data, digest = storage.read_verified_file(root, relative)
+    path = root / relative
+    return {'file': path.name, 'source': path.relative_to(root).as_posix(),
+            'sha256': digest, 'path': path, 'bytes': data}
+
+
+def resolve_work_md_covers(work, *, strict=True):
+    try:
+        content, _ = storage.read_verified_file(work, 'WORK.md')
+        covers, names = [], set()
+        for relative in _work_md_cover_refs(content):
+            try:
+                cover = _cover_source(work, relative)
+            except (FileNotFoundError, IsADirectoryError):
+                if strict:
+                    raise
+                continue
+            if not strict and cover['path'].suffix.lower() not in storage.COVER_SUFFIXES:
+                continue
+            name = storage.validate_final_member_name(cover['file'])
+            alias = storage.fs_alias_key(name)
+            if alias in names:
+                raise ValueError('Final package cover name collision: ' + name)
+            covers.append(cover)
+            names.add(alias)
+        return covers
+    except (ValueError, OSError) as error:
+        raise HarnessError('Cannot verify WORK.md covers: ' + str(error)) from error
+
+
+def resolve_delivery_covers(work, variant, state, *, verify_template=None, enforce_accepted=True):
+    mode = effective_cover_mode(state)
+    if mode == 'generated':
+        _reject_generated_current_cover(state)
+    if (state.get('design_values') or {}).get('cover.enabled') is False:
+        return []
+    if mode == 'generated':
+        covers = resolve_work_md_covers(work)
+        if (enforce_accepted and state.get('accepted_generated_covers')
+                and _cover_summaries(covers) != state['accepted_generated_covers']):
+            raise HarnessError('Generated covers differ from the accepted Draft')
+        return covers
+    if not state.get('current_cover'):
+        return resolve_work_md_covers(work, strict=False) if mode is None else []
+    try:
+        source = _cover_source(variant, state['current_cover'])
+        storage.validate_final_member_name(source['file'])
+        verify = mode == 'template' if verify_template is None else verify_template
+        if verify:
+            import cover
+            verified = cover.verify(source['path'].parent, root=variant)
+            if not isinstance(verified, dict) or (verified.get('files') or {}).get(source['file']) != source['sha256']:
+                raise ValueError('Current cover does not match the frozen manifest')
+        return [source]
+    except (ValueError, OSError) as error:
+        raise HarnessError('Cannot verify current cover: ' + str(error)) from error
+
+
+def _package_members(package):
+    if package is None:
+        return {}
+    return {item['file']: item for item in [*package['covers'], *([package['description']] if package['description'] else [])]}
+
+
+def _package_receipt_kind(package, digest, finalize, receipt):
+    if package is not None:
+        storage.validate_package_schema(package)
+    if receipt is not None:
+        if (type(receipt.get('schema_version')) is not int or receipt['schema_version'] != 1
+                or not storage.is_sha256(receipt.get('package_sha256'))
+                or receipt['package_sha256'] != digest or receipt.get('package') != package):
+            raise ValueError('Runtime package receipt does not match final/package.json')
+    if finalize is not None and 'package_sha256' in finalize:
+        if (not storage.is_sha256(finalize['package_sha256']) or finalize['package_sha256'] != digest
+                or finalize.get('package') != package):
+            raise ValueError('Finalize receipt does not match final/package.json')
+        return 'new_finalize'
+    if receipt is not None:
+        return 'runtime_package_receipt'
+    if finalize is not None and 'package' in finalize:
+        storage.validate_package_schema(finalize['package'])
+        if package is None:
+            raise ValueError('Legacy Final package is missing')
+        return 'legacy_with_package'
+    return 'legacy_no_package' if finalize is not None and package is not None else 'none'
+
+
+def _independent_cover_source(root, relative, work, variant, name, expected):
+    try:
+        source = storage.scoped_path(root, relative)
+        if (source.name != name or source.is_relative_to(variant.resolve() / 'final')
+                or source.is_relative_to(work.resolve() / 'final')):
+            return False
+        return storage.read_verified_file(root, relative)[1] == expected
+    except (ValueError, OSError):
+        return False
+
+
+def _old_member_proofs(work, variant, state, member, receipt_kind, finalize, document=None):
+    name, expected = member['file'], member['sha256']
+    if receipt_kind in ('new_finalize', 'runtime_package_receipt'):
+        yield {'kind': 'runtime_receipt', 'source': FINALIZE_RECEIPT if receipt_kind == 'new_finalize' else PACKAGE_RECEIPT}
+        return
+    if receipt_kind == 'legacy_with_package':
+        old = _package_members(finalize['package']).get(name)
+        if old and old['sha256'] == expected:
+            yield {'kind': 'legacy_finalize_package'}
+            return
+    if document is None:
+        document = _verified_optional(work, 'WORK.md')
+    raw, digest = document
+    if name == '简介.md':
+        if raw is not None:
+            description = parse_work_md_description(work, content=raw)
+            if description and hashlib.sha256((description + '\n').encode()).hexdigest() == expected:
+                yield {'kind': 'work_md_description', 'work_md_sha256': digest}
+        return
+    relative = member['source']
+    path = Path(relative)
+    if path.parts and path.parts[0] == 'covers' and path.name == name:
+        import cover
+        directory = path.parent.as_posix()
         try:
-            with stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
-    old_names = set(old_covers)
-    if previous.get('description'):
-        old_names.add(previous['description']['file'])
-    for name in old_names - contents.keys():
-        if Path(name).name == name and name not in {'final.mp4', 'manifest.json', 'package.json'}:
-            target = storage.scoped_path(final, name)
-            if target.is_file():
-                target.unlink()
-    if package != previous:
-        write_json(package_path, package)
-    return package
+            result = cover.verify(variant / directory, root=variant)
+            if isinstance(result, dict) and result['files'].get(name) == expected:
+                yield {'kind': 'template_manifest', 'dir': directory}
+        except (ValueError, OSError):
+            pass
+    if raw is not None and relative in _work_md_cover_refs(raw):
+        if _independent_cover_source(work, relative, work, variant, name, expected):
+            yield {'kind': 'work_md_cover', 'rel_path': relative}
+    if state.get('current_cover') == relative:
+        if _independent_cover_source(variant, relative, work, variant, name, expected):
+            yield {'kind': 'state_cover', 'rel_path': relative}
+    if any(member in (state.get(field) or []) for field in ('generated_covers', 'accepted_generated_covers')):
+        if _independent_cover_source(work, relative, work, variant, name, expected):
+            yield {'kind': 'state_cover', 'rel_path': relative}
+
+
+def _inspect_previous_package(work, variant, state):
+    finalize, _ = _read_final_record(variant, FINALIZE_RECEIPT)
+    receipt, _ = _read_final_record(variant, PACKAGE_RECEIPT)
+    package, digest = _read_final_record(variant, FINAL_PACKAGE)
+    kind = _package_receipt_kind(package, digest, finalize, receipt)
+    proofs, pre_missing, unproven = {}, [], set()
+    document = None
+    for name, member in _package_members(package).items():
+        try:
+            _, actual = _verified_optional(variant, 'final/' + name)
+        except (ValueError, OSError):
+            unproven.add(name)
+            continue
+        if actual is None:
+            pre_missing.append(name)
+            continue
+        if actual == member['sha256']:
+            if kind not in ('new_finalize', 'runtime_package_receipt') and document is None:
+                document = _verified_optional(work, 'WORK.md')
+            proof = next(_old_member_proofs(work, variant, state, member, kind, finalize, document), None)
+            if proof:
+                proofs[name] = proof
+                continue
+        unproven.add(name)
+    return {'previous': package, 'previous_sha256': digest, 'finalize': finalize, 'receipt': receipt,
+            'old_ownership': {'receipt_kind': kind, 'proofs': proofs, 'pre_missing': sorted(pre_missing)},
+            'unproven_names': unproven, 'work_md_backup': document[0] if proofs.get('简介.md', {}).get('kind') == 'work_md_description' else None}
+
+
+def stage_delivery_package(work, variant, state, *, verify_template=None, enforce_accepted=True, include_covers=True):
+    try:
+        old = _inspect_previous_package(work, variant, state)
+        covers = resolve_delivery_covers(work, variant, state, verify_template=verify_template,
+                                         enforce_accepted=enforce_accepted) if include_covers else []
+        description = parse_work_md_description(work)
+        contents = {item['file']: item['bytes'] for item in covers}
+        entry = None
+        if description:
+            contents['简介.md'] = data = (description + '\n').encode('utf-8')
+            entry = {'file': '简介.md', 'sha256': hashlib.sha256(data).hexdigest()}
+        package = {'schema_version': 1, 'covers': _cover_summaries(covers), 'description': entry,
+                   'missing': ([] if covers else ['cover']) + ([] if description else ['description'])}
+        storage.validate_package_schema(package)
+        final = storage.scoped_path(variant, 'final')
+        owned = set(old['old_ownership']['proofs'])
+        requested = {storage.fs_alias_key(name): name for name in contents}
+        if final.exists():
+            retained_targets = {name: os.lstat(final / name) for name in owned & contents.keys()}
+            for path in final.iterdir():
+                name = requested.get(storage.fs_alias_key(path.name))
+                if name is not None and (name != path.name or name not in owned):
+                    raise ValueError('Final package name collision: ' + name)
+                info = os.lstat(path)
+                if stat.S_ISREG(info.st_mode) and not storage._is_reparse_or_link(info):
+                    for target_name, target_info in retained_targets.items():
+                        if path.name != target_name and os.path.samestat(info, target_info):
+                            raise ValueError('Final package file identity collision: ' + target_name)
+            for name in contents.keys() - owned:
+                if os.path.lexists(final / name):
+                    raise ValueError('Final package name collision: ' + name)
+        remove = owned - contents.keys()
+        old_members = _package_members(old['previous'])
+        changed = {name for name in contents if name not in owned
+                   or hashlib.sha256(contents[name]).hexdigest() != old_members[name]['sha256']}
+        return {**old, 'package': package, 'contents': contents, 'remove_names': remove,
+                'touched_files': changed, 'old_owned_members': owned}
+    except (ValueError, OSError) as error:
+        raise HarnessError('Cannot stage Final package: ' + str(error)) from error
+
+
+def write_final_package(work: Path, variant: Path, state: dict, *, verify_template=None,
+                        enforce_accepted=False, _allow_legacy_promoted=False) -> dict:
+    with _variant_write_lock(variant):
+        recover_final_promotion(variant)
+        pending = _pending_export_state(variant)
+        if pending is not None and not (_allow_legacy_promoted and pending.get('state') == 'promoted'
+                                        and 'package' not in pending and not pending.get('export_pending')):
+            raise HarnessError('Final export recovery pending; finish it before updating the package')
+        staged = stage_delivery_package(work, variant, state, verify_template=verify_template,
+                                        enforce_accepted=enforce_accepted)
+        if (staged['package'] != staged['previous'] or not staged['receipt']
+                or staged['finalize'] is not None and 'package_sha256' not in staged['finalize']
+                or staged['touched_files'] or staged['remove_names']):
+            commit_final_package_update(variant, staged, pending_export=None)
+        return staged['package']
+
+
+def _is_review_or_test_work(work):
+    if os.environ.get('HYPERFRAMES_AI_REVIEW') == '1':
+        return True
+    try:
+        raw, _ = storage.read_verified_file(work, 'WORK.md')
+        lines = raw.decode('utf-8').splitlines()
+        return bool(lines and lines[0] == '---' and parse_frontmatter(work / 'WORK.md', lines)[0].get('purpose') == 'test')
+    except (OSError, ValueError) as error:
+        raise HarnessError('Cannot verify Work publication eligibility: ' + str(error)) from error
+
+
+def _assert_export_allowed(work):
+    if _is_review_or_test_work(work):
+        raise HarnessError('Review/test-work cannot publish exports or Finalize video')
+
+
+def _verify_final_video(variant, finalize):
+    _, video_sha = storage.read_verified_file(variant, FINAL_VIDEO)
+    manifest, manifest_sha = _read_final_record(variant, FINAL_MANIFEST)
+    if (manifest is not None and manifest.get('final_sha256') != video_sha
+            or finalize is not None and 'final_sha256' in finalize and finalize['final_sha256'] != video_sha
+            or finalize is not None and 'manifest_sha256' in finalize and finalize['manifest_sha256'] != manifest_sha):
+        raise ValueError('Final recovery receipt does not match the committed video and manifest')
+    return video_sha
+
+
+def _verify_committed_final_package(work, variant, *, require_package=True):
+    old = _inspect_previous_package(work, variant, {})
+    package = old['previous']
+    if package is None and require_package:
+        raise ValueError('Committed Final package is missing')
+    for name, member in _package_members(package).items():
+        if storage.read_verified_file(variant, 'final/' + name)[1] != member['sha256']:
+            raise ValueError('Committed Final package member changed: ' + name)
+    return old
+
+
+def _final_export_sources(variant, package, roles):
+    paths = {'video': variant / FINAL_VIDEO}
+    if package and package['covers']:
+        paths['cover'] = variant / 'final' / package['covers'][0]['file']
+    if not roles <= paths.keys():
+        raise ValueError('Pending export role is missing from the committed package')
+    return {role: paths[role] for role in sorted(roles)}
+
+
+def _make_pending_export(variant, export_root, target, record, staged, *, source, mode, roles,
+                         expected_episode, retain_copies=False):
+    video_sha = _verify_final_video(variant, staged['finalize'])
+    covers = staged['package']['covers']
+    return {'source': source, 'mode': mode, 'export_root': str(export_root), 'target': list(target),
+            'key': '/'.join(target), 'record': record, 'roles': sorted(roles), 'retain_copies': retain_copies,
+            'video_sha256': video_sha, 'cover_sha256': covers[0]['sha256'] if 'cover' in roles else None,
+            'expected_episode': expected_episode}
+
+
+def _replay_pending_export(root, work, variant, ep):
+    import exports
+
+    _assert_export_allowed(work)
+    try:
+        if (not isinstance(ep, dict) or set(ep) != {'source', 'mode', 'export_root', 'target', 'key', 'record',
+                'roles', 'retain_copies', 'video_sha256', 'cover_sha256', 'expected_episode'}
+                or ep['source'] not in ('reindex', 'cover_export') or not isinstance(ep['target'], list)
+                or len(ep['target']) != 3 or not all(isinstance(part, str) for part in ep['target'])
+                or ep['key'] != '/'.join(ep['target']) or not isinstance(ep['export_root'], str)
+                or not Path(ep['export_root']).is_absolute() or not isinstance(ep['record'], dict)
+                or type(ep['retain_copies']) is not bool or not isinstance(ep['roles'], list)
+                or not ep['roles'] or any(role not in ('video', 'cover') for role in ep['roles'])
+                or len(set(ep['roles'])) != len(ep['roles'])):
+            raise ValueError('Invalid pending Final export')
+        expected = ep['expected_episode']
+        if expected is not None and (not isinstance(expected, dict) or set(expected) != {'version', 'current'}
+                                     or type(expected['version']) is not int or not isinstance(expected['current'], dict)):
+            raise ValueError('Invalid expected episode in pending Final export')
+        staged = _verify_committed_final_package(work, variant)
+        package = staged['previous']
+        roles = set(ep['roles'])
+        sources = _final_export_sources(variant, package, roles)
+        hashes = {role: ep[f'{role}_sha256'] for role in roles}
+        if not all(map(storage.is_sha256, hashes.values())):
+            raise ValueError('Invalid frozen Final export digest')
+        if 'cover' in roles and package['covers'][0]['sha256'] != hashes['cover']:
+            raise ValueError('Frozen export cover differs from the committed package')
+        video_sha = _verify_final_video(variant, staged['finalize'])
+        if not storage.is_sha256(ep['video_sha256']) or ep['video_sha256'] != video_sha:
+            raise ValueError('Frozen export source changed: video')
+        # Copy-mode cover-only updates carry the shelf video forward. Verify the frozen Final inside the same lock.
+        verify_files = {'video': (variant.resolve() / FINAL_VIDEO, ep['video_sha256'])}
+        delivery = exports.reconcile_pending_place(
+            Path(ep['export_root']), work, variant, ep['target'], sources, ep['record'], mode=ep['mode'],
+            retain_copies=ep['retain_copies'], expected_episode=expected, expected_hashes=hashes,
+            verify_files=verify_files, review=_is_review_or_test_work(work))
+    except exports.ExportConflictError:
+        raise
+    except (OSError, ValueError) as error:
+        raise HarnessError('Final export recovery failed: ' + str(error)) from error
+    staged.update(package=package, old_owned_members=set(staged['old_ownership']['proofs']),
+                  touched_files=set(), remove_names=set(), contents={})
+    commit_final_package_update(variant, staged, pending_export=None, delivery=delivery)
+    return delivery
 
 
 def complete_final_lifecycle(root: Path, work: Path, variant: Path, *, completed: Path | None = None) -> None:
-    manifest = read_json(variant / "final/manifest.json")
-    receipt = read_json(variant / ".runtime/finalize.json")
-    if (receipt.get("final_sha256") != manifest.get("final_sha256")
-            or file_sha256(variant / "final/final.mp4") != manifest.get("final_sha256")
-            or receipt.get("manifest_sha256") != file_sha256(variant / "final/manifest.json")):
-        raise HarnessError("Final recovery receipt does not match the committed video and manifest")
-    state = read_json(variant / "variant.yaml")
-    state.update(current_final="final.mp4", status="active", wait_for="none", next_action="Revise or archive explicitly")
-    write_variant(variant, state)
-    package = write_final_package(work, variant, state)
     import exports
-    config = json.loads(os.environ.get('HYPERFRAMES_AI_RESOLVED_CONFIG', '{}'))
-    files = {'video': variant / 'final/final.mp4'}
-    if state.get('current_cover'):
-        files['cover'] = storage.scoped_path(variant, state['current_cover'])
-        import cover
-        cover.verify(files['cover'].parent)
-    if config.get('export_mode', 'copy') == 'index':
-        files = {'video': variant / 'final/final.mp4'}
-        if package['covers']:
-            files['cover'] = variant / 'final' / package['covers'][0]['file']
-    try:
-        delivery = exports.publish(Path(config.get('export_root', root / 'exports')), work, variant, files,
-            mode=config.get('export_mode', 'copy'),
-            **export_names(root, work, variant, state), revision=state.get('revision', 1),
-            review=os.environ.get('HYPERFRAMES_AI_REVIEW') == '1'
-                   or read_frontmatter(work / 'WORK.md').get('purpose') == 'test')
-    except (OSError, ValueError) as error:
-        write_json(variant / '.runtime/finalize.json', {**receipt, 'state': 'promoted', 'export_error': str(error)})
-        raise HarnessError('Video is ready; export copy failed. Retry finalize to copy without rendering: ' + str(error)) from error
-    receipt = {**receipt, "state": "complete", "export": delivery, "package": package}
-    write_json(variant / ".runtime/finalize.json", receipt)
-    try:
-        with naming_lock(root):
-            api = SimpleNamespace(**globals())
-            result = work_storage.apply_items(api, root, work, 1, None, variant=variant, completed=completed)
-        receipt['storage'] = {'removed': result['removed'], 'bytes': result['bytes']}
-        receipt.pop('storage_error', None)
-        write_json(variant / '.runtime/finalize.json', receipt)
-    except Exception as error:
-        receipt['storage_error'] = str(error)
-        write_json(variant / '.runtime/finalize.json', receipt)
+
+    _assert_export_allowed(work)
+    with _variant_write_lock(variant):
+        pending = _pending_export_state(variant) or {}
+        if pending.get('export_pending'):
+            _replay_pending_export(root, work, variant, pending['export_pending'])
+            return
+        receipt, _ = _read_final_record(variant, FINALIZE_RECEIPT)
+        if receipt is None:
+            raise HarnessError('Final recovery needs a Finalize receipt')
+        try:
+            _verify_final_video(variant, receipt)
+            state = read_json(variant / 'variant.yaml')
+            if 'package_sha256' not in receipt:
+                write_final_package(work, variant, state, verify_template=True, enforce_accepted=True,
+                                    _allow_legacy_promoted=True)
+                receipt, _ = _read_final_record(variant, FINALIZE_RECEIPT)
+            package = _verify_committed_final_package(work, variant)['previous']
+            files = _final_export_sources(variant, package, {'video', *(['cover'] if package['covers'] else [])})
+            config = json.loads(os.environ.get('HYPERFRAMES_AI_RESOLVED_CONFIG', '{}'))
+            delivery = exports.publish(Path(config.get('export_root', root / 'exports')), work, variant, files,
+                                       mode=config.get('export_mode', 'copy'), **export_names(root, work, variant, state),
+                                       revision=state.get('revision', 1), review=_is_review_or_test_work(work))
+        except (OSError, ValueError) as error:
+            write_json(variant / FINALIZE_RECEIPT, {**receipt, 'state': 'promoted', 'export_error': str(error)})
+            raise HarnessError('Video is ready; export copy failed. Retry finalize without rendering: ' + str(error)) from error
+        if state.get('current_final') != 'final.mp4':
+            state.update(current_final='final.mp4', status='active', wait_for='none', next_action='Revise or archive explicitly')
+            write_variant(variant, state)
+        receipt = {**receipt, 'state': 'complete', 'export': delivery}
+        receipt.pop('export_error', None)
+        write_json(variant / FINALIZE_RECEIPT, receipt)
+        try:
+            with naming_lock(root):
+                api = SimpleNamespace(**globals())
+                result = work_storage.apply_items(api, root, work, 1, None, variant=variant, completed=completed)
+            receipt['storage'] = {'removed': result['removed'], 'bytes': result['bytes']}
+            receipt.pop('storage_error', None)
+        except Exception as error:
+            receipt['storage_error'] = str(error)
+        write_json(variant / FINALIZE_RECEIPT, receipt)
 
 
-
-def preserve_final_history(final_dir: Path) -> None:
-    video, manifest = final_dir / "final.mp4", final_dir / "manifest.json"
+def preserve_final_history(final_dir: Path, *, staging_dir: Path | None = None) -> None:
+    video = storage.scoped_path(final_dir, "final.mp4")
+    manifest = storage.scoped_path(final_dir, "manifest.json")
     if not video.is_file():
         return
     # The receipt is the identity: identical encoded bytes can belong to different Drafts.
     identity = file_sha256(manifest) if manifest.is_file() else "unknown-" + file_sha256(video)
-    destination = final_dir / "history" / identity
+    destination = storage.scoped_path(final_dir, "history/" + identity)
     if destination.exists():
         if (not (destination / "final.mp4").is_file()
                 or file_sha256(destination / "final.mp4") != file_sha256(video)
@@ -4560,37 +4953,44 @@ def preserve_final_history(final_dir: Path) -> None:
                     or file_sha256(destination / "manifest.json") != identity)):
             raise HarnessError("Historical Final receipt conflict; retaining current Final")
         return
-    temporary = destination.with_name(".pending-" + uuid.uuid4().hex)
+    temporary = staging_dir or destination.with_name(".pending-" + uuid.uuid4().hex)
     temporary.mkdir(parents=True)
     try:
         shutil.copy2(video, temporary / "final.mp4")
         if manifest.is_file():
             shutil.copy2(manifest, temporary / "manifest.json")
+        for path in temporary.iterdir():
+            with path.open("r+b") as handle:
+                os.fsync(handle.fileno())
         os.replace(temporary, destination)
     finally:
-        if temporary.exists():
+        if staging_dir is None and temporary.exists():
             shutil.rmtree(temporary)
 
 
 def _command_finalize(root: Path, args: argparse.Namespace) -> None:
     work, location = selected_work(root, args, allow_archive=True)
-    if read_frontmatter(work / "WORK.md").get("purpose") == "test":
-        raise HarnessError("test Work cannot Finalize or export video")
-    variant, state = selected_variant(root, work, args)
+    _assert_export_allowed(work)
+    variant, _ = selected_variant(root, work, args)
     ensure_mutable_work(root, work)
+    with _variant_write_lock(variant):
+        _finalize_selected(root, args, work, location, variant)
+
+
+def _finalize_selected(root, args, work, location, variant):
     recover_final_promotion(variant)
-    state = read_json(variant / "variant.yaml")
-    receipt_path = variant / ".runtime/finalize.json"
-    prepared = variant / ".runtime/final-promotion/prepared.json"
-    receipt = read_json(receipt_path) if receipt_path.is_file() else {}
-    if receipt.get("state") == "promoted" and not prepared.exists():
-        if args.final_file and (not Path(args.final_file).is_file()
-                               or file_sha256(Path(args.final_file)) != receipt.get("final_sha256")):
-            raise HarnessError("Final recovery pending for a different candidate; run finalize without a file, then reopen to export again")
+    _, state = selected_variant(root, work, args)
+    receipt, _ = _read_final_record(variant, FINALIZE_RECEIPT)
+    receipt = receipt or {}
+    pending = _pending_export_state(variant)
+    if pending:
+        _, digest = _verified_optional(variant, FINAL_VIDEO)
+        if args.final_file and (not Path(args.final_file).is_file() or file_sha256(Path(args.final_file)) != digest):
+            raise HarnessError('Final recovery pending for a different candidate; run finalize without a file')
         complete_final_lifecycle(root, work, variant)
-        print(str(variant / "final/final.mp4"))
+        print(str(variant / FINAL_VIDEO))
         return
-    if receipt.get('state') == 'complete' and not prepared.exists():
+    if receipt.get('state') == 'complete':
         manifest = read_json(variant / 'final/manifest.json')
         same_input = (manifest.get('source_preview') == state.get('accepted_preview')
                       and manifest.get('script_revision') == state.get('script_revision')
@@ -4617,6 +5017,7 @@ def _command_finalize(root: Path, args: argparse.Namespace) -> None:
         accepted = state.get("accepted_preview")
         if not accepted:
             raise HarnessError("No accepted preview")
+        stage_delivery_package(work, variant, state, verify_template=True, enforce_accepted=True)
         job = variant / ".runtime" / f"finalize-{uuid.uuid4().hex[:12]}"
         job.mkdir(parents=True)
         render_args = argparse.Namespace(**vars(args))
@@ -4662,63 +5063,358 @@ def encoded_video_qa(candidate: Path, *, evidence: Path | None = None) -> dict[s
     return {"passed": True, "sha256": file_sha256(candidate), "probe": metadata, "full_decode": True}
 
 
-FINAL_PROMOTION_FILES = ("final/final.mp4", "final/manifest.json", "variant.yaml", ".runtime/finalize.json", ".runtime/qa/final.json")
+FINAL_PROMOTION_FILES = (FINAL_VIDEO, FINAL_MANIFEST, 'variant.yaml', FINALIZE_RECEIPT, '.runtime/qa/final.json')
+V2_FIXED_FILES = {
+    'finalize': {'required': frozenset((*FINAL_PROMOTION_FILES, FINAL_PACKAGE, PACKAGE_RECEIPT)),
+                 'optional': frozenset({'.runtime/qa/legacy-snapshot-compatibility.json'})},
+    'package_update': {'required': frozenset({FINAL_PACKAGE, PACKAGE_RECEIPT}),
+                       'optional': frozenset({FINALIZE_RECEIPT})},
+}
+_PROMOTION_TEMP_NAMES = {
+    FINAL_VIDEO: 'video.mp4', FINAL_MANIFEST: 'manifest.json', FINAL_PACKAGE: 'package.json',
+    'variant.yaml': 'variant.pending', FINALIZE_RECEIPT: 'finalize.json', PACKAGE_RECEIPT: 'final-package.json',
+    '.runtime/qa/final.json': 'qa-final.json', '.runtime/qa/legacy-snapshot-compatibility.json': 'compat.json',
+}
+_VARIANT_WRITES = threading.local()
+_VARIANT_LOCKS = set()
+_VARIANT_LOCK_GUARD = threading.Lock()
+
+
+@contextmanager
+def _variant_write_lock(variant, *, reentrant=True):
+    from windows_runtime import file_lock
+
+    path = storage.scoped_path(variant, '.runtime/operation.lock')
+    owned = getattr(_VARIANT_WRITES, 'locks', None)
+    if owned is None:
+        owned = _VARIANT_WRITES.locks = set()
+    if reentrant and path in owned:
+        yield
+        return
+    with _VARIANT_LOCK_GUARD:
+        if path in _VARIANT_LOCKS:
+            raise ValueError('Object is busy: ' + str(path))
+        _VARIANT_LOCKS.add(path)
+    try:
+        with file_lock(path):
+            owned.add(path)
+            try:
+                yield
+            finally:
+                owned.remove(path)
+    finally:
+        with _VARIANT_LOCK_GUARD:
+            _VARIANT_LOCKS.remove(path)
+
+
+def _validate_dynamic_final_rel(relative):
+    if not isinstance(relative, str) or len(parts := relative.split('/')) != 2 or parts[0] != 'final':
+        raise ValueError('Invalid dynamic Final promotion target')
+    return storage.validate_final_member_name(parts[1], allow_description=True)
+
+
+def _promotion_temp_plan(tx_id, files, *, kind):
+    names = {rel: _PROMOTION_TEMP_NAMES[rel] for rel in files if rel in _PROMOTION_TEMP_NAMES}
+    for idx, rel in enumerate(sorted(files.keys() - names.keys())):
+        names[rel] = f'pkg-{idx}.pending'
+    paths = {rel: Path(rel).with_name(f'.final.tx-{tx_id}-{name}').as_posix() for rel, name in names.items()}
+    dirs = [f'final/history/.pending-tx-{tx_id}'] if kind == 'finalize' and files[FINAL_VIDEO] else []
+    return paths, sorted(paths.values()), dirs
+
+
+def _restore_temp_plan(tx_id, files):
+    return {rel: Path(rel).with_name(f'.final.restore-{tx_id}-{idx}.pending').as_posix()
+            for idx, rel in enumerate(sorted(files)) if files[rel]}
+
+
+def _validate_promotion_paths(variant, relatives):
+    aliases = set()
+    for rel in relatives:
+        path = storage.scoped_path(variant, rel)
+        alias = tuple(storage.fs_alias_key(part) for part in Path(rel).parts)
+        if alias in aliases:
+            raise ValueError('Final promotion contains aliased paths')
+        aliases.add(alias)
+        yield path
+
+
+def _check_promotion_tree(path):
+    info = os.lstat(path)
+    if storage._is_reparse_or_link(info) or not stat.S_ISDIR(info.st_mode):
+        raise ValueError('Invalid Final promotion directory')
+    for entry in path.iterdir():
+        info = os.lstat(entry)
+        if storage._is_reparse_or_link(info):
+            raise ValueError('Linked Final promotion entry')
+        if stat.S_ISDIR(info.st_mode):
+            _check_promotion_tree(entry)
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('Irregular Final promotion entry')
+
+
+def _check_promotion_file(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if storage._is_reparse_or_link(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError('Invalid Final promotion file: ' + path.name)
+
+
+def _replace_bytes(target, temporary, data):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with temporary.open('xb') as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, target)
+
+
+def _verify_rollback_ownership(variant, journal, raw, dynamic, backups, backup_sha):
+    files = raw['files']
+    old = _json_object(backups.get(FINAL_PACKAGE), FINAL_PACKAGE)
+    finalize = _json_object(backups.get(FINALIZE_RECEIPT), FINALIZE_RECEIPT)
+    receipt = _json_object(backups.get(PACKAGE_RECEIPT), PACKAGE_RECEIPT)
+    kind = _package_receipt_kind(old, backup_sha.get(FINAL_PACKAGE), finalize, receipt)
+    ownership = raw['old_ownership']
+    if (not isinstance(ownership, dict) or set(ownership) != {'receipt_kind', 'proofs', 'pre_missing'}
+            or ownership['receipt_kind'] != kind or not isinstance(ownership['proofs'], dict)
+            or not isinstance(ownership['pre_missing'], list)
+            or any(not isinstance(name, str) for name in ownership['pre_missing'])):
+        raise ValueError('Invalid frozen Final ownership')
+    proofs = ownership['proofs']
+    pre_missing = set(ownership['pre_missing'])
+    old_members, new_members = _package_members(old), _package_members(raw['new_package'])
+    if (not proofs.keys() <= old_members.keys() or not pre_missing <= old_members.keys() - proofs.keys()
+            or len(pre_missing) != len(ownership['pre_missing'])):
+        raise ValueError('Invalid frozen Final member names')
+    if dynamic != {'final/' + name for name in proofs.keys() | new_members.keys()}:
+        raise ValueError('Final promotion does not list the exact package members')
+    work = variant.parent.parent
+    state_bytes = backups.get('variant.yaml')
+    if state_bytes is None and kind not in ('new_finalize', 'runtime_package_receipt') and old_members:
+        state_bytes, _ = _verified_optional(variant, 'variant.yaml')
+    state = _json_object(state_bytes, 'variant.yaml') or {}
+    for name, member in old_members.items():
+        rel = 'final/' + name
+        if name in proofs:
+            proof = proofs[name]
+            if not isinstance(proof, dict) or files[rel] is not True or backup_sha.get(rel) != member['sha256']:
+                raise ValueError('Invalid Final member backup: ' + name)
+            if proof.get('kind') == 'work_md_description':
+                document, digest = storage.read_verified_file(journal, 'WORK.md')
+                description = parse_work_md_description(work, content=document)
+                if (kind in ('new_finalize', 'runtime_package_receipt') or name != '简介.md'
+                        or set(proof) != {'kind', 'work_md_sha256'} or proof['work_md_sha256'] != digest
+                        or not description or hashlib.sha256((description + '\n').encode()).hexdigest() != member['sha256']):
+                    raise ValueError('Cannot prove previous Final description')
+            elif proof not in _old_member_proofs(work, variant, state, member, kind, finalize):
+                raise ValueError('Cannot prove previous Final member: ' + name)
+        elif not (name in pre_missing and name in new_members and files[rel] is False):
+            try:
+                _, actual = _verified_optional(variant, rel)
+            except (ValueError, OSError):
+                continue  # Unproven files are outside the transaction's targets.
+            if actual == member['sha256'] and next(_old_member_proofs(work, variant, state, member, kind, finalize), None):
+                raise ValueError('Final promotion omitted an owned member: ' + name)
+    for name in new_members.keys() - proofs.keys():
+        rel = 'final/' + name
+        _, actual = _verified_optional(variant, rel)
+        if files[rel] is not False or actual not in (None, new_members[name]['sha256']):
+            raise ValueError('New Final member differs from the prepared transaction: ' + name)
+    if raw['kind'] == 'finalize' and not files[FINAL_VIDEO]:
+        _, actual = _verified_optional(variant, FINAL_VIDEO)
+        if actual not in (None, raw['new_final_sha256']):
+            raise ValueError('New Final video differs from the prepared transaction')
 
 
 def recover_final_promotion(variant: Path) -> None:
-    journal = variant / ".runtime/final-promotion"
-    if not (journal / "prepared.json").is_file():
-        return
-    originals = read_json(journal / "prepared.json")
-    for name in FINAL_PROMOTION_FILES:
-        target = variant / name
-        if originals[name]:
-            temporary = target.with_name(f".{target.name}.restore-{uuid.uuid4().hex}")
-            shutil.copy2(journal / name, temporary)
-            os.replace(temporary, target)
+    try:
+        journal = storage.scoped_path(variant, PROMOTION_JOURNAL)
+        raw, _ = _read_final_record(variant, PROMOTION_JOURNAL + '/prepared.json')
+        if raw is None:
+            return
+        temp_files, temp_dirs, dynamic = [], [], set()
+        if set(raw) == set(FINAL_PROMOTION_FILES) and all(type(value) is bool for value in raw.values()):
+            files, tx_id = raw, 'v1'
+        else:
+            if (set(raw) != {'schema_version', 'kind', 'tx_id', 'files', 'temp_files', 'temp_dirs',
+                             'old_ownership', 'new_package', 'new_final_sha256'} or raw['schema_version'] != 2
+                    or not isinstance(raw['kind'], str) or raw['kind'] not in V2_FIXED_FILES
+                    or not isinstance(raw['tx_id'], str) or not re.fullmatch(r'[a-f0-9]{32}', raw['tx_id'])
+                    or not isinstance(raw['files'], dict) or any(type(v) is not bool for v in raw['files'].values())):
+                raise ValueError('Invalid Final promotion journal')
+            kind, tx_id, files = raw['kind'], raw['tx_id'], raw['files']
+            storage.validate_package_schema(raw['new_package'])
+            digest = raw['new_final_sha256']
+            if not (storage.is_sha256(digest) if kind == 'finalize' else digest is None):
+                raise ValueError('Invalid Final promotion video digest')
+            fixed = files.keys() & _PROMOTION_TEMP_NAMES.keys()
+            spec = V2_FIXED_FILES[kind]
+            if not spec['required'] <= fixed <= spec['required'] | spec['optional']:
+                raise ValueError('Invalid fixed targets for Final promotion kind')
+            dynamic = files.keys() - fixed
+            for rel in dynamic:
+                _validate_dynamic_final_rel(rel)
+            _, temp_files, temp_dirs = _promotion_temp_plan(tx_id, files, kind=kind)
+            if raw['temp_files'] != temp_files or raw['temp_dirs'] != temp_dirs:
+                raise ValueError('Invalid Final promotion temporary paths')
+        restore = _restore_temp_plan(tx_id, files)
+        for path in _validate_promotion_paths(variant, [*files, *temp_files, *restore.values(), *temp_dirs]):
+            if path.relative_to(variant.resolve()).as_posix() not in temp_dirs:
+                _check_promotion_file(path)
+        backups, backup_sha = {}, {}
+        with storage.open_verified_dir(variant, PROMOTION_JOURNAL) as fixed_journal:
+            for rel in restore:
+                backups[rel], backup_sha[rel] = fixed_journal.read_file(rel)
+        if tx_id != 'v1':
+            backup_final = storage.scoped_path(journal, 'final')
+            if backup_final.exists() and {f'final/{p.name}' for p in backup_final.iterdir()} - backups.keys():
+                raise ValueError('Unexpected Final promotion backup')
+            _verify_rollback_ownership(variant, journal, raw, dynamic, backups, backup_sha)
+        existing_temp_dirs = []
+        for relative in temp_dirs:
+            path = variant / relative
+            try:
+                _check_promotion_tree(path)
+            except FileNotFoundError:
+                continue
+            existing_temp_dirs.append(path)
+        restored_marker = storage.scoped_path(journal, 'restored.json')
+        _check_promotion_file(restored_marker)
+    except (OSError, ValueError) as error:
+        raise HarnessError('Cannot verify Final promotion recovery: ' + str(error)) from error
+
+    for relative in sorted(files):
+        target = variant / relative
+        if files[relative]:
+            temporary = variant / restore[relative]
+            temporary.unlink(missing_ok=True)
+            _replace_bytes(target, temporary, backups[relative])
         else:
             target.unlink(missing_ok=True)
-    os.replace(journal / "prepared.json", journal / "restored.json")
+    for relative in temp_files:
+        (variant / relative).unlink(missing_ok=True)
+    for path in existing_temp_dirs:
+        try:
+            storage.remove_tree(path)
+        except FileNotFoundError:
+            continue
+    os.replace(journal / 'prepared.json', restored_marker)
 
 
-def command_finalize_video(
-    root: Path, args: argparse.Namespace, work: Path, location: str,
-) -> None:
-    variant, _ = selected_variant(root, work, args)
-    journal = variant / ".runtime" / "final-promotion"
-    files = FINAL_PROMOTION_FILES
-    recover_final_promotion(variant)
+@contextmanager
+def _final_promotion(variant, staged, *, kind, fixed, final_digest=None):
+    journal = storage.scoped_path(variant, PROMOTION_JOURNAL)
+    if promotion_journal_pending(variant):
+        raise HarnessError('Final promotion recovery pending')
+    old = staged['old_owned_members']
+    members = _package_members(staged['package'])
+    dynamic = {f'final/{name}' for name in old | members.keys()}
+    backups, files = {}, {}
+    old_members = _package_members(staged['previous'])
+    for rel in sorted(set(fixed) | dynamic):
+        data, digest = _verified_optional(variant, rel)
+        files[rel] = data is not None
+        if rel in dynamic:
+            name = Path(rel).name
+            if (name in old and digest != old_members[name]['sha256']) or (name not in old and data is not None):
+                raise HarnessError('Final package target changed during preparation: ' + name)
+        elif rel == FINAL_PACKAGE and digest != staged['previous_sha256']:
+            raise HarnessError('Final package changed during preparation')
+        elif rel in (PACKAGE_RECEIPT, FINALIZE_RECEIPT):
+            key = 'receipt' if rel == PACKAGE_RECEIPT else 'finalize'
+            if _json_object(data, rel) != staged[key]:
+                raise HarnessError('Final receipt changed during preparation: ' + rel)
+        if data is not None:
+            backups[rel] = data
+    tx_id = uuid.uuid4().hex
+    temps, temp_files, temp_dirs = _promotion_temp_plan(tx_id, files, kind=kind)
+    for path in _validate_promotion_paths(variant, [*files, *temp_files, *_restore_temp_plan(tx_id, files).values(), *temp_dirs]):
+        if path.relative_to(variant.resolve()).as_posix() not in files and os.path.lexists(path):
+            raise HarnessError('Final promotion temporary path already exists')
     if journal.exists():
-        shutil.rmtree(journal)
+        _check_promotion_tree(journal)
+        storage.remove_tree(journal)
     journal.mkdir(parents=True)
-    originals = {}
-    for name in files:
-        source = variant / name
-        originals[name] = source.is_file()
-        if source.is_file():
-            backup = journal / name
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, backup)
-    write_json(journal / "prepared.json", originals)
+    if staged['work_md_backup'] is not None:
+        backups['WORK.md'] = staged['work_md_backup']
+    for rel, data in backups.items():
+        path = journal / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('xb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    write_json(journal / 'prepared.json', {
+        'schema_version': 2, 'kind': kind, 'tx_id': tx_id, 'files': files,
+        'temp_files': temp_files, 'temp_dirs': temp_dirs, 'old_ownership': staged['old_ownership'],
+        'new_package': staged['package'], 'new_final_sha256': final_digest,
+    })
+    prior_temps = getattr(_VARIANT_WRITES, 'promotion_temps', {})
+    _VARIANT_WRITES.promotion_temps = {variant / rel: variant / temporary for rel, temporary in temps.items()}
     try:
-        _command_finalize_video(root, args, work, location)
-        os.replace(journal / "prepared.json", journal / "committed.json")
+        yield temps, temp_dirs
+        os.replace(journal / 'prepared.json', journal / 'committed.json')
     except BaseException:
-        try:
-            recover_final_promotion(variant)
-        except OSError as recovery_error:
-            raise HarnessError(f"Final promotion recovery pending at {journal}: {recovery_error}") from recovery_error
+        recover_final_promotion(variant)
         raise
-    else:
-        try:
-            shutil.rmtree(journal)
-        except OSError:
-            pass  # Committed recovery evidence is harmless and cleaned on the next operation.
-    candidate = Path(args.final_file)
-    completed = candidate if (candidate.name == 'candidate.mp4' and candidate.parent.name.startswith('finalize-')
-                              and candidate.parent.parent == variant / '.runtime') else None
-    complete_final_lifecycle(root, work, variant, completed=completed)
-    print(str(variant / "final/final.mp4"))
+    finally:
+        _VARIANT_WRITES.promotion_temps = prior_temps
+    try:
+        storage.remove_tree(journal)
+    except OSError:
+        pass  # A committed journal is safe to retain until the next operation.
+
+
+def _write_staged_package(variant, staged, temps):
+    for name in sorted(staged['touched_files']):
+        relative = 'final/' + name
+        _replace_bytes(variant / relative, variant / temps[relative], staged['contents'][name])
+    for name in sorted(staged['remove_names']):
+        (variant / 'final' / name).unlink()
+    if staged['package'] != staged['previous']:
+        write_json(variant / FINAL_PACKAGE, staged['package'])
+    return {'package': staged['package'], 'package_sha256': storage.read_verified_file(variant, FINAL_PACKAGE)[1]}
+
+
+def commit_final_package_update(variant, staged, *, pending_export, delivery=None):
+    with _variant_write_lock(variant):
+        pending = (_pending_export_state(variant) or {}).get('export_pending')
+        if bool(pending) != (delivery is not None):
+            raise HarnessError('Final export receipt changed before package update')
+        finalize = staged['finalize']
+        fixed = {FINAL_PACKAGE, PACKAGE_RECEIPT}
+        if finalize is not None:
+            fixed.add(FINALIZE_RECEIPT)
+        with _final_promotion(variant, staged, kind='package_update', fixed=fixed) as (temps, _):
+            bound = _write_staged_package(variant, staged, temps)
+            receipt = {'schema_version': 1, **bound}
+            if pending_export is not None:
+                receipt['export_pending'] = pending_export
+            write_json(variant / PACKAGE_RECEIPT, receipt)
+            if finalize is not None:
+                finalize = {**finalize, **bound}
+                if pending_export is not None:
+                    finalize.update(state='promoted', export_pending=pending_export)
+                elif delivery is not None:
+                    finalize.update(state='complete', export=delivery)
+                    finalize.pop('export_pending', None)
+                    finalize.pop('export_error', None)
+                write_json(variant / FINALIZE_RECEIPT, finalize)
+
+
+def command_finalize_video(root: Path, args: argparse.Namespace, work: Path, location: str) -> None:
+    _assert_export_allowed(work)
+    variant, _ = selected_variant(root, work, args)
+    with _variant_write_lock(variant):
+        recover_final_promotion(variant)
+        _command_finalize_video(root, args, work, location)
+        candidate = Path(args.final_file)
+        completed = candidate if (candidate.name == 'candidate.mp4' and candidate.parent.name.startswith('finalize-')
+                                  and candidate.parent.parent == variant / '.runtime') else None
+        complete_final_lifecycle(root, work, variant, completed=completed)
+    print(str(variant / FINAL_VIDEO))
 
 
 def _command_finalize_video(
@@ -4800,70 +5496,76 @@ def _command_finalize_video(
     elif current_snapshot_digest != recorded_snapshot_digest:
         raise HarnessError("Accepted Draft snapshot changed")
 
-    final_dir.mkdir(parents=True, exist_ok=True)
-    (final_dir / "history").mkdir(exist_ok=True)
-    current_digest = file_sha256(final_file) if final_file.is_file() else None
-    previous = read_json(manifest_path) if manifest_path.is_file() else {}
-    changed = (current_digest != candidate_digest or previous.get("source_preview") != accepted
-               or previous.get("script_revision") != state.get("script_revision")
-               or previous.get("plan_revision") != state.get("plan_revision"))
-    if changed:
-        preserve_final_history(final_dir)
-    if current_digest != candidate_digest:
-        staging = final_dir / f".final.staging-{uuid.uuid4().hex}.mp4"
-        try:
-            shutil.copy2(candidate, staging)
-            if file_sha256(staging) != candidate_digest:
-                raise HarnessError("Final staging digest mismatch")
-            os.replace(staging, final_file)
-        finally:
-            staging.unlink(missing_ok=True)
-
-    manifest = read_json(manifest_path) if manifest_path.is_file() else {}
-    registered = (
-        manifest.get("schema_version") == 1
-        and manifest.get("workflow") == "hyperframes_video"
-        and manifest.get("artifacts") == [{"path": "final.mp4", "role": "video", "sha256": candidate_digest}]
-        and manifest.get("final_sha256") == candidate_digest
-        and manifest.get("source_preview") == accepted
-        and manifest.get("script_revision") == state.get("script_revision")
-        and manifest.get("plan_revision") == state.get("plan_revision")
-        and manifest.get("qa") == "passed"
-    )
-    if not registered:
-        manifest = {
-            "schema_version": 1,
-            "workflow": "hyperframes_video",
-            "artifacts": [{"path": "final.mp4", "role": "video", "sha256": candidate_digest}],
-            "final_sha256": candidate_digest,
-            "source_preview": accepted,
-            "script_revision": state.get("script_revision"),
-            "plan_revision": state.get("plan_revision"),
-            "finalized_at": now(),
-            "qa": "passed",
-        }
-        if render_record:
-            manifest["render"] = render_record
-        write_json(manifest_path, manifest)
-        write_json(
-            variant / ".runtime" / "qa" / "final.json",
-            {"passed": True, "final_sha256": candidate_digest, "recorded_at": now()},
-        )
+    staged = stage_delivery_package(work, variant, state, verify_template=True, enforce_accepted=True)
+    _, current_digest = _verified_optional(variant, FINAL_VIDEO)
+    manifest, _ = _read_final_record(variant, FINAL_MANIFEST)
+    manifest = manifest or {}
+    fixed = set(V2_FIXED_FILES['finalize']['required'])
     if legacy_compatibility:
-        compatibility_path = variant / ".runtime" / "qa" / "legacy-snapshot-compatibility.json"
-        compatibility_path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(compatibility_path, legacy_compatibility)
-    write_json(variant / ".runtime/finalize.json", {
-        "state": "promoted", "final_sha256": candidate_digest,
-        "manifest_sha256": file_sha256(manifest_path),
-    })
+        fixed.update(V2_FIXED_FILES['finalize']['optional'])
+    with _final_promotion(variant, staged, kind='finalize', fixed=fixed, final_digest=candidate_digest) as (temps, dirs):
+        changed = (current_digest != candidate_digest or manifest.get('source_preview') != accepted
+                   or manifest.get('script_revision') != state.get('script_revision')
+                   or manifest.get('plan_revision') != state.get('plan_revision'))
+        final_dir.mkdir(parents=True, exist_ok=True)
+        if changed and dirs:
+            preserve_final_history(final_dir, staging_dir=variant / dirs[0])
+        if current_digest != candidate_digest:
+            staging = variant / temps[FINAL_VIDEO]
+            shutil.copy2(candidate, staging)
+            if storage.read_verified_file(variant, temps[FINAL_VIDEO])[1] != candidate_digest:
+                raise HarnessError('Final staging digest mismatch')
+            with staging.open('r+b') as handle:
+                os.fsync(handle.fileno())
+            os.replace(staging, final_file)
+
+        registered = (
+            manifest.get("schema_version") == 1
+            and manifest.get("workflow") == "hyperframes_video"
+            and manifest.get("artifacts") == [{"path": "final.mp4", "role": "video", "sha256": candidate_digest}]
+            and manifest.get("final_sha256") == candidate_digest
+            and manifest.get("source_preview") == accepted
+            and manifest.get("script_revision") == state.get("script_revision")
+            and manifest.get("plan_revision") == state.get("plan_revision")
+            and manifest.get("qa") == "passed"
+        )
+        if not registered:
+            manifest = {
+                "schema_version": 1,
+                "workflow": "hyperframes_video",
+                "artifacts": [{"path": "final.mp4", "role": "video", "sha256": candidate_digest}],
+                "final_sha256": candidate_digest,
+                "source_preview": accepted,
+                "script_revision": state.get("script_revision"),
+                "plan_revision": state.get("plan_revision"),
+                "finalized_at": now(),
+                "qa": "passed",
+            }
+            if render_record:
+                manifest["render"] = render_record
+            write_json(manifest_path, manifest)
+            write_json(
+                variant / ".runtime" / "qa" / "final.json",
+                {"passed": True, "final_sha256": candidate_digest, "recorded_at": now()},
+            )
+        if legacy_compatibility:
+            compatibility_path = variant / ".runtime" / "qa" / "legacy-snapshot-compatibility.json"
+            compatibility_path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(compatibility_path, legacy_compatibility)
+        state.update(current_final='final.mp4', status='active', wait_for='none', next_action='Revise or archive explicitly')
+        write_variant(variant, state)
+        bound = _write_staged_package(variant, staged, temps)
+        write_json(variant / PACKAGE_RECEIPT, {'schema_version': 1, **bound})
+        write_json(variant / FINALIZE_RECEIPT, {
+            'state': 'promoted', 'final_sha256': candidate_digest, **bound,
+            'manifest_sha256': storage.read_verified_file(variant, FINAL_MANIFEST)[1],
+        })
 
 
 def finish_pending_final(root: Path, work: Path, variant: Path) -> None:
-    if (variant / ".runtime/final-promotion/prepared.json").exists():
-        raise HarnessError("Final promotion recovery pending; retry finalize first")
-    path = variant / ".runtime/finalize.json"
-    if path.is_file() and read_json(path).get("state") == "promoted":
+    if promotion_journal_pending(variant):
+        raise HarnessError('Final promotion recovery pending; retry finalize first')
+    if _pending_export_state(variant):
         complete_final_lifecycle(root, work, variant)
 
 
@@ -5205,6 +5907,8 @@ def cover_recipe(state: dict, explicit: dict | None = None, character: str | Non
 def render_variant_cover(variant: Path, state: dict, title: str, explicit=None, browser=None,
                          tagline: str | None = None, character: str | None = None) -> dict:
     import cover
+    if effective_cover_mode(state) == 'generated':
+        raise HarnessError('Generated covers use WORK.md sources; cover render is unavailable')
     recipe = cover_recipe(state, explicit, character)
     tagline = tagline if tagline is not None else state.get('cover_tagline')
     result = cover.render(variant, title, recipe, tagline=tagline if recipe.get('layout') else None,
@@ -5218,10 +5922,64 @@ def render_variant_cover(variant: Path, state: dict, title: str, explicit=None, 
     return result
 
 
-def prepare_draft_cover(variant: Path, state: dict) -> None:
-    # Historical Variants do not acquire a new cover task from today's defaults.
-    if not (state.get('design_snapshot') or state.get('design_live')) or not state.get('design_values', {}).get('cover.enabled', True):
+def effective_cover_mode(state):
+    mode = (state.get('design_values') or {}).get('cover.mode')
+    if mode not in (None, 'template', 'generated'):
+        raise HarnessError('cover.mode must be template or generated')
+    return mode
+
+
+def _cover_active(state):
+    return bool((state.get('design_snapshot') or state.get('design_live') or effective_cover_mode(state))
+                and (state.get('design_values') or {}).get('cover.enabled', True))
+
+
+def _reject_generated_current_cover(state):
+    if state.get('current_cover'):
+        raise HarnessError('Generated cover mode conflicts with current_cover')
+
+
+def _expected_draft_cover_meta(state):
+    mode = effective_cover_mode(state)
+    if mode == 'generated' and _cover_active(state):
+        status = state.get('generated_cover_status')
+        return {'cover_mode': mode, 'generated_cover_status': status,
+                'generated_covers': state.get('generated_covers') or [],
+                **({'cover_issue': state.get('cover_issue')} if status == 'invalid' else {})}
+    return {'cover_mode': mode} if mode else {}
+
+
+def prepare_draft_cover(variant: Path, state: dict, *, work: Path | None = None) -> None:
+    mode = effective_cover_mode(state)
+    if mode == 'generated':
+        _reject_generated_current_cover(state)
+    if not _cover_active(state):
+        keys = {'generated_cover_status', 'generated_covers'}
+        if mode == 'generated':
+            keys.add('cover_issue')
+        if keys & state.keys():
+            for key in keys:
+                state.pop(key, None)
+            write_variant(variant, state)
         return
+    if mode == 'generated':
+        state.pop('generated_covers', None)
+        state.pop('cover_issue', None)
+        try:
+            covers = _cover_summaries(resolve_work_md_covers(work or variant.parent.parent))
+            state['generated_cover_status'] = 'ready' if covers else 'pending'
+            if covers:
+                state['generated_covers'] = covers
+            else:
+                print('Cover pending: add generated cover paths to WORK.md', file=sys.stderr)
+        except HarnessError as error:
+            state.update(generated_cover_status='invalid', cover_issue=str(error))
+            print('Cover invalid: ' + str(error), file=sys.stderr)
+        write_variant(variant, state)
+        return
+    if mode == 'template':
+        state.pop('generated_covers', None)
+        state.pop('generated_cover_status', None)
     try:
         title = state.get('cover_title')
         if not title:
@@ -5304,90 +6062,167 @@ def command_exports(root: Path, args: argparse.Namespace) -> None:
                               'skipped': skipped, 'note': 'Old files stay where they are; delete them yourself after checking.'})
 
 
-def command_exports_reindex(root: Path, args: argparse.Namespace) -> None:
+def _evaluate_reindex_episode(work, variant, state, episode, *, export_root, key):
     import exports
+
+    if promotion_journal_pending(variant):
+        return 'recovery_pending', None
+    try:
+        pending = _pending_export_state(variant)
+        if pending:
+            ep = pending.get('export_pending') or {}
+            if (ep.get('source') != 'reindex' or ep.get('key') != key or not ep.get('export_root')
+                    or Path(ep['export_root']).resolve() != export_root.resolve()):
+                return 'recovery_pending', None
+            previous = _verify_committed_final_package(work, variant)
+            if _verify_final_video(variant, previous['finalize']) != ep.get('video_sha256'):
+                return 'mismatch', None
+            return 'converted', ep
+        current = exports.episode_snapshot(episode)['current']
+        finalize, _ = _read_final_record(variant, FINALIZE_RECEIPT)
+        if 'video' not in current or _verify_final_video(variant, finalize) != current['video']['sha256']:
+            return 'mismatch', None
+        if all(row.get('indexed') for row in current.values()):
+            package = _verify_committed_final_package(work, variant, require_package=False)['previous']
+            sources = _final_export_sources(variant, package, current.keys())
+            for role, path in sources.items():
+                relative = Path(os.path.relpath(path, export_root.parent)).as_posix()
+                if (relative != current[role]['file'] or storage.read_verified_file(
+                        variant, path.relative_to(variant).as_posix())[1] != current[role]['sha256']):
+                    return ('cover_mismatch' if role == 'cover' else 'mismatch'), None
+            return 'already_indexed', None
+        if 'cover' not in current:
+            previous = _inspect_previous_package(work, variant, state)['previous']
+            if previous and previous['covers']:
+                return 'cover_mismatch', None
+        staged = stage_delivery_package(work, variant, state, enforce_accepted=False, include_covers='cover' in current)
+        roles = {'video'}
+        if 'cover' in current:
+            covers = staged['package']['covers']
+            if covers:
+                if covers[0]['sha256'] != current['cover']['sha256']:
+                    return 'cover_mismatch', None
+                roles.add('cover')
+            elif effective_cover_mode(state) is not None:
+                return 'cover_mismatch', None
+        return 'converted', (staged, roles)
+    except FileNotFoundError:
+        return 'mismatch', None
+    except (HarnessError, OSError, ValueError, KeyError, TypeError):
+        return 'package_invalid', None
+
+
+def _reindex_work_paths(root, data):
+    works = {}
+    for identity in {episode['work'] for episode in data['episodes'].values()}:
+        try:
+            works[identity], _ = locate_work(root, identity)
+        except HarnessError:
+            pass
+    return works
+
+
+def _reindex_shelf(root, args):
+    import exports
+
     config = json.loads(os.environ.get('HYPERFRAMES_AI_RESOLVED_CONFIG', '{}'))
     if config.get('export_mode', 'copy') != 'index':
         raise HarnessError('Set export_mode to index before reindexing')
     if args.delete_copies and not args.apply:
         raise HarnessError('--delete-copies requires --apply')
+    if args.apply and os.environ.get('HYPERFRAMES_AI_REVIEW') == '1':
+        raise HarnessError('Review/test-work cannot publish exports')
     export_root = Path(config.get('export_root', root / 'exports')).absolute()
     exports.validate_review_path(export_root)
     index = storage.scoped_path(export_root, exports.INDEX)
     data = exports._read_index(index)
-    statuses, works = {}, {}
-    for key, episode in list(data['episodes'].items()):
-        current = {item['role']: item for item in episode['files'] if item['current']}
-        if all(item.get('indexed') for item in current.values()):
-            statuses[key] = 'already_indexed'
-            continue
+    works = _reindex_work_paths(root, data)
+    if args.apply:
+        for episode in data['episodes'].values():
+            work = works.get(episode['work'])
+            if work:
+                try:
+                    variant = storage.scoped_path(work, 'variants/' + validate_id(episode['variant'], 'variant id'))
+                except (HarnessError, OSError, ValueError):
+                    continue  # The episode is reported as invalid during evaluation.
+                if variant.is_dir():
+                    _assert_export_allowed(work)
+    return export_root, index, data, works
+
+
+def command_exports_reindex(root: Path, args: argparse.Namespace) -> None:
+    import exports
+    from windows_runtime import file_lock
+
+    export_root, index, data, works = _reindex_shelf(root, args)
+    statuses = {}
+    for key, episode in data['episodes'].items():
+        work = works.get(episode['work'])
         try:
-            work, _ = locate_work(root, episode['work'])
-        except HarnessError:
+            variant = storage.scoped_path(work, 'variants/' + validate_id(episode['variant'], 'variant id')) if work else None
+            state = read_json(variant / 'variant.yaml') if variant and variant.is_dir() else None
+        except (HarnessError, OSError, ValueError):
+            statuses[key] = 'package_invalid'
+            continue
+        if state is None:
             statuses[key] = 'missing_work'
             continue
-        works[episode['work']] = work
-        variant = storage.scoped_path(work, 'variants/' + episode['variant'])
-        if not variant.is_dir():
-            statuses[key] = 'missing_work'
-            continue
-        video = storage.scoped_path(variant, 'final/final.mp4')
-        if exports.sha256(video) != current['video']['sha256']:
-            statuses[key] = 'mismatch'
-            continue
-        state = read_json(variant / 'variant.yaml')
-        # Match write_final_package's first cover without writing during preview.
-        cover = None
-        if state.get('current_cover'):
-            cover = storage.scoped_path(variant, state['current_cover'])
-        else:
-            document = (work / 'WORK.md').read_text(encoding='utf-8').splitlines()
-            if document and document[0] == '---':
-                document = document[document.index('---', 1) + 1:]
-            for line in document:
-                if line.startswith(('- 封面：', '- 封面:')):
-                    for value in re.findall(r'`([^`]+)`', line):
-                        source = storage.scoped_path(work, value)
-                        if source.is_file() and source.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp'):
-                            cover = source
-                            break
-                    break
-        if 'cover' in current and cover is not None and exports.sha256(cover) != current['cover']['sha256']:
-            statuses[key] = 'cover_mismatch'
-            continue
-        statuses[key] = 'converted'
-        if args.apply:
-            package = write_final_package(work, variant, state)
-            sources = {'video': video}
-            if 'cover' in current and package['covers']:
-                sources['cover'] = storage.scoped_path(variant / 'final', package['covers'][0]['file'])
-                if exports.sha256(sources['cover']) != current['cover']['sha256']:
-                    statuses[key] = 'cover_mismatch'
+        status, _ = _evaluate_reindex_episode(work, variant, state, episode, export_root=export_root, key=key)
+        if status == 'converted' and args.apply:
+            with file_lock(storage.scoped_path(work, '.runtime/operation.lock'), shared=True), _variant_write_lock(variant):
+                latest = exports._read_index(index)['episodes'].get(key)
+                if latest is None or any(latest[field] != episode[field] for field in ('work', 'variant')):
+                    statuses[key] = 'recovery_pending'
                     continue
-            exports.place(export_root, tuple(key.split('/')), sources,
-                          {**{name: episode[name] for name in
-                              ('work', 'variant', 'account_name', 'series_name', 'number')},
-                           'revision': state.get('revision', 1)}, mode='index')
-            # Retain replaced copies as history for a later --delete-copies run.
-            with exports.package_write_lock(storage.scoped_path(export_root, '.export.lock')):
-                data = exports._read_index(index)
-                data['episodes'][key]['files'].extend(
-                    {**item, 'current': False} for item in current.values() if not item.get('indexed'))
-                exports._write_atomic(export_root, index, json.dumps(data, ensure_ascii=False, indent=2))
+                state = read_json(variant / 'variant.yaml')
+                status, candidate = _evaluate_reindex_episode(work, variant, state, latest, export_root=export_root, key=key)
+                if status == 'converted':
+                    _assert_export_allowed(work)
+                    if isinstance(candidate, dict):
+                        ep = candidate
+                    else:
+                        staged, roles = candidate
+                        record = {field: latest[field] for field in ('work', 'variant', 'account_name', 'series_name', 'number')}
+                        record['revision'] = state.get('revision', 1)
+                        target = tuple(exports.component(part) for part in key.split('/'))
+                        ep = _make_pending_export(variant, export_root, target, record, staged, source='reindex',
+                                                  mode='index', roles=roles, retain_copies=True,
+                                                  expected_episode=exports.episode_snapshot(latest))
+                        commit_final_package_update(variant, staged, pending_export=ep)
+                    try:
+                        _replay_pending_export(root, work, variant, ep)
+                    except exports.ExportConflictError:
+                        status = 'recovery_pending'
+        statuses[key] = status
     legacy = exports.legacy_entries(export_root)
-    for work_id in {episode['work'] for episode in data['episodes'].values()} | {entry['work'] for entry in legacy}:
-        if work_id not in works:
-            try:
-                works[work_id] = locate_work(root, work_id)[0]
-            except HarnessError:
-                pass
-    copies = exports.reindex_copies(export_root, data, legacy, works, statuses,
-                                    delete=args.delete_copies)
-    if args.apply and (any(status == 'converted' for status in statuses.values())
-                       or any(item['deleted'] for item in copies)):
+    for identity in {entry['work'] for entry in legacy} - works.keys():
+        try:
+            works[identity], _ = locate_work(root, identity)
+        except HarnessError:
+            pass
+    if args.delete_copies and any(status in ('already_indexed', 'converted') for status in statuses.values()):
         with exports.package_write_lock(storage.scoped_path(export_root, '.export.lock')):
-            exports._write_atomic(export_root, index, json.dumps(data, ensure_ascii=False, indent=2))
-            exports._sync_log(export_root, data)
+            data = exports._read_index(index)
+            checked = {}
+            for key, episode in data['episodes'].items():
+                if statuses.get(key) not in ('already_indexed', 'converted') or episode['work'] not in works:
+                    continue
+                work = works[episode['work']]
+                try:
+                    variant = storage.scoped_path(work, 'variants/' + validate_id(episode['variant'], 'variant id'))
+                    status, _ = _evaluate_reindex_episode(work, variant, read_json(variant / 'variant.yaml'),
+                                                          episode, export_root=export_root, key=key)
+                    if status == 'already_indexed':
+                        checked[key] = status
+                except (HarnessError, OSError, ValueError):
+                    continue
+            copies = exports.reindex_copies(export_root, data, legacy, works, checked, delete=True)
+            if any(item['deleted'] for item in copies):
+                exports._write_atomic(export_root, index, json.dumps(data, ensure_ascii=False, indent=2))
+                exports._sync_log(export_root, data)
+    else:
+        copies = exports.reindex_copies(export_root, exports._read_index(index) if args.apply else data,
+                                        legacy, works, statuses)
     print(json.dumps({'episodes': [{'key': key, 'status': status} for key, status in statuses.items()],
                       'copies': copies,
                       'deletable_bytes': sum(item['bytes'] for item in copies if item['class'] == 'deletable')},
@@ -5395,34 +6230,74 @@ def command_exports_reindex(root: Path, args: argparse.Namespace) -> None:
 
 
 def command_cover(root: Path, args: argparse.Namespace) -> None:
-    import cover
     work, _ = selected_work(root, args)
+    if args.cover_command == 'export':
+        _assert_export_allowed(work)
     variant, state = selected_variant(root, work, args)
     ensure_mutable_work(root, work)
-    if args.cover_command == 'render':
-        explicit = read_json(Path(args.recipe)) if args.recipe else None
-        result = render_variant_cover(variant, state, args.title, explicit, args.browser, args.tagline, args.character)
-        print_result(root, args, result)
-    else:
-        import exports
+    if args.cover_command == 'render' and effective_cover_mode(state) == 'generated':
+        raise HarnessError('Generated covers use WORK.md sources; cover render is unavailable')
+    if args.cover_command == 'export' and not _pending_export_state(variant):
         config = json.loads(os.environ.get('HYPERFRAMES_AI_RESOLVED_CONFIG', '{}'))
-        if config.get('export_mode', 'copy') == 'index' and not (variant / 'final/final.mp4').exists():
+        if config.get('export_mode', 'copy') == 'index' and _verified_optional(variant, FINAL_VIDEO)[1] is None:
             raise HarnessError('Index export needs a Final; run finalize first')
-        if not state.get('current_cover'):
-            raise HarnessError('No rendered cover; run cover render first')
-        cover.verify(storage.scoped_path(variant, state['current_cover']).parent)
-        files = {'cover': storage.scoped_path(variant, state['current_cover'])}
-        if (variant / 'final/final.mp4').exists():
-            package = write_final_package(work, variant, state)
-            if config.get('export_mode', 'copy') == 'index':
-                files = {'video': variant / 'final/final.mp4'}
-                if package['covers']:
-                    files['cover'] = variant / 'final' / package['covers'][0]['file']
-        report = exports.publish(Path(config.get('export_root', root / 'exports')), work, variant, files,
-            mode=config.get('export_mode', 'copy'),
-            **export_names(root, work, variant, state), revision=state.get('revision', 1),
-            review=os.environ.get('HYPERFRAMES_AI_REVIEW') == '1' or read_frontmatter(work / 'WORK.md').get('purpose') == 'test')
-        print_result(root, args, report)
+    with _variant_write_lock(variant):
+        variant, state = selected_variant(root, work, args)
+        if args.cover_command == 'render':
+            if effective_cover_mode(state) == 'generated':
+                raise HarnessError('Generated covers use WORK.md sources; cover render is unavailable')
+            explicit = read_json(Path(args.recipe)) if args.recipe else None
+            report = render_variant_cover(variant, state, args.title, explicit, args.browser, args.tagline, args.character)
+        else:
+            report = _export_cover(root, work, variant, state)
+    print_result(root, args, report)
+
+
+def _export_cover(root, work, variant, state):
+    import exports
+
+    _assert_export_allowed(work)
+    if promotion_journal_pending(variant):
+        raise HarnessError('Final promotion recovery pending; retry finalize first')
+    pending = _pending_export_state(variant)
+    if pending:
+        ep = pending.get('export_pending') or {}
+        if ep.get('source') != 'cover_export':
+            raise HarnessError('Final recovery pending; run finalize before exporting the cover')
+        return _replay_pending_export(root, work, variant, ep)
+    config = json.loads(os.environ.get('HYPERFRAMES_AI_RESOLVED_CONFIG', '{}'))
+    mode = config.get('export_mode', 'copy')
+    export_root = Path(config.get('export_root', root / 'exports')).absolute()
+    _, video_sha = _verified_optional(variant, FINAL_VIDEO)
+    if video_sha is None and mode == 'index':
+        raise HarnessError('Index export needs a Final; run finalize first')
+    names = export_names(root, work, variant, state)
+    revision = state.get('revision', 1)
+    if video_sha is None:
+        covers = resolve_delivery_covers(work, variant, state, verify_template=True, enforce_accepted=True)
+        if not covers:
+            raise HarnessError('No cover available for export')
+        with tempfile.TemporaryDirectory(prefix='.cover-export-', dir=variant) as temporary:
+            path = Path(temporary) / covers[0]['file']
+            path.write_bytes(covers[0]['bytes'])
+            return exports.publish(export_root, work, variant, {'cover': path}, mode=mode, **names, revision=revision,
+                                   review=_is_review_or_test_work(work))
+    staged = stage_delivery_package(work, variant, state, verify_template=True, enforce_accepted=False)
+    if not staged['package']['covers']:
+        raise HarnessError('No cover available for export')
+    roles = {'video', 'cover'} if mode == 'index' else {'cover'}
+    target = exports.shelf_target(work.name, variant.name, **{key: names[key] for key in ('series', 'number', 'account', 'label')})
+    record = {'work': work.name, 'variant': variant.name, 'revision': revision, 'number': names['number'],
+              'account_name': names['account_name'] or names['account'] or '',
+              'series_name': names['series_name'] or names['series'] or ''}
+    exports.validate_publish_eligibility(export_root, work, variant,
+        _final_export_sources(variant, staged['package'], roles), target=target, revision=revision,
+        review=_is_review_or_test_work(work), mode=mode)
+    index = exports._read_index(storage.scoped_path(export_root, exports.INDEX))
+    ep = _make_pending_export(variant, export_root, target, record, staged, source='cover_export', mode=mode, roles=roles,
+                              expected_episode=exports.episode_snapshot(index['episodes'].get('/'.join(target))))
+    commit_final_package_update(variant, staged, pending_export=ep)
+    return _replay_pending_export(root, work, variant, ep)
 
 
 def command_workflow(root: Path, args: argparse.Namespace) -> None:
@@ -6128,6 +7003,7 @@ def store_exclusive(args: argparse.Namespace) -> bool:
     return (args.command in {'migrate', 'successor', 'browser'}
             or args.command == 'root' and args.root_command == 'set'
             or args.command == 'storage' and args.storage_command in {'cleanup', 'apply'}
+            or args.command == 'exports' and args.exports_command == 'reindex' and args.apply
             or args.command == 'series' and args.operation in {'move', 'delete'})
 
 
@@ -6173,8 +7049,10 @@ def operation_lock(root: Path, args: argparse.Namespace):
             locks.enter_context(file_lock(work / '.runtime/operation.lock', shared=variant_operation))
             if variant_operation:
                 variant, _ = selected_variant(root, work, args, refresh_live=False)
-                locks.enter_context(file_lock(variant / '.runtime/operation.lock',
-                                              shared=args.command == 'request' and args.request_command == 'freeze'))
+                if args.command == 'request' and args.request_command == 'freeze':
+                    locks.enter_context(file_lock(variant / '.runtime/operation.lock', shared=True))
+                else:
+                    locks.enter_context(_variant_write_lock(variant, reentrant=False))
         yield
 
 
@@ -6226,6 +7104,11 @@ def execute_command(target_root: Path, args: argparse.Namespace) -> int:
                 raise HarnessError("Review forbids production acceptance, installation and lifecycle promotion")
         if args.command == 'tts' and args.tts_command == 'generate' and getattr(args, 'script_sha256', None) is not None:
             preflight_tts_script(target_root, args)
+        if args.command == 'finalize' or args.command == 'cover' and args.cover_command == 'export':
+            work, _ = selected_work(target_root, args, allow_archive=args.command == 'finalize')
+            _assert_export_allowed(work)
+        elif args.command == 'exports' and args.exports_command == 'reindex' and args.apply:
+            _reindex_shelf(target_root, args)
         with operation_lock(target_root, args):
             args.handler(target_root, args)
         if (args.command in {"new", "successor", "name", "wait", "resume", "park", "archive", "reopen", "finalize", "use"}

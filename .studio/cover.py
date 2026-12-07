@@ -16,23 +16,43 @@ import subprocess
 import tempfile
 
 from tts import digest, json_bytes
-from storage import scoped_path
+from storage import StorageError, _is_reparse_or_link, open_verified_dir, scoped_path
 from windows_runtime import validate_review_path
 
 
-def verify(directory):
+def verify(directory, *, root: Path | None = None):
     directory = Path(directory)
-    manifest_path = scoped_path(directory, 'manifest.json')
-    if manifest_path.stat().st_nlink != 1:
-        raise ValueError('Linked cover manifest')
-    manifest = json.loads(manifest_path.read_bytes())
-    if (manifest.get('id') != directory.name or digest(json_bytes(manifest.get('inputs'))) != directory.name
-            or not isinstance(manifest.get('files'), dict) or not {'index.html', 'cover.png'} <= manifest['files'].keys()):
-        raise ValueError('Frozen cover manifest changed')
-    for name, expected in manifest['files'].items():
-        path = scoped_path(directory, name)
-        if path.stat().st_nlink != 1 or digest(path.read_bytes()) != expected:
-            raise ValueError('Frozen cover changed')
+    if root is None:
+        if _is_reparse_or_link(os.lstat(directory)):
+            raise StorageError('Linked cover directory')
+        absolute = directory.absolute()
+        root, relative = absolute.parent, absolute.name
+    else:
+        root = Path(root)
+        absolute = directory.absolute()
+        try:
+            relative = absolute.relative_to(root.absolute()).as_posix()
+        except ValueError:
+            resolved_root = root.resolve()
+            try:
+                relative = absolute.relative_to(resolved_root).as_posix()
+            except ValueError:
+                # Use the outermost matching ancestor to preserve links below the root.
+                for ancestor in reversed(absolute.parents):
+                    if ancestor.resolve() == resolved_root:
+                        relative = absolute.relative_to(ancestor).as_posix()
+                        break
+                else:
+                    raise
+    with open_verified_dir(root, '' if relative == '.' else relative) as fixed:
+        manifest = json.loads(fixed.read_file('manifest.json')[0])
+        if (not isinstance(manifest, dict) or manifest.get('id') != directory.name
+                or digest(json_bytes(manifest.get('inputs'))) != directory.name
+                or not isinstance(manifest.get('files'), dict) or not {'index.html', 'cover.png'} <= manifest['files'].keys()):
+            raise ValueError('Frozen cover manifest changed')
+        for name, expected in manifest['files'].items():
+            if fixed.read_file(name)[1] != expected:
+                raise ValueError('Frozen cover changed')
     return {**manifest, 'path': str(directory)}
 
 
@@ -91,15 +111,11 @@ def render(variant, title, recipe, *, tagline=None, node='node', browser=None):
     parent.mkdir(parents=True, exist_ok=True)
     target = scoped_path(parent, identity)
     if target.exists():
-        manifest = verify(target)
-        if (manifest.get('id') != identity or manifest.get('inputs') != inputs
-                or set(manifest.get('files', {})) != {'index.html', 'cover.png', *[role + path.suffix.lower() for role, path in assets.items()]}):
+        manifest = verify(target, root=parent.parent)
+        if (manifest['inputs'] != inputs
+                or set(manifest['files']) != {'index.html', 'cover.png', *[role + path.suffix.lower() for role, path in assets.items()]}):
             raise ValueError('Frozen cover manifest changed')
-        for name, expected in manifest['files'].items():
-            path = scoped_path(target, name)
-            if path.stat().st_nlink != 1 or digest(path.read_bytes()) != expected:
-                raise ValueError('Frozen cover changed')
-        return {**manifest, 'path': str(target)}
+        return manifest
     with tempfile.TemporaryDirectory(prefix='.cover-', dir=parent) as temporary:
         stage = Path(temporary)
         names = {}

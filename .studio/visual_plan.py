@@ -538,7 +538,7 @@ def serve(preview, hf_dist=None, port=0, review=None, *, layout=False):
 # Rollback pre-scan (read-only): what an older tool could not read or would accept unsafely.
 # --------------------------------------------------------------------------- #
 
-ROLLBACK_KINDS = ('anchor', 'new_card_fields', 'module_texts_v2', 'generated_covers', 'legacy_canvas_drafts')
+ROLLBACK_KINDS = ('anchor', 'new_card_fields', 'module_texts_v2', 'generated_covers', 'legacy_canvas_drafts', 'final_promotion')
 
 
 def _new_card_fields(value, key=None):
@@ -561,7 +561,8 @@ def _generated_cover_fields(value, key=None):
     """Generated-cover records in cards, Variant state or Draft metadata."""
     found = []
     if isinstance(value, dict):
-        if key == 'cover' and 'mode' in value:
+        if (key == 'cover' and 'mode' in value
+                or isinstance(value.get('fields'), list) and 'cover.mode' in value['fields']):
             found.append('cover.mode')
         for name in ('generated_covers', 'accepted_generated_covers', 'cover_mode', 'cover.mode'):
             if name in value:
@@ -594,16 +595,51 @@ def _candidate_user_root(root, config):
     return directory, base, data
 
 
+def _lstat_path_chain(base, parts):
+    """Inspect each lexical component before traversing it."""
+    import stat
+    from storage import _is_reparse_or_link
+
+    path = base
+    for index, part in enumerate(parts):
+        path /= part
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None, None
+        if _is_reparse_or_link(info):
+            raise OSError(0, 'Linked rollback scan path', str(path))
+        if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+            raise OSError(0, 'Rollback scan parent is not a directory', str(path))
+    return path, info
+
+
 def rollback_scan(root, config=None):
     """Read-only Phase A pre-scan. Any hit or error means Phase B; every hit names its source."""
     import designs
     import module_texts
     import stat
+    import storage
     result = {kind: [] for kind in ROLLBACK_KINDS}
     result['errors'] = []
 
     def error(path, message, **extra):
         result['errors'].append({'path': str(path), 'error': str(message), **extra})
+
+    def checked(base, relative, *, directory=False, **extra):
+        try:
+            path, info = _lstat_path_chain(base, Path(relative).parts)
+            if info is None:
+                return None
+            valid = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            if valid:
+                return path
+            error(path, 'Expected an unlinked directory' if directory else 'Expected an unlinked regular file', **extra)
+        except OSError as problem:
+            path = problem.filename or str(base / relative)
+            if not any(entry['path'] == str(path) for entry in result['errors']):
+                error(path, problem, **extra)
+        return None
 
     def read_object(path, **extra):
         """A JSON object, or None after recording why the file is unreadable or not an object."""
@@ -665,7 +701,7 @@ def rollback_scan(root, config=None):
         except OSError as problem:
             error(card_root, problem)
             continue
-        if stat.S_ISLNK(info.st_mode):
+        if storage._is_reparse_or_link(info):
             error(card_root, 'Linked design root')
             continue
         if not stat.S_ISDIR(info.st_mode):
@@ -678,17 +714,22 @@ def rollback_scan(root, config=None):
             continue
         for entry in entries:
             card_dir = Path(entry.path)
-            if entry.is_symlink():
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as problem:
+                error(card_dir, problem)
+                continue
+            if storage._is_reparse_or_link(info):
                 error(card_dir, 'Linked design card')
                 continue
-            if not entry.is_dir(follow_symlinks=False):
+            if not stat.S_ISDIR(info.st_mode):
                 continue
             path = card_dir / 'design.json'
             try:
                 info = os.lstat(path)
             except FileNotFoundError:
                 continue
-            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            if storage._is_reparse_or_link(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
                 error(path, 'Linked or irregular design card')
                 continue
             if not designs.IDENTITY.fullmatch(entry.name):
@@ -702,20 +743,35 @@ def rollback_scan(root, config=None):
             if card is not None:
                 card_fields(card, path, card=entry.name)
 
-    # WorkStore: the tool's own root resolution, every Work and Variant with its registered snapshots.
     import work as work_cli
-    try:
-        works = work_cli.work_paths(Path(root))
-    except (work_cli.HarnessError, OSError, ValueError) as problem:
-        error('WorkStore', problem)
-        works = []
 
     def scan_variant(work, variant):
         where = {'work': work.name, 'variant': variant.name}
-        state = read_object(variant / 'variant.yaml', **where)
+        for relative in (work_cli.PROMOTION_JOURNAL + '/prepared.json', work_cli.FINALIZE_RECEIPT, work_cli.PACKAGE_RECEIPT):
+            path = checked(variant, relative, **where)
+            if path is None:
+                continue
+            try:
+                raw, _ = work_cli._read_final_record(variant, relative)
+                if relative.endswith('prepared.json'):
+                    v1 = set(raw) == set(work_cli.FINAL_PROMOTION_FILES) and all(type(value) is bool for value in raw.values())
+                    if v1:
+                        continue
+                    if raw.get('schema_version') != 2:
+                        raise ValueError('Invalid Final promotion journal')
+                elif relative == work_cli.FINALIZE_RECEIPT:
+                    if raw.get('state') != 'promoted' or not {'package', 'package_sha256', 'export_pending'} & raw.keys():
+                        continue
+                elif not raw.get('export_pending'):
+                    continue
+                result['final_promotion'].append({'path': str(path), **where})
+            except (OSError, ValueError, TypeError) as problem:
+                error(path, problem, **where)
+        state_path = checked(variant, 'variant.yaml', **where)
+        state = read_object(state_path, **where) if state_path else None
         if state is None:
             return
-        card_fields(state, variant / 'variant.yaml', **where)
+        card_fields(state, state_path, **where)
         receipt = state.get('design_files')
         if receipt is not None:
             if not isinstance(receipt, dict) or not isinstance(receipt.get('path'), str) or not receipt['path']:
@@ -778,12 +834,55 @@ def rollback_scan(root, config=None):
             if legacy:
                 result['legacy_canvas_drafts'].append({'path': str(preview), **at})
 
-    for work, _container in works:
-        for variant in listing(work / 'variants', work=work.name):
+    def directories(base):
+        for path in listing(base):
+            if path.name.startswith('.'):
+                continue
             try:
-                if not variant.is_symlink() and (variant / 'variant.yaml').is_file():
+                info = os.lstat(path)
+                if storage._is_reparse_or_link(info):
+                    error(path, 'Linked rollback scan directory')
+                elif stat.S_ISDIR(info.st_mode):
+                    yield path
+            except OSError as problem:
+                error(path, problem)
+
+    def scan_work(work):
+        document = checked(work, 'WORK.md', work=work.name)
+        if document:
+            try:
+                raw, _ = storage.read_verified_file(work, 'WORK.md')
+                metadata, _ = work_cli.parse_frontmatter(document, raw.decode('utf-8').splitlines())
+                card_fields(metadata, document, work=work.name)
+            except (work_cli.HarnessError, OSError, ValueError) as problem:
+                error(document, problem, work=work.name)
+        variants = checked(work, 'variants', directory=True, work=work.name)
+        if variants:
+            for variant in directories(variants):
+                try:
                     scan_variant(work, variant)
-            except Exception as problem:  # any unreadable or malformed record means Phase B, never a crash
-                error(variant, f'{type(problem).__name__}: {problem}', work=work.name, variant=variant.name)
+                except Exception as problem:  # Any unreadable or malformed record requires Phase B.
+                    error(variant, f'{type(problem).__name__}: {problem}', work=work.name, variant=variant.name)
+
+    try:
+        work_store = work_cli.works_root(Path(root))
+        runtime = work_cli.runtime_root(Path(root))
+    except (work_cli.HarnessError, OSError, ValueError) as problem:
+        error('WorkStore', problem)
+    else:
+        base = checked(work_store.parent, work_store.name, directory=True)
+        if base:
+            for container in directories(base):
+                for parent in directories(container) if container.name == 'archive' else (container,):
+                    for work in directories(parent):
+                        scan_work(work)
+        for kind in ('account', 'series'):
+            folder = checked(runtime.parent, f'{runtime.name}/control-plane/{kind}', directory=True)
+            if folder:
+                for path in listing(folder):
+                    if path.suffix == '.json' and checked(folder, path.name):
+                        data = read_object(path)
+                        if data is not None:
+                            card_fields(data, path)
     result['phase'] = 'A' if not any(result[kind] for kind in (*ROLLBACK_KINDS, 'errors')) else 'B'
     return result

@@ -163,6 +163,7 @@ SCHEMA = {
     "sfx": {"enabled": {"type": "boolean"}, "policy": {"type": "string"}},
     "bgm": {"enabled": {"type": "boolean"}, "policy": {"type": "string"}},
     "cover": {"enabled": {"type": "boolean"}, "template": {"type": "resource"},
+              "mode": {"type": "string", "enum": ("template", "generated")},
               "theme": {"type": "resource"}, "background": {"type": "resource"},
               "width": {"type": "integer", "minimum": 64}, "height": {"type": "integer", "minimum": 64},
               "font": {"type": "file"}, "logo": {"type": "file"}, "background_image": {"type": "file"},
@@ -454,6 +455,8 @@ def _leaf(value: object, spec: dict, path: str) -> object:
     elif kind == "string":
         if not isinstance(value, str):
             raise DesignError(f"{path} must be a string")
+        if "enum" in spec and value not in spec["enum"]:
+            raise DesignError(f"{path} must be one of {', '.join(spec['enum'])}")
     elif kind == "integer":
         if type(value) is not int or isinstance(value, bool):
             raise DesignError(f"{path} must be an integer")
@@ -711,7 +714,7 @@ def require_choice(state: object, root=None, config=None) -> dict:
 def override_fields(card: dict) -> set:
     """Fields a layer may override: the card's declaration plus account cover identity when it has a cover."""
     allowed = set(card["fields"])
-    return allowed | COVER_IDENTITY_FIELDS if "cover.enabled" in allowed else allowed
+    return allowed | COVER_IDENTITY_FIELDS | {"cover.mode"} if "cover.enabled" in allowed else allowed
 
 
 def defaults(identity: str, root=None, config=None) -> dict:
