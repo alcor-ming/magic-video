@@ -11,6 +11,8 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
+from typing import Mapping
 import warnings
 import xml.etree.ElementTree as ET
 
@@ -743,6 +745,22 @@ def validate_card_asset(directory, expected_id=None):
     return {"asset_id": metadata["id"], "version": metadata["version"], "kind": metadata["kind"],
             "metadata": {**metadata, "asset_type": metadata["kind"]}, "files": files,
             "content_sha256": asset_content_sha256(directory, files)}
+
+
+def staged_card_asset_info(payloads: Mapping[str, bytes], prefix: str, *, expected_id: str | None = None) -> dict:
+    files = {name[len(prefix):]: data for name, data in payloads.items() if name.startswith(prefix)}
+    if 'asset.json' not in files:
+        raise COMPONENT.ComponentError('Staged card asset is missing asset.json')
+    with tempfile.TemporaryDirectory(prefix='staged-asset-') as temporary:
+        directory = Path(temporary).resolve()
+        for name, data in files.items():
+            parts = name.split('/')
+            if any(part in {'', '.', '..'} or '\\' in part or ':' in part for part in parts):
+                raise COMPONENT.ComponentError('Invalid staged asset file path')
+            target = directory.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        return validate_card_asset(directory, expected_id=expected_id)
 
 
 def freeze_source(source, destination, *, card_ref=None):

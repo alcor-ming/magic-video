@@ -23,7 +23,7 @@ def context(api, root, args):
     scoped_path(api.configured_work_root(root) or root, work.relative_to(api.configured_work_root(root) or root).as_posix())
     scoped_path(work, 'variants/' + api.validate_id(args.variant_override, 'Variant'))
     api.require_workflow(work, 'hyperframes_video')
-    variant, state = api.selected_variant(root, work, args)
+    variant, state = api.selected_variant(root, work, args, refresh_live=False)
     return work, variant, state
 
 
@@ -53,6 +53,7 @@ def checked_retro(api, variant, target):
 def open_retro(api, root, args):
     work, variant, state = context(api, root, args)
     preview, metadata = draft(api, variant, args.draft_id)
+    view = api.card_state_for_preview(variant, metadata, state) or state
     directory = scoped_path(variant, f'retro/{args.draft_id}')
     if directory.exists():
         checked_retro(api, variant, args.draft_id)
@@ -88,14 +89,15 @@ def open_retro(api, root, args):
             with redirect_stdout(io.StringIO()) as output:
                 api.command_preview_diagnose(root, diagnostic)
             report = json.loads(output.getvalue())
-            rows = plan_scene_rows((preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8'))
+            text = api.plan_with_card((preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8'), view)
+            rows = plan_scene_rows(text)
             direction = {sid: {'brief': row.get('brief', {}), 'segments': row.get('segments', [])} for sid, row in rows.items()}
             critic.package(evidence, report, direction, [], {'settings': {'critic.provider': {'value': 'off'}}})
         report = memory.read(evidence / 'measurements.json')
         if report.get('snapshot_sha256') != metadata['snapshot_sha256'] or report.get('target') != args.draft_id or report.get('status') != 'diagnostic_only':
             raise ValueError('Evidence does not match Draft snapshot')
         binding = {'work': work.name, 'variant': variant.name, 'draft_id': args.draft_id,
-                   'snapshot_sha256': metadata['snapshot_sha256'], 'line': memory.line_id(metadata.get('adopted_settings', state)),
+                   'snapshot_sha256': metadata['snapshot_sha256'], 'line': memory.line_id(view),
                    'runtime_version': metadata.get('runtime_version'), 'runtime_sha256': metadata.get('runtime_sha256'),
                    'assets': metadata.get('adopted_settings', {}).get('appearance_lock', {}).get('assets', []) if metadata.get('adopted_settings', {}).get('appearance_lock') else [],
                    'files': critic.hashes(evidence)}
@@ -113,7 +115,8 @@ def open_retro(api, root, args):
 def segment_frames(api, variant, target, segment):
     directory, binding = checked_retro(api, variant, target)
     preview, metadata = draft(api, variant, target)
-    text = (preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8')
+    view = api.card_state_for_preview(variant, metadata)
+    text = api.plan_with_card((preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8'), view)
     rows = plan_scene_rows(text)
     scenes = {row['id']: row for row in scene_projection(preview / 'source-snapshot', text)}
     scene_id = segment.split('·')[0]

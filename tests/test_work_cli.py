@@ -339,10 +339,32 @@ class WorkCliTest(unittest.TestCase):
             variant = work / 'variants/main'
             self.assertNotIn('design_snapshot', WORK_CLI.read_json(variant / 'variant.yaml'))
             draft = self.prepare_preview(work)
-            project_copy = variant / 'project/local-asset.txt'
+            plan_path = variant / 'ANIMATION_PLAN.md'
+            from test_v370 import plan
+            WORK_CLI.atomic_write(plan_path, '---\n' + json.dumps(WORK_CLI.read_frontmatter(plan_path))
+                                  + '\n---\n' + plan().split('---\n', 2)[2])
+            project = variant / 'project'
+            (project / 'index.html').write_text('<div id="S01" data-start="0" data-duration="4" data-composition-src="compositions/main.html"></div>')
+            project_copy = project / 'local-asset.txt'
             project_copy.write_text('Work-specific modification')
+            visual = self.invoke('preview', 'register', '--purpose', 'plan')
+            self.invoke('preview', 'accept', visual)
+            self.invoke('workflow', 'advance', 'plan', '--sha256', WORK_CLI.file_sha256(plan_path))
             first = self.invoke('preview', 'register', str(draft))
             state = WORK_CLI.read_json(variant / 'variant.yaml')
+            state.update(current_cover='cover/cover.png', cover_id='fixture-cover')
+            WORK_CLI.write_variant(variant, state)
+            self.invoke('preview', 'accept', first)
+            state = WORK_CLI.read_json(variant / 'variant.yaml')
+            state['current_final'] = 'fixture-final'
+            WORK_CLI.write_variant(variant, state)
+            self.assertEqual('fixture-cover', state['accepted_cover'])
+            self.assertEqual(first, state['draft_acceptance']['draft_id'])
+            self.assertTrue(state['confirmations'])
+            state_path = variant / 'variant.yaml'
+            before = state_path.read_bytes(), plan_path.read_bytes()
+            self.assertEqual([], json.loads(self.invoke('variant', 'design-update'))['files'])
+            self.assertEqual(before, (state_path.read_bytes(), plan_path.read_bytes()))
             old = state['design_files']
             frozen = variant / 'previews' / first / 'design-snapshot'
             original = (frozen / 'card/GUIDE.md').read_bytes()
@@ -357,10 +379,24 @@ class WorkCliTest(unittest.TestCase):
             self.assertIn('stage-full/stage-rig', report['reinstall_assets'])
             self.assertEqual('Work-specific modification', project_copy.read_text())
             self.assertEqual(original, (frozen / 'card/GUIDE.md').read_bytes())
-            self.assertNotEqual(old['path'], WORK_CLI.read_json(variant / 'variant.yaml')['design_files']['path'])
+            updated = WORK_CLI.read_json(state_path)
+            self.assertNotEqual(old['path'], updated['design_files']['path'])
+            self.assertEqual(state['plan_revision'] + 1, updated['plan_revision'])
+            self.assertFalse(updated['confirmations'])
+            self.assertNotIn('draft_acceptance', updated)
+            for key in ('accepted_cover', 'accepted_preview', 'accepted_visual_plan',
+                        'accepted_visual_plan_design_files_sha256', 'accepted_plan_revision',
+                        'accepted_script_revision', 'current_final'):
+                self.assertIsNone(updated[key], key)
+            metadata = WORK_CLI.read_frontmatter(plan_path)
+            self.assertEqual('draft', metadata['status'])
+            self.assertNotIn('visual_plan', metadata)
+            WORK_CLI.checked_preview(variant, first)
+            self.assertIn('not approved', self.invoke('preview', 'register', str(draft), expected=2))
+            self.invoke('plan', 'refresh')
+            self.invoke('workflow', 'advance', 'plan', '--sha256', WORK_CLI.file_sha256(plan_path))
             self.assertEqual('draft-v002', self.invoke('preview', 'register', str(draft)))
             self.assertNotIn('design_changes', json.loads(self.invoke('status')))
-            WORK_CLI.checked_preview(variant, first)
 
     def test_preview_rejects_unapproved_plan(self) -> None:
         _, work = self.new_work()
