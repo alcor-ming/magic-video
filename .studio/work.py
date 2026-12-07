@@ -6302,7 +6302,15 @@ def _export_cover(root, work, variant, state):
 
 def command_workflow(root: Path, args: argparse.Namespace) -> None:
     work, _ = selected_work(root, args)
-    variant, state = selected_variant(root, work, args)
+    require_workflow(work, 'hyperframes_video')
+    needs_variant = (
+        (args.workflow_command == 'put' and args.layer == 'variant')
+        or (args.workflow_command == 'stage' and args.stage in workflow_config.VARIANT_STAGES)
+    )
+    if needs_variant or args.variant_override or variant_paths(work):
+        variant, state = selected_variant(root, work, args)
+    else:
+        variant, state = None, {}
     metadata = read_frontmatter(work / 'WORK.md')
     if args.workflow_command == 'put':
         ensure_mutable_work(root, work)
@@ -6322,17 +6330,104 @@ def command_workflow(root: Path, args: argparse.Namespace) -> None:
             'accepted_preview', 'accepted_script_revision', 'accepted_plan_revision', 'current_final')}
     if args.workflow_command == 'stage':
         report['stage'] = args.stage
-        card = lines.frozen(state) or lines.select(state)
-        report['files'] = workflow_config.recipes(card, args.stage,
-            metadata.get('series_stages', {}), {args.stage: args.skill} if args.skill is not None else {})
-        if state.get('design_live') or state.get('design_files'):
-            prefix = '.studio/designs/' + card['id'] + '/'
-            own = set(card.get('stages', {}).get(args.stage, []))
-            base = (storage.scoped_path(variant, state['design_files']['path']) / 'card'
-                    if state.get('design_files') else designs.card_path(card['id']))
-            report['files'] = [str(storage.scoped_path(base, name.removeprefix(prefix)))
-                               if name.startswith(prefix) or name in own and not name.startswith('.studio/')
-                               else name for name in report['files']]
+        explicit = {args.stage: args.skill} if args.skill is not None else {}
+        if variant is not None:
+            card = lines.frozen(state) or lines.select(state)
+            report['files'] = workflow_config.recipes(card, args.stage, metadata.get('series_stages', {}), explicit)
+            if state.get('design_live') or state.get('design_files'):
+                prefix = '.studio/designs/' + card['id'] + '/'
+                own = set(card.get('stages', {}).get(args.stage, []))
+                base = (storage.scoped_path(variant, state['design_files']['path']) / 'card'
+                        if state.get('design_files') else designs.card_path(card['id']))
+                report['files'] = [str(storage.scoped_path(base, name.removeprefix(prefix)))
+                                   if name.startswith(prefix) or name in own and not name.startswith('.studio/')
+                                   else name for name in report['files']]
+        else:
+            report['files'] = workflow_config.recipes({}, args.stage, metadata.get('series_stages', {}), explicit)
+
+        root_resolved = root.resolve()
+
+        def stage_path(value: Path | str, *, directory: bool = False) -> str:
+            candidate = Path(value)
+            if not candidate.is_absolute():
+                text = candidate.as_posix()
+            else:
+                resolved = candidate.resolve()
+                text = (resolved.relative_to(root_resolved).as_posix()
+                        if resolved.is_relative_to(root_resolved) else str(resolved))
+            if directory and not text.endswith('/'):
+                text += '/'
+            return text
+
+        def work_input(name: str) -> Path:
+            if variant is not None:
+                return input_path(variant, name)
+            return work / 'shared' / name if (work / 'shared').is_dir() else work / name
+
+        script_path = work_input('SCRIPT.md')
+        research_path = work_input('RESEARCH.md')
+        source_path = work / 'source.md'
+        package_path = work / 'PACKAGE.md'
+        rules_ref = series_rules_reference(root, metadata.get('series'))
+        rules_path = (Path(rules_ref['path'])
+                      if rules_ref and rules_ref.get('exists') and rules_ref.get('path') else None)
+        plan_path = variant / 'ANIMATION_PLAN.md' if variant is not None else None
+
+        read_items: list[str] = [stage_path(item) for item in report['files']]
+        if args.stage == 'research':
+            read_items.extend(['.studio/spec/creative.md', '.studio/spec/hyperframes-research.md'])
+            if rules_path is not None:
+                read_items.append(stage_path(rules_path))
+            if source_path.is_file():
+                read_items.append(stage_path(source_path))
+            read_items.append(stage_path(research_path))
+            if script_path.is_file():
+                read_items.append(stage_path(script_path))
+            write_targets = [stage_path(research_path), stage_path(work / 'materials', directory=True)]
+        elif args.stage == 'script':
+            read_items.append('.studio/spec/creative.md')
+            if rules_path is not None:
+                read_items.append(stage_path(rules_path))
+            read_items.extend([stage_path(research_path), stage_path(script_path)])
+            write_targets = [stage_path(script_path)]
+        elif args.stage == 'optimize':
+            read_items.append('.studio/spec/creative.md')
+            if rules_path is not None:
+                read_items.append(stage_path(rules_path))
+            read_items.append(stage_path(script_path))
+            write_targets = [stage_path(script_path)]
+        elif args.stage == 'package':
+            read_items.append('.studio/spec/creative.md')
+            if rules_path is not None:
+                read_items.append(stage_path(rules_path))
+            read_items.extend([stage_path(script_path), stage_path(research_path)])
+            if package_path.is_file():
+                read_items.append(stage_path(package_path))
+            write_targets = [stage_path(package_path)]
+        elif args.stage == 'plan':
+            if rules_path is not None:
+                read_items.append(stage_path(rules_path))
+            read_items.extend([stage_path(script_path), stage_path(research_path)])
+            if plan_path is not None and plan_path.is_file():
+                read_items.append(stage_path(plan_path))
+            write_targets = [stage_path(variant / 'ANIMATION_PLAN.md')]
+        elif args.stage == 'draft':
+            read_items.extend(['.studio/spec/runtime-interfaces.md', stage_path(plan_path)])
+            write_targets = [stage_path(variant / 'project', directory=True)]
+        else:
+            read_items.append('.studio/spec/hyperframes-final.md')
+            if package_path.is_file():
+                read_items.append(stage_path(package_path))
+            write_targets = []
+
+        report['read_files'] = list(dict.fromkeys(read_items))
+        report['active_skills'] = [
+            name for name in workflow_config.stage_skills(args.stage)
+            if (root / '.agents/skills' / name / 'SKILL.md').is_file()
+        ]
+        report['write_targets'] = write_targets
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
     print_result(root, args, report)
 
 
