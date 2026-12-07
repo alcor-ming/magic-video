@@ -2,18 +2,21 @@
 import json
 import sys
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.studio'))
 import designs
 import lines
 import settings
 import visual_diagnostics as diagnostics
+import visual_memory
 from visual_plan import plan_scene_rows, VisualPlanError
 
 
-def plan(mode='explainer', spec=None):
-    line = lines.select({'mode': mode, 'series_binding': {'spec': spec} if spec else {}})
+def plan(mode='explainer', spec=None, *, card=None):
+    line = card or lines.select({'mode': mode, 'series_binding': {'spec': spec} if spec else {}})
     fields = {key: '说明' for key in line['brief']['required']}
     if mode == 'explainer':
         fields['参考机制'] = 'persistent-anchor'
@@ -56,6 +59,25 @@ class V370Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             settings.validate(state['settings'], 'variant')
         self.assertEqual('', settings.effective({'line': state['line']})['critic.model']['value'])
+
+    def test_memory_indexes_and_math_short_circuit_are_offline(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(designs, 'catalog', side_effect=AssertionError('live catalog read')):
+            root = Path(temporary)
+            line = 'fixture-card'
+            self.assertFalse(lines.retired_math({'design': line, 'design_live': True}))
+            self.assertFalse(lines.retired_math({'design': line, 'design_snapshot': {'id': line}, 'mode': 'math'}))
+            self.assertTrue(lines.retired_math({'line': {'id': 'explainer/math-rap'}}))
+            path = visual_memory.index_path(root, 'sample', line)
+            sample = {'id': 'sample', 'line': line}
+            visual_memory.write(path, [sample])
+            self.assertEqual([sample], visual_memory.entries(root, 'sample'))
+            self.assertEqual([sample], visual_memory.entries(root, 'sample', line))
+            with self.assertRaisesRegex(ValueError, 'Invalid product line'):
+                visual_memory.index_path(root, 'sample', '../sample')
+            visual_memory.write(path.with_name('other.json'), [sample])
+            with self.assertRaisesRegex(ValueError, 'Duplicate memory ID'):
+                visual_memory.entries(root, 'sample')
 
     def test_storyboard_and_legacy_parser(self):
         row = plan_scene_rows(plan())['S01']

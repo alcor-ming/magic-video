@@ -927,6 +927,57 @@ def _lock_components(lock: dict[str, Any]) -> list[dict[str, Any]]:
     return components
 
 
+def component_drift(project: Path, *, frozen_dir: Path | None = None, receipt: dict | None = None,
+                    staged: dict | None = None) -> dict:
+    from asset_contract import staged_card_asset_info, validate_card_asset, validate_card_asset_reference
+    import design_snapshot
+    from storage import scoped_path
+
+    if staged is not None:
+        if frozen_dir is not None or receipt is not None:
+            raise ComponentError('Component drift requires one card snapshot source')
+        card = staged['card']
+    elif frozen_dir is not None and receipt is not None:
+        design_snapshot.verify(frozen_dir, receipt)
+        card = receipt['design']
+    else:
+        raise ComponentError('Component drift requires a frozen or staged card snapshot')
+
+    blocking, advisory = [], []
+    lock = scoped_path(project, 'COMPONENT_LOCK.json')
+    if lock.exists():
+        for record in _lock_components(_read_json(lock)):
+            card_ref = record.get('card_ref')
+            if not card_ref:
+                continue
+            owner, asset = validate_card_asset_reference(card_ref)
+            _, installed_version = parse_component_ref(record['component_ref'])
+            installed_sha = record.get('work_package_sha256')
+            finding = {'card_ref': card_ref, 'component_ref': record['component_ref']}
+            try:
+                if owner == card['id']:
+                    directory = (card.get('assets') or {}).get('directory', 'assets').strip('/')
+                    relative = f'card/{directory}/{asset}'
+                elif card_ref in card.get('references', []):
+                    relative = f'references/{card_ref}'
+                else:
+                    raise ComponentError('Asset is not declared by the card')
+                if staged is not None:
+                    info = staged_card_asset_info(staged['payloads'], relative + '/', expected_id=asset)
+                else:
+                    info = validate_card_asset(scoped_path(frozen_dir, relative), expected_id=asset)
+            except (ComponentError, OSError, ValueError):
+                blocking.append({**finding, 'kind': 'asset_missing_from_card'})
+                continue
+            if installed_version > info['version']:
+                blocking.append({**finding, 'kind': 'installed_newer_than_card'})
+            elif installed_version == info['version'] and installed_sha != info['content_sha256']:
+                blocking.append({**finding, 'kind': 'same_version_hash_mismatch'})
+            elif installed_version < info['version']:
+                advisory.append({**finding, 'kind': 'outdated_component'})
+    return {'blocking': blocking, 'advisory': advisory}
+
+
 def _lock_bindings(record: dict[str, Any]) -> list[dict[str, Any]]:
     bindings = record.get("bindings")
     if not isinstance(bindings, list) or not bindings:

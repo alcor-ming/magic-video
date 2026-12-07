@@ -92,16 +92,18 @@ def retired_math(state):
     identity = _identity(state)
     if identity in RETIRED_MATH:
         return True
-    if identity is not None and identity in designs.DESIGN_IDS:
-        return False  # reselected onto a live card; leftover math fields are history
-    records = [state, state.get('design_snapshot'), state.get('appearance_lock')]
-    if any(isinstance(record, dict) and (record.get('mode') == 'math' or 'math' in
-           ((record.get('capabilities') or {}).get('checks') or [])) for record in records):
-        return True
+    snapshot = state.get('design_snapshot')
+    if identity is not None and isinstance(snapshot, dict) and snapshot.get('id') == identity:
+        return False
+    records = [state, snapshot, state.get('appearance_lock')]
+    has_math_fields = any(isinstance(record, dict) and (record.get('mode') == 'math' or 'math' in
+                          ((record.get('capabilities') or {}).get('checks') or [])) for record in records)
     binding = state.get('series_binding')
     has_math_binding = isinstance(binding, dict) and (
         binding.get('design') == 'math' or binding.get('spec') == 'math-rap' or binding.get('mode') == 'math')
-    return has_math_binding
+    if not (has_math_fields or has_math_binding):
+        return False
+    return snapshot is not None or identity is None or identity not in designs.DESIGN_IDS
 
 
 def capabilities(state):

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import contextmanager, ExitStack
+from copy import deepcopy
 from datetime import datetime
 import hashlib
 import json
@@ -72,6 +73,7 @@ import workflow_config
 import content_retro
 import lines
 import designs
+import design_snapshot
 import settings as work_settings
 
 WORKFLOWS = {"hyperframes_video"}
@@ -110,12 +112,12 @@ def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def atomic_write(path: Path, content: str) -> None:
+def atomic_write(path: Path, content: str | bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(content.encode('utf-8') if isinstance(content, str) else content)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
@@ -603,15 +605,32 @@ def adopted_settings(root: Path, args: argparse.Namespace, work: Path | None = N
             "batch": args.batch, "revision": 1, **series_binding, **design_binding}
 
 
-def plan_with_card(text, state):
+def card_view(card):
+    return {'line': {key: card[key] for key in ('id', 'version')},
+            'design_snapshot': card, 'design_sha256': lines.card_digest(card)}
+
+
+def plan_with_card(text, state, *, force=False):
     """Parse against the selected/Draft card without changing accepted document bytes."""
-    if not state.get('design_snapshot'):
-        return text
     match = re.match(r'\A---\s*\n(.*?)\n---(?:\n|$)', text, re.S)
     if not match:
         return text
     metadata = json.loads(match[1])
+    if not state.get('design_snapshot'):
+        if metadata.get('design_live') and metadata.get('line'):
+            raise HarnessError('Live Plan requires a verified card view')
+        return text
+    if not force:
+        live = metadata.get('design_live')
+        if metadata.get('design_snapshot') and not live:
+            return text
+        if metadata.get('line') not in (None, state.get('line')):
+            if live:
+                raise HarnessError('Live Plan line differs from the selected card; refresh the current Plan')
+            return text
     metadata.update({key: state[key] for key in ('line', 'design_snapshot', 'design_sha256')})
+    if force and 'capabilities' in state:
+        metadata['capabilities'] = lines.capabilities(state)
     metadata.pop('design_live', None)
     return '---\n' + json.dumps(metadata, ensure_ascii=False) + '\n---\n' + text[match.end():]
 
@@ -630,7 +649,8 @@ def plan_metadata(path: Path, state: dict[str, Any]) -> dict[str, Any]:
             **({'line': state['line']} if state.get('line') else {}),
             **({'design_live': True} if state.get('design_live') else {}),
             **({'capabilities': lines.capabilities(state)} if 'capabilities' in state else {}),
-            **({key: state[key] for key in ('design_snapshot', 'design_sha256')} if state.get('design_snapshot') else {}),
+            **({key: state[key] for key in ('design_snapshot', 'design_sha256')}
+               if state.get('design_snapshot') and not state.get('design_live') else {}),
             "work": read_frontmatter(work / 'WORK.md')['id'], "variant": state["id"],
             "revision": state.get("plan_revision", 1), "inputs": inputs,
             **{key: state.get(key) for key in ("template", "profile", "subject_position")},
@@ -655,18 +675,30 @@ def plan_metadata_body(body: str, metadata: dict[str, Any]) -> str:
 def command_plan_refresh(root: Path, args: argparse.Namespace) -> None:
     work, _ = selected_work(root, args)
     require_workflow(work, "hyperframes_video")
-    variant, state = selected_variant(root, work, args)
-    plan = variant / "ANIMATION_PLAN.md"
-    plan_scene_rows(plan.read_text(encoding="utf-8"))
-    original = read_frontmatter(plan)
-    metadata = plan_metadata(variant, state)
-    revisions = (state.get("plan_revision", 1), original.get("revision", 1),
-                 metadata["script_revision"], metadata["research_revision"])
-    if any(type(value) is not int or value < 1 for value in revisions):
-        raise HarnessError("Plan and input revisions must be positive integers")
-    changed = any(original.get(key) != value for key, value in metadata.items() if key != "revision")
+    variant, state = selected_variant(root, work, args, refresh_live=False)
+    before = deepcopy(state)
+    plan = variant / 'ANIMATION_PLAN.md'
     text = plan.read_text(encoding='utf-8')
-    effective = effective_settings(root, state)
+    original, _ = parse_frontmatter(plan, text.splitlines())
+    view = state
+    if state.get('design_live'):
+        card = design_snapshot.stage(state['design'])['card']
+        refresh_card_values(state, card)
+        staged_view = card_view(card)
+        state.update(line=staged_view['line'], design_version=card['version'])
+        view = {**state, **staged_view}
+    metadata = plan_metadata(variant, view)
+    plan_scene_rows(plan_with_card(text, view, force=True))
+    revisions = (state.get('plan_revision', 1), original.get('revision', 1),
+                 metadata['script_revision'], metadata['research_revision'])
+    if any(type(value) is not int or value < 1 for value in revisions):
+        raise HarnessError('Plan and input revisions must be positive integers')
+    ignored = {'revision'}
+    if (original.get('design_live') is True and not state.get('design_live')
+            and state.get('design_snapshot') and original.get('line') == state.get('line')):
+        ignored.update(('design_live', 'design_snapshot', 'design_sha256'))
+    changed = any(original.get(key) != value for key, value in metadata.items() if key not in ignored)
+    effective = effective_settings(root, view)
     reference_input = visual_memory.reference_input(text, effective)
     memory_needed = bool(visual_memory.references(text) or original.get('reference_memory_sha256'))
     old_memory = None
@@ -680,17 +712,22 @@ def command_plan_refresh(root: Path, args: argparse.Namespace) -> None:
             if old_memory is not None and revision == original['revision']:
                 # Restore a freeze an earlier CLI revision bump skipped; unchanged inputs keep identical evidence.
                 visual_memory.carry(variant, original['revision'], revision, original['reference_memory_sha256'])
-            metadata['reference_memory_sha256'] = visual_memory.freeze(configured_work_root(root) or root, variant, revision, text, state, effective)
+            metadata['reference_memory_sha256'] = visual_memory.freeze(configured_work_root(root) or root, variant, revision, text, view, effective)
         except ValueError as error:
             raise HarnessError(str(error)) from error
-    state.update(plan_revision=revision, script_revision=metadata["script_revision"])
-    metadata = {**original, **metadata, "revision": revision}
+    state.update(plan_revision=revision, script_revision=metadata['script_revision'])
     # Frozen acceptance stays as the comparison baseline, not approval of new inputs.
     if changed:
         state.update(accepted_preview=None, current_final=None)
-    atomic_write(plan, "---\n" + json.dumps(metadata, ensure_ascii=False) + "\n---\n"
-                 + plan_metadata_body(document_body(plan), metadata))
-    write_variant(variant, state)
+    if changed or revision != original.get('revision') or (memory_needed and
+            original.get('reference_memory_sha256') != metadata.get('reference_memory_sha256')):
+        merged = {**original, **metadata, 'revision': revision}
+        if not state.get('design_live'):
+            merged.pop('design_live', None)
+        atomic_write(plan, '---\n' + json.dumps(merged, ensure_ascii=False) + '\n---\n'
+                     + plan_metadata_body(frontmatter_body(text), merged))
+    if state != before:
+        write_variant(variant, state)
     print(json.dumps({"work": work.name, "variant": state["id"], "revision": revision,
                       "changed": changed}, ensure_ascii=False))
 
@@ -699,7 +736,9 @@ def command_plan_check(root: Path, args: argparse.Namespace) -> None:
     import seek_check
     work, _ = selected_work(root, args)
     require_workflow(work, "hyperframes_video")
-    variant, state = selected_variant(root, work, args)
+    variant, state = selected_variant(root, work, args, refresh_live=False)
+    if state.get('design_live'):
+        state.update(card_view(design_snapshot.stage(state['design'])['card']))
     project = variant / "project"
     import work_tts
     work_tts.verify(variant, SimpleNamespace(**globals()))
@@ -1310,7 +1349,7 @@ def final_recovery_pending(path: Path) -> bool:
         receipt_path.is_file() and read_json(receipt_path).get('state') == 'promoted')
 
 
-def selected_variant(root: Path, work: Path, args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
+def selected_variant(root: Path, work: Path, args: argparse.Namespace, *, refresh_live: bool = True) -> tuple[Path, dict[str, Any]]:
     variant_id = selected_variant_id(root, work, args)
     if not variant_id:
         available = ", ".join(path.name for path in variant_paths(work)) or "none"
@@ -1323,7 +1362,7 @@ def selected_variant(root: Path, work: Path, args: argparse.Namespace) -> tuple[
         raise HarnessError("Appearance recovery pending; run appearance recover with this exact --work and --variant")
     state = read_json(path / "variant.yaml")
     retired_math = lines.retired_math(state)
-    if state.get('design_live') and not retired_math:
+    if refresh_live and state.get('design_live') and not retired_math:
         refresh_card_values(state, designs.require(state['design']))
     command = getattr(args, "command", None)
     history_only = command in {None, "status", "storage", "archive", "request"} or (
@@ -2091,44 +2130,142 @@ def card_change_report(state):
         return {'message': '无法比较当前卡片：' + str(error)}
 
 
-def refresh_card_values(state, card):
+def compute_card_values(persisted_state, card):
     values = designs.layer_values(card['defaults'], 'Design')
     sources = {key: 'design' for key in values}
-    for key, source in state.get('design_sources', {}).items():
+    for key, source in persisted_state.get('design_sources', {}).items():
         if source != 'design':
             if key not in designs.override_fields(card):
                 raise HarnessError('Updated card no longer supports override: ' + key)
-            values[key] = state['design_values'][key]
+            values[key] = persisted_state['design_values'][key]
             sources[key] = source
+    return values, sources, designs.capabilities(card)
+
+
+def refresh_card_values(state, card):
+    values, sources, capabilities = compute_card_values(state, card)
     state.update(design_values=values, design_sources=sources)
-    if "capabilities" in state:
-        state["capabilities"] = designs.capabilities(card)
+    if 'capabilities' in state or 'capabilities' in card:
+        state['capabilities'] = capabilities
 
 
 def adopt_card_files(state, receipt):
     card = receipt['design']
     refresh_card_values(state, card)
-    state.update(design_snapshot=card, design_sha256=lines.card_digest(card),
-                 design_files=receipt, design_live=False,
-                 line={key: card[key] for key in ('id', 'version')}, design_version=card['version'])
+    state.update(card_view(card), design_files=receipt, design_live=False, design_version=card['version'])
+
+
+def checked_card_drift(project, **snapshot):
+    from component_harness import component_drift
+
+    if (project / 'COMPONENT_LOCK.json').is_file():
+        verify_installation(project)
+    drift = component_drift(project, **snapshot)
+    if drift['blocking']:
+        findings = ', '.join(f"{item['card_ref']} ({item['kind']})" for item in drift['blocking'])
+        raise HarnessError('Installed card components differ from the Plan card: ' + findings)
+    return drift['advisory']
+
+
+def report_card_drift(advisory):
+    for item in advisory:
+        print(f"warning: {item['card_ref']} has a newer version in the Plan card", file=sys.stderr)
+
+
+def prepare_live_design_for_plan(variant, *, pre_staged=None, expected_reviewed_digest=None,
+                                 expected_plan_sha=None, expected_variant_bytes=None, project=None):
+    variant_bytes = (variant / 'variant.yaml').read_bytes()
+    if expected_variant_bytes is not None and variant_bytes != expected_variant_bytes:
+        raise HarnessError('Variant changed during Plan confirmation')
+    persisted = json.loads(variant_bytes.decode('utf-8-sig'))
+    staged = pre_staged if pre_staged is not None else design_snapshot.stage(persisted['design'])
+    plan_path = variant / 'ANIMATION_PLAN.md'
+    plan_bytes = plan_path.read_bytes()
+    plan_meta, _ = parse_frontmatter(plan_path, plan_bytes.decode('utf-8-sig').splitlines())
+    if expected_plan_sha is not None and hashlib.sha256(plan_bytes).hexdigest() != expected_plan_sha:
+        raise HarnessError('Animation Plan changed; review the current Plan before confirming')
+    if expected_reviewed_digest is not None and staged['digest'] != expected_reviewed_digest:
+        raise HarnessError('Design card changed since Visual Plan registration; re-register before confirming')
+    card = staged['card']
+    line = {key: card[key] for key in ('id', 'version')}
+    if line != persisted.get('line') or (plan_meta.get('plan_format') == '3.7.0' and line != plan_meta.get('line')):
+        raise HarnessError('Design card line changed; refresh the current Plan before confirming')
+    values, sources, caps = compute_card_values(persisted, card)
+    if values != persisted.get('design_values') or sources != persisted.get('design_sources'):
+        raise HarnessError('Design card defaults or overrides changed; refresh the current Plan before confirming')
+    if (('capabilities' in persisted or 'capabilities' in card) and caps != persisted.get('capabilities')
+            or 'capabilities' in plan_meta and caps != plan_meta['capabilities']):
+        raise HarnessError('Design card capabilities changed; refresh the current Plan before confirming')
+    target_project = project or variant / 'project'
+    advisory = []
+    if (target_project / 'COMPONENT_LOCK.json').is_file():
+        advisory = checked_card_drift(target_project, staged=staged)
+    return {'persisted_state': persisted, 'variant_bytes': variant_bytes, 'staged': staged, 'advisory_drift': advisory}
+
+
+def freeze_live_design_for_plan(variant, *, pre_staged=None, expected_reviewed_digest=None,
+                                expected_plan_sha=None, expected_variant_bytes=None):
+    prepared = prepare_live_design_for_plan(variant, pre_staged=pre_staged,
+        expected_reviewed_digest=expected_reviewed_digest, expected_plan_sha=expected_plan_sha,
+        expected_variant_bytes=expected_variant_bytes)
+    if (variant / 'variant.yaml').read_bytes() != prepared['variant_bytes']:
+        raise HarnessError('Variant changed during Plan confirmation')
+    if expected_plan_sha is not None and file_sha256(variant / 'ANIMATION_PLAN.md') != expected_plan_sha:
+        raise HarnessError('Animation Plan changed during confirmation')
+    staged = prepared['staged']
+    receipt = design_snapshot.freeze_staged(variant, staged)
+    state = deepcopy(prepared['persisted_state'])
+    adopt_card_files(state, receipt)
+    return {'state': state, 'receipt': receipt, 'digest': staged['digest'], 'staged': staged,
+            'advisory_drift': prepared['advisory_drift']}
 
 
 def command_variant_design_update(root, args):
-    import design_snapshot
     work, _ = selected_work(root, args)
-    variant, state = selected_variant(root, work, args)
+    variant, state = selected_variant(root, work, args, refresh_live=False)
     ensure_mutable_work(root, work)
-    if not state.get('design_files'):
-        raise HarnessError('This Variant has no v4.2 Draft card snapshot; legacy snapshots remain unchanged')
-    changes = design_snapshot.changes(state['design_files'])
-    receipt = design_snapshot.freeze(variant, state['design'])
-    adopt_card_files(state, receipt)
-    materialize_design_three(root, variant / 'project', receipt['design'])
-    write_variant(variant, state)
-    preview_args = build_parser().parse_args(['--work', work.name, '--variant', variant.name, 'preview', 'open', 'current'])
-    preview = command_preview_open(root, preview_args, emit=False)
-    print_result(root, args, {**changes, 'variant': variant.name,
-                             'preview': preview,
+    old = state.get('design_files')
+    if not old:
+        raise HarnessError('This Variant has no frozen card files; legacy snapshots remain unchanged')
+    staged = design_snapshot.stage(state['design'])
+    changes = design_snapshot.diff_receipts(old, staged['receipt'])
+    preview = None
+    if staged['digest'] == design_snapshot.receipt_digest(old):
+        design_snapshot.verify(storage.scoped_path(variant, old['path']), old)
+        materialize_design_three(root, variant / 'project', old['design'])
+    else:
+        receipt = design_snapshot.freeze_staged(variant, staged)
+        adopt_card_files(state, receipt)
+        plan_path = variant / 'ANIMATION_PLAN.md'
+        plan_key = plan_path.relative_to(work).as_posix()
+        state.get('confirmations', {}).pop(plan_key, None)
+        state.pop('draft_acceptance', None)
+        state.update(accepted_visual_plan=None, accepted_visual_plan_design_files_sha256=None,
+                     accepted_preview=None, accepted_cover=None, accepted_plan_revision=None,
+                     accepted_script_revision=None, current_final=None, plan_revision=state.get('plan_revision', 1) + 1)
+        before_plan = plan_path.read_bytes() if plan_path.is_file() else None
+        updated_plan = None
+        if before_plan is not None:
+            text = before_plan.decode('utf-8-sig')
+            metadata, _ = parse_frontmatter(plan_path, text.splitlines())
+            approved = metadata.get('status') == 'approved'
+            if approved or 'visual_plan' in metadata:
+                if approved:
+                    metadata['status'] = 'draft'
+                metadata.pop('visual_plan', None)
+                updated_plan = '---\n' + json.dumps(metadata, ensure_ascii=False) + '\n---\n' + frontmatter_body(text)
+        materialize_design_three(root, variant / 'project', receipt['design'])
+        if updated_plan is not None:
+            atomic_write(plan_path, updated_plan)
+        try:
+            write_variant(variant, state)
+        except Exception:
+            if updated_plan is not None:
+                atomic_write(plan_path, before_plan)
+            raise
+        preview_args = build_parser().parse_args(['--work', work.name, '--variant', variant.name, 'preview', 'open', 'current'])
+        preview = command_preview_open(root, preview_args, emit=False)
+    print_result(root, args, {**changes, 'variant': variant.name, 'preview': preview,
                              'project_assets': 'preserved; reinstall listed assets explicitly'})
 
 
@@ -2406,30 +2543,57 @@ def command_component_install(root: Path, args: argparse.Namespace) -> None:
     else:
         work, _ = selected_work(root, args)
         require_workflow(work, "hyperframes_video")
-        variant, state = selected_variant(root, work, args)
+        variant, state = selected_variant(root, work, args, refresh_live=False)
+        if state.get('design_live'):
+            state.update(card_view(design_snapshot.stage(state['design'])['card']))
         plan_path = variant / "ANIMATION_PLAN.md"
         plan = read_frontmatter(plan_path)
         if args.purpose == "plan":
             assert_preview_ready(variant, state, purpose="plan", kind="reference")
         elif plan.get("status") != "approved" and plan_confirmation(root, variant, state):
             raise HarnessError("ANIMATION_PLAN.md must be approved before Component installation")
-        plan_scene_rows(plan_path.read_text(encoding="utf-8"))
+        plan_scene_rows(plan_with_card(plan_path.read_text(encoding='utf-8'), state))
         if not animation_plan_contains_component_ref(plan_path, args.component_ref):
             raise HarnessError(f"ANIMATION_PLAN.md does not approve Component {args.component_ref}")
         project = variant / "project"
     card_ref = args.component_ref if "@" not in args.component_ref else None
+    receipt = state.get('design_files') if card_ref and not args.project else None
     if card_ref:
-        from asset_contract import validate_card_asset_reference
-        owner, _ = validate_card_asset_reference(card_ref)
+        from asset_contract import validate_card_asset, validate_card_asset_reference
+        owner, asset = validate_card_asset_reference(card_ref)
         if not args.project:
             card = lines.frozen(state)
-            if owner != card["id"] and card_ref not in card.get("references", []):
-                raise HarnessError("Declare this asset in the selected card references before installing")
-    source, acceptance = asset_store.resolve_component(root, args.source or args.component_ref)
-    if card_ref and args.source:
-        declared_source, _ = asset_store.resolve_component(root, card_ref)
-        if source.resolve() != declared_source.resolve():
-            raise HarnessError('Card source identity does not match the requested card asset')
+            if owner != card['id'] and card_ref not in card.get('references', []):
+                raise HarnessError('Declare this asset in the selected card references before installing')
+    if receipt:
+        frozen = storage.scoped_path(variant, receipt['path'])
+        design_snapshot.verify(frozen, receipt)
+        card = receipt['design']
+        if owner == card['id']:
+            directory = (card.get('assets') or {}).get('directory', 'assets').strip('/')
+            relative = f'card/{directory}/{asset}'
+        elif card_ref in card.get('references', []):
+            relative = f'references/{card_ref}'
+        else:
+            raise HarnessError('Asset is missing from the frozen card; run variant design-update')
+        source = storage.scoped_path(frozen, relative)
+        if not (source / 'asset.json').is_file():
+            raise HarnessError('Asset is missing from the frozen card; run variant design-update')
+        if args.source:
+            try:
+                external, _ = asset_store.resolve_component(root, args.source)
+                frozen_info = validate_card_asset(source, expected_id=asset)
+                external_info = validate_card_asset(external, expected_id=asset)
+            except (ComponentError, HarnessError, OSError, ValueError) as error:
+                raise HarnessError('Source differs from the frozen card asset; run variant design-update') from error
+            if any(frozen_info[key] != external_info[key] for key in ('asset_id', 'version', 'content_sha256')):
+                raise HarnessError('Source differs from the frozen card asset; run variant design-update')
+    else:
+        source, acceptance = asset_store.resolve_component(root, args.source or args.component_ref)
+        if card_ref and args.source:
+            declared_source, _ = asset_store.resolve_component(root, card_ref)
+            if source.resolve() != declared_source.resolve():
+                raise HarnessError('Card source identity does not match the requested card asset')
     if not card_ref:
         validate_component_release(source, expected_ref=args.component_ref, allow_unapproved=acceptance is not None)
     if not args.binding_file:
@@ -2574,10 +2738,12 @@ def command_variant_reselect(root: Path, args: argparse.Namespace) -> None:
         'source_snapshot': backup.relative_to(variant).as_posix(), 'source_sha256': digest,
         'configuration': {key: state[key] for key in keys if key in state},
         'accepted_preview': state.get('accepted_preview'), 'current_final': state.get('current_final')}]
+    updated.pop('draft_acceptance', None)
     updated.update(revision=state.get('revision', 1) + 1,
                    plan_revision=state.get('plan_revision', 1) + 1,
                    line={'id': settings['design'], 'version': settings['design_version']},
-                   accepted_visual_plan=None, accepted_preview=None, accepted_plan_revision=None,
+                   accepted_visual_plan=None, accepted_visual_plan_design_files_sha256=None,
+                   accepted_preview=None, accepted_plan_revision=None,
                    current_preview=None, current_final=None, current_cover=None, accepted_cover=None,
                    status='waiting_user', wait_for='plan_approval',
                    next_action='Refresh and review Plan, rebuild Draft against the selected configuration')
@@ -2817,6 +2983,13 @@ def confirmed_input(variant: Path, state: dict, stage: str, *, snapshot=None) ->
     record = owner.get('confirmations', {}).get(key)
     if not record:
         return False
+    if stage == 'plan' and 'design_files_sha256' in record:
+        receipt = state.get('design_files')
+        try:
+            if not receipt or design_snapshot.receipt_digest(receipt) != record['design_files_sha256']:
+                return False
+        except (KeyError, TypeError, ValueError):
+            return False
     if snapshot is not None:
         _, digest, revision = snapshot
         return record.get('sha256') == digest and record.get('revision') == revision
@@ -2886,13 +3059,19 @@ def preview_input_hashes(directory: Path) -> dict[str, str]:
     return {name: file_sha256(input_path(directory, name)) for name in PREVIEW_DOCUMENTS}
 
 
-def document_content(path: Path, ignored: tuple[str, ...] = ()) -> tuple[dict[str, Any], str]:
-    metadata = read_frontmatter(path)
-    return {key: value for key, value in metadata.items() if key not in ignored}, document_body(path)
+def document_content(path: Path, ignored: tuple[str, ...] = (), *, card_state=None) -> tuple[dict[str, Any], str]:
+    text = path.read_text(encoding='utf-8')
+    if card_state is not None:
+        text = plan_with_card(text, card_state)
+    metadata, _ = parse_frontmatter(path, text.splitlines())
+    return {key: value for key, value in metadata.items() if key not in ignored}, frontmatter_body(text)
 
 
-def plan_intent(path: Path) -> tuple[dict[str, Any], str]:
-    metadata, body = document_content(path, ("status", "visual_plan", "revision", "script_revision", "research_revision"))
+def plan_intent(path: Path, *, card_state=None) -> tuple[dict[str, Any], str]:
+    metadata, body = document_content(path, ('status', 'visual_plan', 'revision', 'script_revision', 'research_revision'),
+                                      card_state=card_state)
+    if not metadata.get('line') and not metadata.get('design_snapshot'):
+        metadata.pop('design_live', None)
     if "inputs" in metadata:
         if not isinstance(metadata["inputs"], dict) or any(not isinstance(item, dict) for item in metadata["inputs"].values()):
             raise HarnessError("Plan inputs must map document names to metadata objects")
@@ -2920,8 +3099,20 @@ def assert_preview_inputs(preview: Path, metadata: dict[str, Any], current: Path
         raise HarnessError("Preview inputs changed; register the current content before accepting or finalizing")
     if current is not None and "adopted_settings" in metadata:
         state = read_json(current / "variant.yaml")
-        if metadata["adopted_settings"] != {key: state.get(key) for key in metadata["adopted_settings"]}:
-            raise HarnessError("Adopted Variant settings changed; register and accept a new Draft")
+        adopted = metadata['adopted_settings']
+        different = {key for key in adopted if adopted[key] != state.get(key)}
+        receipt = state.get('design_files')
+        if (different and metadata.get('purpose') == 'plan' and receipt
+                and adopted.get('design_snapshot') is None and adopted.get('design_sha256') is None
+                and different <= {'design_snapshot', 'design_sha256'}):
+            reviewed = metadata.get('reviewed_design_files_sha256')
+            if (reviewed == design_snapshot.receipt_digest(receipt)
+                    or reviewed is None and state.get('accepted_visual_plan') == preview.name):
+                design_snapshot.verify(storage.scoped_path(current, receipt['path']), receipt)
+                if lines.frozen(state) == receipt['design']:
+                    different.clear()
+        if different:
+            raise HarnessError('Adopted Variant settings changed; register and accept a new preview')
 
 
 def assert_plan_baseline(variant: Path, state: dict[str, Any], baseline: Path, project: Path) -> None:
@@ -2954,10 +3145,7 @@ def preview_source(variant: Path, metadata: dict[str, Any]) -> Path:
 def command_preview_register(root: Path, args: argparse.Namespace) -> None:
     work, _ = selected_work(root, args)
     require_workflow(work, "hyperframes_video")
-    variant, state = selected_variant(root, work, args)
-    change = card_change_report(state)
-    if change:
-        print(change['message'], file=sys.stderr)
+    variant, state = selected_variant(root, work, args, refresh_live=False)
     purpose = args.purpose
     kind = args.kind
     layout = kind == "layout"
@@ -2971,7 +3159,6 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
         raise HarnessError("Layout requires --purpose plan, --sample-dir and --scene")
     if not layout and not scene and (args.sample_dir or args.scene):
         raise HarnessError("--sample-dir and --scene require --kind layout")
-    effective = getattr(args, '_effective_settings', None) or effective_settings(root, state)
     direction_approval = plan_confirmation(root, variant, state)
     assert_preview_ready(variant, state, purpose=purpose, kind=kind, direction_approval=direction_approval)
     draft = Path(args.draft_file).expanduser().resolve() if args.draft_file else None
@@ -2985,13 +3172,33 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
         appearance.verify(project, state["appearance_lock"])
     if kind == "executable":
         assert_snapshot_source(project)
-    if kind == "executable" and (project / "COMPONENT_LOCK.json").is_file():
-        verify_installation(project)
-    elif kind == "executable" and (project / "scene-slots.json").is_file():
-        validate_work_surface_inventory(project)
+    staged = None
+    reviewed_digest = None
+    receipt = state.get('design_files')
+    view = state
+    if state.get('design_live'):
+        prepared = prepare_live_design_for_plan(variant, project=project)
+        state = prepared['persisted_state']
+        staged = prepared['staged']
+        view = {**state, **card_view(staged['card'])}
+        reviewed_digest = staged['digest']
+        report_card_drift(prepared['advisory_drift'])
+    elif receipt:
+        frozen = storage.scoped_path(variant, receipt['path'])
+        if purpose == 'draft':
+            report_card_drift(checked_card_drift(project, frozen_dir=frozen, receipt=receipt))
+        else:
+            design_snapshot.verify(frozen, receipt)
+            reviewed_digest = design_snapshot.receipt_digest(receipt)
+    if kind == 'executable':
+        if (project / 'COMPONENT_LOCK.json').is_file():
+            if staged is None and not (receipt and purpose == 'draft'):
+                verify_installation(project)
+        elif (project / 'scene-slots.json').is_file():
+            validate_work_surface_inventory(project)
     import work_tts
     work_tts.verify(variant, SimpleNamespace(**globals()))
-    plan_text = plan_with_card((variant / "ANIMATION_PLAN.md").read_text(encoding="utf-8"), state)
+    plan_text = plan_with_card((variant / 'ANIMATION_PLAN.md').read_text(encoding='utf-8'), view)
     plan_meta = read_frontmatter(variant / 'ANIMATION_PLAN.md')
     reference_hash = plan_meta.get('reference_memory_sha256')
     reference_dir = visual_memory.located(variant, plan_meta.get('revision', 1), reference_hash)
@@ -3019,12 +3226,13 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
     if draft_digest:
         assert_draft_source(variant, draft_digest, source_digest)
     if purpose == 'draft':
+        if staged is not None:
+            if (variant / 'variant.yaml').read_bytes() != prepared['variant_bytes']:
+                raise HarnessError('Variant changed during Draft registration')
+            adopt_card_files(state, design_snapshot.freeze_staged(variant, staged))
         if getattr(args, 'cover_title', None) is not None:
             state['cover_title'] = args.cover_title
         prepare_draft_cover(variant, state)
-    if purpose == 'draft' and state.get('design_live'):
-        import design_snapshot
-        adopt_card_files(state, design_snapshot.freeze(variant, state['design']))
     previews = variant / "previews"
     previews.mkdir(parents=True, exist_ok=True)
     texts_key = None
@@ -3037,6 +3245,7 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
         metadata = preview_metadata(path)
         if (
             metadata.get("draft_sha256") == draft_digest
+            and (purpose != 'plan' or metadata.get('reviewed_design_files_sha256') == reviewed_digest)
             and (purpose != "draft" or metadata.get("design_files") == state.get("design_files"))
             and (purpose != "draft" or (metadata.get("module_texts_version"), metadata.get("module_texts_rules")) == texts_key)
             and metadata.get("snapshot_sha256") == source_digest
@@ -3094,6 +3303,8 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
                 "background", "motion", "appearance_lock", "series_binding", "line",
                 "design", "design_snapshot", "design_sha256", "design_values", "design_sources")},
         }
+        if purpose == 'plan' and reviewed_digest is not None:
+            metadata['reviewed_design_files_sha256'] = reviewed_digest
         if purpose == 'draft':
             import module_texts
             metadata['module_texts_version'] = module_texts.texts_version(staging / 'source-snapshot')
@@ -3105,7 +3316,6 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
                 metadata['module_texts_sha256'] = file_sha256(staging / 'module-texts.json')
                 metadata['embedded_text_scenes'] = sorted({item['scene'] for item in inventory['items'] if item.get('embedded')})
         if purpose == 'draft' and state.get('design_files'):
-            import design_snapshot
             receipt = state['design_files']
             frozen_card = storage.scoped_path(variant, receipt['path'])
             design_snapshot.verify(frozen_card, receipt)
@@ -3174,64 +3384,80 @@ def command_preview_accept(root: Path, args: argparse.Namespace) -> None:
     if read_frontmatter(work / "WORK.md").get("purpose") == "test":
         raise HarnessError("test Work does not grant production acceptance")
     require_workflow(work, "hyperframes_video")
-    variant, state = selected_variant(root, work, args)
-    draft_id = validate_id(args.draft_id, "draft id")
-    preview = variant / "previews" / draft_id
-    if draft_id.startswith("plan-v"):
+    variant, state = selected_variant(root, work, args, refresh_live=False)
+    draft_id = validate_id(args.draft_id, 'draft id')
+    preview = variant / 'previews' / draft_id
+    if draft_id.startswith('plan-v'):
+        before_variant = (variant / 'variant.yaml').read_bytes()
+        state = json.loads(before_variant.decode('utf-8-sig'))
         metadata = preview_metadata(preview)
-        assert_preview_inputs(preview, metadata)
-        kind = metadata.get("kind", "executable")
-        assert_preview_ready(variant, state, purpose="plan", kind=kind)
-        if metadata.get("purpose") != "plan" or not (preview / "visual-plan.json").is_file():
-            raise HarnessError("Incomplete Visual Plan")
-        if kind == "executable":
-            assert_snapshot_source(preview / "source-snapshot")
-            if metadata.get("scope") == "scene":
-                scenes = scene_projection(preview / "source-snapshot", plan_with_card((preview / "ANIMATION_PLAN.md").read_text(encoding="utf-8"), metadata.get("adopted_settings", {})), metadata.get("sample_scenes"))
-                if read_json(preview / "visual-plan.json") != {"id": draft_id, "scenes": scenes}:
-                    raise HarnessError("Scene reference projection changed")
-        if snapshot_digest(preview / "source-snapshot", kind) != metadata.get("snapshot_sha256"):
-            raise HarnessError("Visual Plan snapshot changed")
-        if kind == "layout":
-            frozen_plan = preview / "ANIMATION_PLAN.md"
-            if file_sha256(frozen_plan) != metadata.get("plan_sha256"):
-                raise HarnessError("Frozen Animation Plan changed")
-            scenes = layout_projection(preview / "source-snapshot", plan_with_card(frozen_plan.read_text(encoding="utf-8"), metadata.get("adopted_settings", {})), metadata["sample_scenes"])
-            if read_json(preview / "visual-plan.json") != {"id": draft_id, "scenes": scenes}:
-                raise HarnessError("Layout sample projection changed")
-        if kind == "reference" and read_json(preview / "visual-plan.json") != {
-                "id": draft_id, "scenes": reference_projection(plan_with_card((preview / "ANIMATION_PLAN.md").read_text(encoding="utf-8"), metadata.get("adopted_settings", {})))}:
-            raise HarnessError("Reference Plan projection changed")
-        for field in ("script_revision", "plan_revision"):
+        kind = metadata.get('kind', 'executable')
+        if metadata.get('purpose') != 'plan' or not (preview / 'visual-plan.json').is_file():
+            raise HarnessError('Incomplete Visual Plan')
+        reviewed = metadata.get('reviewed_design_files_sha256')
+        accepted = state.get('accepted_visual_plan') == draft_id
+        digest = None
+        staged = None
+        if state.get('design_live'):
+            if not reviewed:
+                raise HarnessError('Visual Plan is missing its reviewed card digest; re-register before confirming')
+            staged = design_snapshot.stage(state['design'])
+            if staged['digest'] != reviewed:
+                raise HarnessError('Design card changed since Visual Plan registration; re-register before confirming')
+            digest = staged['digest']
+        elif state.get('design_files'):
+            receipt = state['design_files']
+            design_snapshot.verify(storage.scoped_path(variant, receipt['path']), receipt)
+            digest = design_snapshot.receipt_digest(receipt)
+            if reviewed != digest and not (reviewed is None and accepted):
+                raise HarnessError('Visual Plan has a missing or different reviewed card digest; re-register before confirming')
+        elif reviewed is not None:
+            raise HarnessError('Visual Plan has a reviewed card digest but the Variant has no card files')
+        assert_preview_ready(variant, state, purpose='plan', kind=kind)
+        if kind == 'executable':
+            assert_snapshot_source(preview / 'source-snapshot')
+        _, checked_metadata = checked_preview(variant, draft_id, state=state, staged=staged)
+        if checked_metadata != metadata:
+            raise HarnessError('Visual Plan registration changed during confirmation')
+        for field in ('script_revision', 'plan_revision'):
             if metadata.get(field) != state.get(field):
-                raise HarnessError(f"Visual Plan has a stale {field}")
+                raise HarnessError(f'Visual Plan has a stale {field}')
         assert_preview_inputs(preview, metadata, variant)
-        if kind != "reference" and snapshot_digest(preview_source(variant, metadata), kind) != metadata.get("snapshot_sha256"):
-            raise HarnessError("Project changed; register the current Visual Plan before accepting")
-        if state.get("accepted_visual_plan") == draft_id:
-            current = read_frontmatter(variant / "ANIMATION_PLAN.md")
-            original = read_frontmatter(preview / "ANIMATION_PLAN.md")
-            for value in (current, original):
-                value.pop("status", None)
-                value.pop("visual_plan", None)
-            current_body = (variant / "ANIMATION_PLAN.md").read_text(encoding="utf-8").split("\n---", 1)[1]
-            original_body = (preview / "ANIMATION_PLAN.md").read_text(encoding="utf-8").split("\n---", 1)[1]
-            if current != original or current_body != original_body:
-                raise HarnessError("Animation Plan changed; register the current Visual Plan before accepting")
+        if kind != 'reference' and snapshot_digest(preview_source(variant, metadata), kind) != metadata.get('snapshot_sha256'):
+            raise HarnessError('Project changed; register the current Visual Plan before accepting')
+        if accepted and staged is None:
+            if not same_preview_inputs(preview, variant):
+                raise HarnessError('Animation Plan changed; register the current Visual Plan before accepting')
+            if digest is not None and state.get('accepted_visual_plan_design_files_sha256') != digest:
+                state['accepted_visual_plan_design_files_sha256'] = digest
+                write_variant(variant, state)
             print(draft_id)
             return
-        if metadata.get("plan_sha256") != file_sha256(variant / "ANIMATION_PLAN.md"):
-            raise HarnessError("Animation Plan changed; register the current Visual Plan before accepting")
-        plan_path = variant / "ANIMATION_PLAN.md"
-        text = plan_path.read_text(encoding="utf-8")
-        end = text.index("\n---", 3)
-        plan = read_frontmatter(plan_path)
-        plan.update(status="approved", visual_plan=draft_id)
-        atomic_write(plan_path, "---\n" + json.dumps(plan, ensure_ascii=False) + text[end:])
+        plan_path = variant / 'ANIMATION_PLAN.md'
+        before_plan = plan_path.read_bytes()
+        if metadata.get('plan_sha256') != hashlib.sha256(before_plan).hexdigest():
+            raise HarnessError('Animation Plan changed; register the current Visual Plan before accepting')
+        if staged is not None:
+            frozen = freeze_live_design_for_plan(variant, pre_staged=staged, expected_reviewed_digest=reviewed,
+                expected_plan_sha=metadata['plan_sha256'], expected_variant_bytes=before_variant)
+            state = frozen['state']
+            report_card_drift(frozen['advisory_drift'])
+        elif (variant / 'variant.yaml').read_bytes() != before_variant or plan_path.read_bytes() != before_plan:
+            raise HarnessError('Variant or Animation Plan changed during confirmation')
+        text = before_plan.decode('utf-8-sig')
+        plan, _ = parse_frontmatter(plan_path, text.splitlines())
+        plan.update(status='approved', visual_plan=draft_id)
+        if digest is not None:
+            state['accepted_visual_plan_design_files_sha256'] = digest
         state.update(accepted_visual_plan=draft_id, accepted_preview=None, accepted_plan_revision=None,
-                     accepted_script_revision=None, status="active", wait_for="none",
-                     next_action="Build each Scene from its confirmed Plan and exact assets; samples apply only to their listed Scenes")
-        write_variant(variant, state)
+                     accepted_script_revision=None, status='active', wait_for='none',
+                     next_action='Build each Scene from its confirmed Plan and exact assets; samples apply only to their listed Scenes')
+        atomic_write(plan_path, '---\n' + json.dumps(plan, ensure_ascii=False) + '\n---\n' + frontmatter_body(text))
+        try:
+            write_variant(variant, state)
+        except Exception:
+            atomic_write(plan_path, before_plan)
+            raise
         print(draft_id)
         return
     checked = draft_acceptance_check(root, args, variant, state, draft_id)
@@ -3368,7 +3594,69 @@ def assert_draft_source(variant: Path, output_hash: str, source_hash: str) -> No
         raise HarnessError("Draft output belongs to different source; render the changed project before registration")
 
 
-def checked_preview(variant: Path, preview_id: str) -> tuple[Path, dict[str, Any]]:
+def reviewed_card_directory(variant, digest):
+    if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError('Invalid reviewed card digest')
+    return storage.scoped_path(variant, 'vendor/designs/' + digest)
+
+
+def card_state_for_preview(variant: Path, metadata: dict, state: dict | None = None, *, staged=None) -> dict:
+    receipt = metadata.get('design_files')
+    adopted = metadata.get('adopted_settings', {})
+    if receipt:
+        return {**adopted, **card_view(receipt['design'])}
+    if adopted.get('design_snapshot'):
+        return adopted
+    digest = metadata.get('reviewed_design_files_sha256')
+    if digest is None and metadata.get('purpose') != 'plan':
+        return adopted
+    if state is None:
+        state = read_json(variant / 'variant.yaml')
+    receipt = state.get('design_files')
+    if digest is not None:
+        try:
+            directory = reviewed_card_directory(variant, digest)
+            if receipt and design_snapshot.receipt_digest(receipt) == digest:
+                design_snapshot.verify(directory, receipt)
+                if lines.frozen(state) != receipt['design']:
+                    raise ValueError('Frozen card metadata changed')
+                return state
+            if directory.exists():
+                historical = design_snapshot.load_verified_by_digest(variant, digest)
+                return {**adopted, **card_view(historical['design'])}
+        except (ValueError, OSError) as error:
+            raise HarnessError('Frozen card snapshot for this preview is missing or invalid') from error
+        if state.get('design_live') and staged is not None:
+            if staged['digest'] != digest:
+                raise HarnessError('Design card changed since Visual Plan registration; re-register before reviewing')
+            return {**adopted, **card_view(staged['card'])}
+        raise HarnessError('Frozen card snapshot for this preview is missing or invalid')
+    if receipt and state.get('accepted_visual_plan') == metadata.get('id') and state.get('line') == adopted.get('line'):
+        design_snapshot.verify(storage.scoped_path(variant, receipt['path']), receipt)
+        return state
+    if adopted.get('line') and (state.get('design_live') or receipt):
+        raise HarnessError('Visual Plan is missing its reviewed card digest; re-register before reviewing')
+    return adopted
+
+
+def stage_preview_card(variant, preview_id, state):
+    if not state.get('design_live') or not preview_id.startswith('plan-v') or state.get('design_files'):
+        return None
+    metadata = preview_metadata(storage.scoped_path(variant, 'previews/' + preview_id))
+    digest = metadata.get('reviewed_design_files_sha256')
+    if digest is None or metadata.get('design_files') or metadata.get('adopted_settings', {}).get('design_snapshot'):
+        return None
+    try:
+        directory = reviewed_card_directory(variant, digest)
+    except ValueError as error:
+        raise HarnessError('Frozen card snapshot for this preview is missing or invalid') from error
+    if not directory.exists():
+        return design_snapshot.stage(state['design'])
+    return None
+
+
+def checked_preview(variant: Path, preview_id: str, *, state: dict | None = None,
+                    staged: dict | None = None) -> tuple[Path, dict[str, Any]]:
     preview = variant / "previews" / validate_id(preview_id, "preview")
     metadata = preview_metadata(preview)
     assert_preview_inputs(preview, metadata)
@@ -3383,10 +3671,10 @@ def checked_preview(variant: Path, preview_id: str) -> tuple[Path, dict[str, Any
         except (ValueError, OSError) as error:
             raise HarnessError(str(error)) from error
     if metadata.get('design_files'):
-        import design_snapshot
         design_snapshot.verify(preview / 'design-snapshot', metadata['design_files'])
     if (preview / "visual-plan.json").is_file():
-        plan_text = plan_with_card((preview / "ANIMATION_PLAN.md").read_text(encoding="utf-8"), metadata.get("adopted_settings", {}))
+        view = card_state_for_preview(variant, metadata, state, staged=staged)
+        plan_text = plan_with_card((preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8'), view)
         scenes = reference_projection(plan_text) if kind == "reference" else layout_projection(preview / "source-snapshot", plan_text, metadata["sample_scenes"]) if kind == "layout" else scene_projection(preview / "source-snapshot", plan_text, metadata.get("sample_scenes") if metadata.get("scope") == "scene" else None)
         if read_json(preview / "visual-plan.json") != {"id": preview.name, "scenes": scenes}:
             raise HarnessError("Visual Plan projection changed; it must be generated from the frozen sources")
@@ -3419,10 +3707,7 @@ def command_preview_open(root: Path, args: argparse.Namespace, *, emit=True):
 def _command_preview_open(root: Path, args: argparse.Namespace, *, emit=True):
     work, location = selected_work(root, args, allow_archive=True)
     require_workflow(work, "hyperframes_video")
-    variant, state = selected_variant(root, work, args)
-    change = card_change_report(state)
-    if change:
-        print(change['message'], file=sys.stderr)
+    variant, state = selected_variant(root, work, args, refresh_live=False)
     target = validate_id(args.preview_id, "preview")
     if target == "current" and (args.legacy or location == "archive"):
         raise HarnessError("Current project is editable; choose a registered preview for historical review")
@@ -3431,7 +3716,8 @@ def _command_preview_open(root: Path, args: argparse.Namespace, *, emit=True):
         if state.get("appearance_lock") is not None:
             appearance.verify(project, state["appearance_lock"])
     else:
-        preview, metadata = checked_preview(variant, target)
+        staged = stage_preview_card(variant, target, state)
+        preview, metadata = checked_preview(variant, target, state=state, staged=staged)
         kind = metadata.get("kind", "executable")
         if kind == "reference":
             raise HarnessError(f"This Plan has no new sample; use the accepted asset Preview references in {preview / 'ANIMATION_PLAN.md'}")
@@ -3556,17 +3842,21 @@ def command_text_check(root: Path, args: argparse.Namespace) -> None:
     import module_texts
     work, _ = selected_work(root, args, allow_archive=True)
     require_workflow(work, 'hyperframes_video')
-    variant, state = selected_variant(root, work, args)
+    variant, state = selected_variant(root, work, args, refresh_live=False)
     target = args.target if args.target == 'current' else validate_id(args.target, 'preview')
     sample_scenes = None
     if target == 'current':
         project, settings = variant / 'project', state
+        if state.get('design_live'):
+            settings = {**state, **card_view(design_snapshot.stage(state['design'])['card'])}
         plan_text = (variant / 'ANIMATION_PLAN.md').read_text(encoding='utf-8')
     else:
-        preview, metadata = checked_preview(variant, target)
+        staged = stage_preview_card(variant, target, state)
+        preview, metadata = checked_preview(variant, target, state=state, staged=staged)
         if metadata.get('purpose') not in {'plan', 'draft'} or metadata.get('kind', 'executable') != 'executable':
             raise HarnessError('text check target must be current or a registered executable Plan or Draft')
-        project, settings = preview / 'source-snapshot', metadata.get('adopted_settings', state)
+        project = preview / 'source-snapshot'
+        settings = card_state_for_preview(variant, metadata, state, staged=staged)
         plan_text = (preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8')
         # A Scene-scoped sample covers only its listed Scenes, as in preview diagnose.
         if metadata.get('scope') == 'scene':
@@ -3588,7 +3878,7 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
     explicit_times = visual_diagnostics.sample_times(getattr(args, 'times', None))
     work, _ = selected_work(root, args, allow_archive=True)
     require_workflow(work, 'hyperframes_video')
-    variant, state = selected_variant(root, work, args)
+    variant, state = selected_variant(root, work, args, refresh_live=False)
     target = validate_id(args.preview_id, 'preview')
     record = bound_studio(variant, target)
     project = Path(record['project'])
@@ -3604,8 +3894,11 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
         raise HarnessError('Diagnostics require an executable Studio Plan or Draft, not a static/reference Plan')
     documents = variant
     sample_scenes = None
+    card_state = state
     if target != 'current':
-        documents, metadata = checked_preview(variant, target)
+        staged = stage_preview_card(variant, target, state)
+        documents, metadata = checked_preview(variant, target, state=state, staged=staged)
+        card_state = card_state_for_preview(variant, metadata, state, staged=staged)
         if metadata.get('purpose') not in {'plan', 'draft'} or metadata.get('kind', 'executable') != 'executable':
             raise HarnessError('Diagnostics target must be current or a registered executable Plan or Draft')
         if metadata.get('scope') == 'scene':
@@ -3615,9 +3908,10 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
     if project.is_symlink() or any(path.is_symlink() for path in project.rglob('*')):
         raise HarnessError('Diagnostic project cannot contain external/frozen symlinks')
     before = {'input_sha256': preview_input_hashes(documents), 'snapshot_sha256': snapshot_digest(project)}
-    contents = {name: input_path(documents, name).read_text(encoding='utf-8-sig') for name in PREVIEW_DOCUMENTS}
-    card_state = preview_metadata(documents).get('adopted_settings', state) if (documents / 'preview.md').is_file() else state
-    contents['ANIMATION_PLAN.md'] = plan_with_card(contents['ANIMATION_PLAN.md'], card_state)
+    raw_contents = {name: input_path(documents, name).read_text(encoding='utf-8-sig') for name in PREVIEW_DOCUMENTS}
+    if target == 'current' and state.get('design_live'):
+        card_state = {**state, **card_view(design_snapshot.stage(state['design'])['card'])}
+    contents = {**raw_contents, 'ANIMATION_PLAN.md': plan_with_card(raw_contents['ANIMATION_PLAN.md'], card_state)}
     scenes = scene_projection(project, contents['ANIMATION_PLAN.md'], sample_scenes)
     scope = visual_diagnostics.sample_scope(scenes, getattr(args, 'range', None), explicit_times)
     scoped_scenes = scope['scenes'] if scope else scenes
@@ -3770,7 +4064,7 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
     except ComponentError as error:
         report['icons'] = {'findings': [], 'unverified': icon_unverified + [{'reason': 'icon_closure_invalid', 'detail': str(error)}]}
     if target != 'current':
-        for name, frozen in contents.items():
+        for name, frozen in raw_contents.items():
             current_path = input_path(variant, name)
             if not current_path.is_file() or current_path.read_text(encoding='utf-8-sig') != frozen:
                 report['cross_version_differences'].append(name)
@@ -3782,13 +4076,11 @@ def command_preview_diagnose(root: Path, args: argparse.Namespace) -> None:
 def command_preview_diff(root: Path, args: argparse.Namespace) -> None:
     work, _ = selected_work(root, args, allow_archive=not bool(args.note))
     require_workflow(work, "hyperframes_video")
-    variant, state = selected_variant(root, work, args)
-    preview = variant / "previews" / validate_id(args.preview_id, "preview")
-    metadata = preview_metadata(preview)
-    assert_preview_inputs(preview, metadata)
-    kind = metadata.get("kind", "executable")
-    if snapshot_digest(preview / "source-snapshot", kind) != metadata.get("snapshot_sha256"):
-        raise HarnessError("Preview snapshot changed")
+    variant, state = selected_variant(root, work, args, refresh_live=False)
+    target = validate_id(args.preview_id, 'preview')
+    staged = stage_preview_card(variant, target, state)
+    preview, metadata = checked_preview(variant, target, state=state, staged=staged)
+    kind = metadata.get('kind', 'executable')
     with tempfile.TemporaryDirectory() as temp:
         candidate = Path(temp) / "source"
         source = variant / "project" if args.compatible or kind == "reference" else preview_source(variant, metadata)
@@ -3805,16 +4097,25 @@ def command_preview_diff(root: Path, args: argparse.Namespace) -> None:
         if "input_sha256" not in metadata:
             raise HarnessError("Legacy preview has no frozen inputs for compatibility")
         assert_preview_ready(variant, state)
-        if plan_intent(preview / "ANIMATION_PLAN.md") != plan_intent(variant / "ANIMATION_PLAN.md"):
-            raise HarnessError("Animation Plan intent changed; confirm the affected Plan instead of --compatible")
+        current_plan = variant / 'ANIMATION_PLAN.md'
+        frozen_plan = preview / 'ANIMATION_PLAN.md'
+        receipt = state.get('design_files')
+        reviewed = metadata.get('reviewed_design_files_sha256')
+        view = (card_state_for_preview(variant, metadata, state, staged=staged)
+                if receipt and reviewed == design_snapshot.receipt_digest(receipt) else None)
+        if plan_intent(frozen_plan, card_state=view) != plan_intent(current_plan, card_state=view):
+            raise HarnessError('Animation Plan intent changed; confirm the affected Plan instead of --compatible')
         if script_text(preview / "SCRIPT.md", anchors=True) != script_text(input_path(variant, "SCRIPT.md"), anchors=True):
             raise HarnessError("Narration changed; confirm the affected Plan instead of --compatible")
         for name in PREVIEW_DOCUMENTS:
             before, after = read_frontmatter(preview / name), read_frontmatter(input_path(variant, name))
-            changed_content = document_content(preview / name, ("revision", "status", "visual_plan")) != document_content(input_path(variant, name), ("revision", "status", "visual_plan"))
-            if changed_content and (not isinstance(after.get("revision"), int) or after["revision"] <= before.get("revision", 0)):
-                raise HarnessError(f"{name} changed without an increased revision")
-        scenes = scene_projection(source, (variant / "ANIMATION_PLAN.md").read_text(encoding="utf-8"))
+            options = {'card_state': view} if name == 'ANIMATION_PLAN.md' else {}
+            ignored = ('revision', 'status', 'visual_plan')
+            changed_content = (document_content(preview / name, ignored, **options)
+                               != document_content(input_path(variant, name), ignored, **options))
+            if changed_content and (not isinstance(after.get('revision'), int) or after['revision'] <= before.get('revision', 0)):
+                raise HarnessError(f'{name} changed without an increased revision')
+        scenes = scene_projection(source, plan_with_card(current_plan.read_text(encoding='utf-8'), state))
         outside = [s["id"] for s in scenes if s["source"] in changed
                    and (preview / "source-snapshot" / s["source"]).is_file() and s["id"] not in args.scene]
         if outside:
@@ -4627,7 +4928,7 @@ def add_variant_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--overrides', help='JSON Variant presentation overrides; replaces this layer, {} clears it')
     parser.add_argument("--fps", type=int)
     parser.add_argument("--seed", type=int)
-    parser.add_argument("--design", help="Design card id: " + ", ".join(designs.DESIGN_IDS))
+    parser.add_argument("--design", help="Design card id (list available cards with 'work design list')")
     parser.add_argument("--mode", help="Legacy design alias; retired identities reselect")
     parser.add_argument("--submodule", help="Legacy showcase submodule")
     parser.add_argument("--captions", choices=("on", "off"), help="Variant captions frozen in the appearance lock")
@@ -4717,7 +5018,7 @@ def command_critic_round(root, args):
         raise HarnessError('Critic requires explicit --work and --variant')
     work, _ = selected_work(root, args)
     require_workflow(work, 'hyperframes_video')
-    variant, state = selected_variant(root, work, args)
+    variant, state = selected_variant(root, work, args, refresh_live=False)
     if args.automatic and not workflow_for(variant, state)['values']['draft_review']['enabled']:
         print_result(root, args, {'status': 'disabled', 'advisory_only': True})
         return
@@ -4732,7 +5033,7 @@ def command_critic_round(root, args):
     target = args.preview_id
     if target is None:
         register = SimpleNamespace(**{**vars(args), 'purpose': 'draft', 'kind': 'executable', 'scope': 'full',
-            'scene': [], 'sample_dir': None, 'draft_file': None, 'media_readiness': 'complete', '_effective_settings': effective})
+            'scene': [], 'sample_dir': None, 'draft_file': None, 'media_readiness': 'complete'})
         with redirect_stdout(io.StringIO()) as output:
             command_preview_register(root, register)
         target = output.getvalue().strip()
@@ -4761,7 +5062,8 @@ def command_critic_round(root, args):
                  'input_sha256': metadata.get('input_sha256'), 'settings': effective, 'package': name,
                  'previous_issues': prior, 'created_at': now(),
                  'historical_issue_ids': [item['id'] for row in ledger['rounds'] for item in row.get('verdict', {}).get('new_issues', [])]}
-        rows = plan_scene_rows((preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8'))
+        view = card_state_for_preview(variant, metadata, state)
+        rows = plan_scene_rows(plan_with_card((preview / 'ANIMATION_PLAN.md').read_text(encoding='utf-8'), view))
         direction = {sid: {'brief': row.get('brief', {}), 'segments': row.get('segments', []), 'exceptions': row['exceptions']} for sid, row in rows.items()}
         try:
             entry.update(critic_memory(root, preview, metadata, staging))
@@ -5162,7 +5464,7 @@ def command_workflow(root: Path, args: argparse.Namespace) -> None:
 def command_workflow_advance(root: Path, args: argparse.Namespace) -> None:
     work, _ = selected_work(root, args)
     require_workflow(work, 'hyperframes_video')
-    variant, state = selected_variant(root, work, args)
+    variant, state = selected_variant(root, work, args, refresh_live=False)
     if getattr(args, 'confirm_embedded', None) and args.stage != 'draft':
         raise HarnessError('--confirm-embedded is only valid for workflow advance draft')
     if args.stage == 'draft':
@@ -5187,14 +5489,42 @@ def command_workflow_advance(root: Path, args: argparse.Namespace) -> None:
     digest = file_sha256(path)
     if digest != args.sha256:
         raise HarnessError('Input changed; advance the exact reviewed file SHA-256')
+    record = {'sha256': digest, 'revision': read_frontmatter(path).get('revision')}
+    was_live = False
     if args.stage == 'plan':
-        if read_frontmatter(path).get('revision') != state.get('plan_revision'):
+        before_variant = (variant / 'variant.yaml').read_bytes()
+        state = json.loads(before_variant.decode('utf-8-sig'))
+        if record['revision'] != state.get('plan_revision'):
             raise HarnessError('Refresh the current Plan revision before advancing')
+        was_live = bool(state.get('design_live'))
+        if was_live:
+            reviewed = None
+            previews = storage.scoped_path(variant, 'previews')
+            for item in sorted(previews.glob('plan-v[0-9][0-9][0-9]'), reverse=True):
+                if not item.is_dir():
+                    continue
+                metadata = preview_metadata(storage.scoped_path(previews, item.name))
+                if metadata.get('plan_revision') == record['revision'] and metadata.get('plan_sha256') == digest:
+                    reviewed = metadata.get('reviewed_design_files_sha256')
+                    if not reviewed:
+                        raise HarnessError('Visual Plan is missing its reviewed card digest; re-register before confirming')
+                    break
+            frozen = freeze_live_design_for_plan(variant, expected_reviewed_digest=reviewed,
+                                                expected_plan_sha=digest, expected_variant_bytes=before_variant)
+            state = frozen['state']
+            report_card_drift(frozen['advisory_drift'])
+            record['design_files_sha256'] = frozen['digest']
+        elif state.get('design_files'):
+            receipt = state['design_files']
+            frozen_dir = storage.scoped_path(variant, receipt['path'])
+            report_card_drift(checked_card_drift(variant / 'project', frozen_dir=frozen_dir, receipt=receipt))
+            record['design_files_sha256'] = design_snapshot.receipt_digest(receipt)
+        if (variant / 'variant.yaml').read_bytes() != before_variant or file_sha256(path) != digest:
+            raise HarnessError('Variant or Animation Plan changed during confirmation')
     owner = read_frontmatter(work / 'WORK.md') if args.stage == 'script' else state
     key = path.relative_to(work).as_posix()
     records = owner.setdefault('confirmations', {})
-    record = {'sha256': digest, 'revision': read_frontmatter(path).get('revision')}
-    unchanged = records.get(key) == record
+    unchanged = not was_live and records.get(key) == record
     if not unchanged:
         records[key] = record
         if args.stage == 'script':
@@ -5842,7 +6172,7 @@ def operation_lock(root: Path, args: argparse.Namespace):
             variant_operation = args.command in variant_commands
             locks.enter_context(file_lock(work / '.runtime/operation.lock', shared=variant_operation))
             if variant_operation:
-                variant, _ = selected_variant(root, work, args)
+                variant, _ = selected_variant(root, work, args, refresh_live=False)
                 locks.enter_context(file_lock(variant / '.runtime/operation.lock',
                                               shared=args.command == 'request' and args.request_command == 'freeze'))
         yield

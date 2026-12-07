@@ -60,13 +60,17 @@ def library(root, kind):
 
 
 def index_path(root, kind, line):
-    if line not in lines.catalogue('lines')['lines']:
-        raise ValueError('Unknown product line: ' + str(line))
+    if not isinstance(line, str) or not lines.LINE_REFERENCE.fullmatch(line):
+        raise ValueError('Invalid product line: ' + str(line))
     return scoped_path(library(root, kind), 'index/' + line.replace('/', '--') + '.json')
 
 
 def entries(root, kind, line=None):
-    paths = [index_path(root, kind, line)] if line else [index_path(root, kind, item) for item in lines.catalogue('lines')['lines']]
+    if line is not None:
+        paths = [index_path(root, kind, line)]
+    else:
+        index = scoped_path(library(root, kind), 'index')
+        paths = [scoped_path(index, path.name) for path in sorted(index.glob('*.json'))]
     result = []
     for path in paths:
         if path.is_file():
