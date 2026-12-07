@@ -23,6 +23,10 @@ __pycache__/
 !/.agents/skills/hyperframes-production-workflow/**
 !/.agents/skills/hyperframes-design-authoring/
 !/.agents/skills/hyperframes-design-authoring/**
+!/.agents/skills/hyperframes-core/
+!/.agents/skills/hyperframes-core/**
+!/.agents/skills/hyperframes-animation/
+!/.agents/skills/hyperframes-animation/**
 !/.agents/skills/podcast-quote-image/
 !/.agents/skills/podcast-quote-image/**
 !/.agents/skills/xiaohongshu-article-copy/

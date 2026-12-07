@@ -20,12 +20,28 @@ class WorkflowConfigTest(unittest.TestCase):
         self.assertTrue(flow.resolve({})['values']['human_confirmation']['plan'])
 
     def test_stage_recipe_selection_does_not_load_writing_into_plan(self):
-        card={'stages':{'script':['writing.md'], 'plan':['plan.md'], 'draft':['motion.md']}}
+        card={'stages':{'script':['writing.md'], 'plan':['plan.md'], 'draft':['motion.md'], 'package':['pkg.md']}}
         self.assertEqual(['plan.md'],flow.recipes(card,'plan'))
+        self.assertEqual(['pkg.md'],flow.recipes(card,'package'))
         self.assertEqual(['special.md'],flow.recipes(card,'plan',{'plan':['series.md']},{'plan':['special.md']}))
         self.assertEqual([],flow.recipes(card,'plan',{'plan':[]}))
         self.assertEqual(20,len(flow.recipes(card,'draft',explicit={'draft':[f'{i}.md' for i in range(20)]})))
         with self.assertRaises(ValueError): flow.recipes(card,'plan',{'plan':['../secret']})
+
+    def test_stage_partition_and_fixed_stage_skills(self):
+        self.assertEqual(('research', 'script', 'optimize', 'package'), flow.WORK_STAGES)
+        self.assertEqual(('plan', 'draft', 'export'), flow.VARIANT_STAGES)
+        self.assertEqual(('script', 'research', 'optimize', 'package', 'plan', 'draft', 'export'), flow.STAGES)
+        self.assertEqual(set(flow.STAGES), set(flow.WORK_STAGES) | set(flow.VARIANT_STAGES))
+        self.assertEqual(('hermes-media-download',), flow.stage_skills('research'))
+        self.assertEqual(('tts',), flow.stage_skills('script'))
+        self.assertEqual(('dbs-resonate',), flow.stage_skills('optimize'))
+        self.assertEqual(('dbs-title-cover-intro',), flow.stage_skills('package'))
+        self.assertEqual((), flow.stage_skills('plan'))
+        self.assertEqual(('hyperframes-core', 'hyperframes-animation', 'sound'), flow.stage_skills('draft'))
+        self.assertEqual((), flow.stage_skills('export'))
+        with self.assertRaisesRegex(ValueError, 'Unknown workflow stage'):
+            flow.stage_skills('unknown')
 
 
 if __name__=='__main__': unittest.main()

@@ -329,4 +329,137 @@ class PersonalPackageTest(unittest.TestCase):
             leaked.write_text('see /home/someone/notes')
             self.assertEqual('.studio/spec/creative.md contains a machine path', RELEASE.forbidden_artifact(root))
 
+    def test_personal_package_can_exclude_design_authoring_and_trims_staging_manifest(self):
+        self.assertEqual({'hyperframes-design-authoring'}, RELEASE.EXCLUDABLE_PUBLIC_SKILLS)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / 'personal'
+            (source / 'personal').mkdir(parents=True)
+            tool = source / 'personal/tool.txt'
+            tool.write_text('tool')
+            manifest = {
+                'version': '1',
+                'compatibility': {'product': RELEASE.PRODUCT_VERSION},
+                'files': {'personal/tool.txt': RELEASE.sha256(tool)},
+                'exclude_skills': ['hyperframes-design-authoring'],
+            }
+            (source / 'release-sources.json').write_text(json.dumps(manifest))
+            self.assertEqual(['hyperframes-design-authoring'], RELEASE.personal_manifest(source)['exclude_skills'])
+
+            manifest_bad = {**manifest, 'exclude_skills': ['hyperframes-production-workflow']}
+            bad_source = base / 'bad-personal'
+            bad_source.mkdir()
+            (bad_source / 'release-sources.json').write_text(json.dumps(manifest_bad))
+            with self.assertRaisesRegex(RELEASE.ReleaseError, 'excluded skills'):
+                RELEASE.personal_manifest(bad_source)
+
+            with patch.object(RELEASE, 'LOCAL_SKILLS', {}):
+                fp_excluded = RELEASE.candidate_fingerprint([], 'local', {}, source, target='darwin-arm64')
+                manifest_keep = {**manifest, 'exclude_skills': []}
+                keep_source = base / 'keep-personal'
+                (keep_source / 'personal').mkdir(parents=True)
+                (keep_source / 'personal/tool.txt').write_text('tool')
+                (keep_source / 'release-sources.json').write_text(json.dumps(manifest_keep))
+                fp_kept = RELEASE.candidate_fingerprint([], 'local', {}, keep_source, target='darwin-arm64')
+                self.assertNotEqual(fp_excluded, fp_kept)
+
+                staging = base / 'staging'
+                staging.mkdir()
+                (staging / 'skills-lock.json').write_text(json.dumps({'version': 1, 'skills': {}}))
+                (staging / '.studio').mkdir()
+                (staging / '.agents/skills/hyperframes-design-authoring').mkdir(parents=True)
+                (staging / '.agents/skills/hyperframes-design-authoring/SKILL.md').write_text('authoring')
+                (staging / '.agents/skills/hyperframes-core').mkdir(parents=True)
+                (staging / '.agents/skills/hyperframes-core/SKILL.md').write_text('core')
+                (staging / 'work').write_text('entry')
+                (staging / '.studio/release-sources.json').write_text(json.dumps({
+                    'version': 1,
+                    'files': [
+                        '.agents/skills/hyperframes-design-authoring/SKILL.md',
+                        '.agents/skills/hyperframes-core/SKILL.md',
+                        'work',
+                    ],
+                }))
+                RELEASE.stage_skills(staging, ['hyperframes-design-authoring'])
+                self.assertFalse((staging / '.agents/skills/hyperframes-design-authoring').exists())
+                self.assertTrue((staging / '.agents/skills/hyperframes-core/SKILL.md').is_file())
+                staged_sources = RELEASE.source_hashes([], repo=staging)
+                self.assertNotIn('.agents/skills/hyperframes-design-authoring/SKILL.md', staged_sources)
+                self.assertIn('.agents/skills/hyperframes-core/SKILL.md', staged_sources)
+
+    def test_deploy_windows_proposed_excludes_public_excluded_skills(self):
+        import subprocess
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / 'installed'
+            cache = base / 'cache'
+            cache.mkdir()
+            with zipfile.ZipFile(cache / 'python.zip', 'w') as bundle:
+                bundle.writestr('python.exe', b'fixture')
+            lock = base / 'runtime.json'
+            lock.write_text(json.dumps({'assets': [{'kind': 'python', 'file': 'python.zip',
+                'sha256': RELEASE.sha256(cache / 'python.zip')}]}))
+            declaration = {'files': {}, 'exclude_skills': ['hyperframes-design-authoring']}
+            args = RELEASE.parser().parse_args(['deploy', '--root', r'D:\fixture', '--personal-source', str(base),
+                '--runtime-cache', str(cache), '--output-dir', str(base / 'out')])
+            fake_sources = {
+                '.agents/skills/hyperframes-design-authoring/SKILL.md': 'a' * 64,
+                '.agents/skills/hyperframes-core/SKILL.md': 'b' * 64,
+                'work': 'c' * 64,
+            }
+            def preflight(argv, **kwargs):
+                retained = set(json.loads(Path(argv[argv.index('--retained') + 1]).read_text()))
+                self.assertNotIn('.agents/skills/hyperframes-design-authoring/SKILL.md', retained)
+                self.assertIn('.agents/skills/hyperframes-core/SKILL.md', retained)
+                return subprocess.CompletedProcess(argv, 1, '', 'fixture stop before build')
+            with patch.object(RELEASE.sys, 'platform', 'linux'), \
+                 patch.object(RELEASE, 'RUNTIME_LOCK', lock), \
+                 patch.object(RELEASE, 'run', side_effect=lambda *argv, **kw: str(root) if argv[1] == '-u' else argv[2]), \
+                 patch.object(RELEASE, 'source_hashes', return_value=fake_sources), \
+                 patch.object(RELEASE, 'LOCAL_SKILLS', {}), \
+                 patch.object(RELEASE, 'personal_manifest', return_value=declaration), \
+                 patch.object(RELEASE.subprocess, 'run', side_effect=preflight):
+                with self.assertRaisesRegex(RELEASE.ReleaseError, 'fixture stop before build'):
+                    RELEASE.deploy_windows(args)
+
+    def test_adopted_hyperframes_skills_are_cleaned_and_offline_closed(self):
+        import re
+        skills_root = RELEASE.REPO / '.agents/skills'
+        for removed in (
+            skills_root / 'hyperframes-animation/scripts',
+            skills_root / 'hyperframes-animation/examples',
+            skills_root / 'hyperframes-animation/adapters/animejs.md',
+            skills_root / 'hyperframes-animation/adapters/lottie.md',
+            skills_root / 'hyperframes-animation/adapters/typegpu.md',
+        ):
+            self.assertFalse(removed.exists(), f'Removed path must not exist: {removed}')
+        files = [
+            path for name in ('hyperframes-core', 'hyperframes-animation')
+            for path in sorted((skills_root / name).rglob('*'))
+            if path.is_file()
+        ]
+        self.assertTrue(files)
+        kept = {path.resolve() for path in files}
+        declared = set(json.loads((RELEASE.REPO / '.studio/release-sources.json').read_text(encoding='utf-8'))['files'])
+        forbidden = re.compile(
+            r'npx\s+hyperframes|hyperframes\s+(?:add|init|check|lint|render|catalog|keyframes)\b'
+            r'|npm\s+install|heygen|/media-use|\bmedia-use\b|(?<![\w./-])/hyperframes(?![\w.-])'
+            r'|hyperframes-cli|hyperframes-registry|hyperframes-creative|hyperframes-keyframes'
+            r'|hyperframes-studio|hyperframes-audio|https?://',
+            re.I,
+        )
+        for path in files:
+            rel = path.relative_to(RELEASE.REPO).as_posix()
+            self.assertIn(rel, declared, f'Missing from release-sources.json: {rel}')
+            text = path.read_text(encoding='utf-8')
+            match = forbidden.search(text)
+            self.assertIsNone(match, f'Forbidden token {match.group(0)!r} in {rel}' if match else '')
+            for target in re.findall(r'\]\(([^)]+)\)', text):
+                href = target.strip().split('#', 1)[0]
+                if not href:
+                    continue
+                resolved = (path.parent / href).resolve()
+                self.assertIn(resolved, kept, f'Broken relative link {target!r} in {rel}')
+
 if __name__=='__main__':unittest.main()

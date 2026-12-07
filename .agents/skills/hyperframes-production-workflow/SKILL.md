@@ -21,14 +21,16 @@ For asset selection, use `work component list --design <selected-card>` and `com
 
 ## Stage Loading
 
+Before starting a production stage, run `work workflow stage <research|script|optimize|package|plan|draft|export> --json` and load only its returned `read_files`, `active_skills`, and `write_targets`. Work-level stages (`research`, `script`, `optimize`, `package`) run without a Variant when none exists; Variant-level stages (`plan`, `draft`, `export`) require a selected Variant.
+
 | Stage | Load only as needed |
 |---|---|
 | Create, switch, accept, Finalize, archive | Root `AGENTS.md`; `.studio/workflow.md` governance and actual CLI help |
-| Content preparation | Script, relevant Research and source/alignment evidence; `.studio/spec/creative.md` |
-| Plan | Current Plan, selected Research, selected card `stages.plan` (legacy: `.studio/spec/visual-design.md`), applicable `.studio/recipes/` structural difference and selected asset data |
-| Draft | Current Plan and affected sources, selected card or Draft snapshot `stages.draft` (legacy: `.studio/spec/visual-design.md` and `.studio/spec/hyperframes.md`) for implementation and QA |
+| Content preparation (`research`, `script`, `optimize`, `package`) | Output of `work workflow stage <stage> --json` (`read_files`, `active_skills`, `write_targets`, including `.studio/spec/creative.md`, `.studio/spec/hyperframes-research.md`, series rules, Script/Research/Package) |
+| Plan | Output of `work workflow stage plan --json` (selected card `stages.plan` or legacy `.studio/spec/visual-design.md`, series rules, Script/Research/Plan, applicable `.studio/recipes/` and selected asset data) |
+| Draft | Output of `work workflow stage draft --json` (selected card or Draft snapshot `stages.draft`, legacy `.studio/spec/visual-design.md` and `.studio/spec/hyperframes.md`, `.studio/spec/runtime-interfaces.md`, current Plan and active skills) for implementation and QA |
 | Selected assets / helpers | Selected interface card; `.studio/spec/runtime-interfaces.md`; `.studio/spec/hyperframes-assets.md` only for asset wiring |
-| Final delivery | Accepted version and provenance; `.studio/workflow.md` Final delivery; `.studio/spec/hyperframes-final.md`; actual CLI help |
+| Final delivery (`export`) | Output of `work workflow stage export --json` (`.studio/spec/hyperframes-final.md`, optional `PACKAGE.md`), accepted version and provenance, `.studio/workflow.md` Final delivery, actual CLI help |
 | Research registration | `.studio/spec/hyperframes-research.md` |
 | Content retrospective | Explicit Work/Variant/publication; `.studio/workflow.md` 内容复盘; `CONTENT_RETRO.template.md`. Use `content link/import/open/check/summary`; Write only `retro/content/` (including import originals) and `content-summary/`. No Work source, Plan, Current or acceptance edits; no network or video export. |
 | Visual retrospective | User-designated Work/Variant/Draft; `.studio/workflow.md` 画面复盘与样片记忆; `VISUAL_RETRO.template.md`. Write only retro, sample-library, known-defects and retro-summary; no source, Plan, Current or acceptance changes. User confirms memories in conversation. |
