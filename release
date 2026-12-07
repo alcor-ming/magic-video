@@ -66,6 +66,7 @@ LOCAL_SKILLS = {
     "dbs-wechat-html": "120b7062276e9c681393c9b137ba4b29114a0f965f64c886baa8427a57c07d94",
     "design-taste-frontend": "eb6d1b2e9c86123ebd153123e1f12e16955c7d43a1ec28495c48f29f2641481e"
 }
+EXCLUDABLE_PUBLIC_SKILLS = {"hyperframes-design-authoring"}
 VERSION_PATTERN = re.compile(r"^(?:harness-)?(\d{4}\.\d{2}\.\d+)$")
 PUBLIC_ROOT_FILES = {"AGENTS.md", "CLAUDE.md", "work-wsl.sh", "README.md", "LICENSE", ".gitignore", "release", "release.ps1",
                      "work", "work.cmd", "work.ps1", "windows-runtime.lock.json",
@@ -438,10 +439,18 @@ def freeze_sources(staging: Path, includes: list[str], repo: Path = REPO) -> dic
     return hashes
 
 
+def excluded_public_prefixes(excluded) -> tuple[str, ...]:
+    return tuple(f".agents/skills/{name}/" for name in sorted(set(excluded) & EXCLUDABLE_PUBLIC_SKILLS))
+
+
 def candidate_fingerprint(includes, channel, runtime_files, personal_source=None, target="windows-x64"):
-    value = {'sources': source_hashes(includes), 'skills': {}, 'channel': channel, 'target': target,
-             'runtime_files': runtime_files, 'private': {}}
     data = personal_manifest(personal_source) if personal_source is not None else {}
+    prefixes = excluded_public_prefixes(data.get('exclude_skills', []))
+    sources = source_hashes(includes)
+    if prefixes:
+        sources = {name: digest for name, digest in sources.items() if not name.startswith(prefixes)}
+    value = {'sources': sources, 'skills': {}, 'channel': channel, 'target': target,
+             'runtime_files': runtime_files, 'private': {}}
     for name, expected in LOCAL_SKILLS.items():
         if name in data.get('exclude_skills', []):
             continue
@@ -521,9 +530,22 @@ def stage_skills(staging: Path, excluded=()) -> dict[str, str]:
         shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
         if directory_sha256(target) != locked_hash:
             raise ReleaseError(f"Local dependency changed while freezing: {name}")
+    excluded_public = sorted(set(excluded) & EXCLUDABLE_PUBLIC_SKILLS)
+    if excluded_public:
+        prefixes = excluded_public_prefixes(excluded_public)
+        for name in excluded_public:
+            target = staging / ".agents" / "skills" / name
+            if target.exists():
+                shutil.rmtree(target)
+        declaration = staging / ".studio/release-sources.json"
+        if declaration.is_file():
+            manifest = json.loads(declaration.read_text(encoding="utf-8"))
+            manifest["files"] = [entry for entry in manifest["files"] if not entry.startswith(prefixes)]
+            declaration.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     if excluded:
         lock = staging / 'skills-lock.json'
-        lock.write_bytes(skill_lock_bytes(lock, excluded))
+        if lock.is_file():
+            lock.write_bytes(skill_lock_bytes(lock, excluded))
     return {name: value for name, value in LOCAL_SKILLS.items() if name not in excluded}
 
 
@@ -557,9 +579,10 @@ def personal_manifest(source: Path) -> dict:
             or not isinstance(declaration['files'], dict) or not declaration['files']):
         raise ReleaseError('Invalid private source manifest')
     excluded = declaration.get('exclude_skills', [])
-    if (not isinstance(excluded, list) or any(not isinstance(name, str) or name not in LOCAL_SKILLS for name in excluded)
+    allowed_exclusions = set(LOCAL_SKILLS) | EXCLUDABLE_PUBLIC_SKILLS
+    if (not isinstance(excluded, list) or any(not isinstance(name, str) or name not in allowed_exclusions for name in excluded)
             or len(excluded) != len(set(excluded))):
-        raise ReleaseError('Invalid excluded skills: use unique locked local skill names')
+        raise ReleaseError('Invalid excluded skills: use unique locked local or excludable public skill names')
     compatibility = declaration['compatibility']
     if not isinstance(compatibility, dict) or compatibility.get('product') != PRODUCT_VERSION:
         raise ReleaseError(f'Private source targets product {compatibility.get("product") if isinstance(compatibility, dict) else None}, '
@@ -973,10 +996,11 @@ def deploy_windows(args) -> dict:
         (stage / "python/python.exe").chmod(0o700)
         for name in ("root_deploy.py", "windows_runtime.py"):
             shutil.copyfile(REPO / ".studio" / name, stage / name)
-        proposed = set(source_hashes(args.include)) | {"AGENTS.md", "CLAUDE.md", ".studio/AGENTS.md", ".release.json"}
-        proposed = {name for name in proposed if not name.startswith((".studio/components/", ".studio/backgrounds/"))}
         declaration = personal_manifest(personal_source) if personal_source is not None else {}
         excluded = declaration.get('exclude_skills', [])
+        prefixes = excluded_public_prefixes(excluded)
+        proposed = set(source_hashes(args.include)) | {"AGENTS.md", "CLAUDE.md", ".studio/AGENTS.md", ".release.json"}
+        proposed = {name for name in proposed if not name.startswith((".studio/components/", ".studio/backgrounds/", *prefixes))}
         for skill in LOCAL_SKILLS.keys() - set(excluded):
             proposed.update(path.relative_to(REPO).as_posix() for path in (REPO / ".agents/skills" / skill).rglob("*")
                             if path.is_file() and "__pycache__" not in path.parts)

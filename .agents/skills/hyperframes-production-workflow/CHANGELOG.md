@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0 - 2026-12-07
+
+- 阶段上下文、技能激活与写入边界收归 `work workflow stage <research|script|optimize|package|plan|draft|export> --json` 固定工具输出（`read_files`、`active_skills`、`write_targets`）。
+- 支持零 Variant 下运行 Work 级前期阶段（`research`、`script`、`optimize`、`package`）。
+
 ## 2.1.0 - 2026-08-12
 
 - 新增与 Script Revision 对齐的 `RESEARCH.md`，Animation Plan 必须引用当前 Research Revision。
