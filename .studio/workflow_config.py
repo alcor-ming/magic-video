@@ -3,7 +3,24 @@ from copy import deepcopy
 
 DEFAULTS = {'human_confirmation': {'script': True, 'plan': True, 'draft': True},
             'draft_review': {'enabled': True}}
-STAGES = ('script', 'research', 'optimize', 'plan', 'draft', 'export')
+WORK_STAGES = ('research', 'script', 'optimize', 'package')
+VARIANT_STAGES = ('plan', 'draft', 'export')
+STAGES = ('script', 'research', 'optimize', 'package', 'plan', 'draft', 'export')
+STAGE_SKILLS = {
+    'research': ('hermes-media-download',),
+    'script': ('tts',),
+    'optimize': ('dbs-resonate',),
+    'package': ('dbs-title-cover-intro',),
+    'plan': (),
+    'draft': ('hyperframes-core', 'hyperframes-animation', 'sound'),
+    'export': (),
+}
+
+
+def stage_skills(stage):
+    if stage not in STAGE_SKILLS:
+        raise ValueError('Unknown workflow stage')
+    return STAGE_SKILLS[stage]
 
 
 def validate(value, layer):

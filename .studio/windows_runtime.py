@@ -56,6 +56,12 @@ def readonly_argv(argv: list[str]) -> bool:
             return bound[2] in STAGES
         return bound in {('status', '--json'), ('workflow', 'show', '--json'), ('script', 'text'),
                          ('plan', 'check', '--json'), ('component', 'verify', '--json')}
+    if (len(argv) == 6 and argv[0] == '--work' and argv[2:4] == ('workflow', 'stage')
+            and argv[5] == '--json'):
+        if not _BOUND_ID.fullmatch(argv[1]):
+            return False
+        from workflow_config import WORK_STAGES
+        return argv[4] in WORK_STAGES
     if argv in {('doctor',), ('root', 'show', '--json'), ('status', '--json'), ('list', '--json'),
                 ('current', '--json'), ('design', 'root', '--json'), ('design', 'list', '--json'),
                 ('design', 'validate', '--json')}:
