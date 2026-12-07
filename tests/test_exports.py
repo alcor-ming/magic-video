@@ -1,8 +1,10 @@
 import csv
-from contextlib import redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, redirect_stdout
 import io
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -403,21 +405,135 @@ class ExportTest(unittest.TestCase):
         self.prepare_reindex()
         self.reindex('--apply')
         target = self.folder / receipt['files']['video']
-        real_hash, calls = exports.sha256, 0
-        def change_before_delete(path):
+        real_read, calls = exports.storage.read_verified_file, 0
+        def change_before_delete(root, relative):
             nonlocal calls
-            if path == target:
+            if root / relative == target:
                 calls += 1
                 if calls == 2:
-                    path.write_bytes(b'edited after inventory')
-            return real_hash(path)
-        with patch.object(exports, 'sha256', side_effect=change_before_delete):
+                    target.write_bytes(b'edited after inventory')
+            return real_read(root, relative)
+        with patch.object(exports.storage, 'read_verified_file', side_effect=change_before_delete):
             result = self.reindex('--apply', '--delete-copies')
         item = next(item for item in result['copies'] if item['path'] == target.relative_to(self.root).as_posix())
         self.assertFalse(item['deleted'])
         self.assertEqual(b'edited after inventory', target.read_bytes())
         record = next(item for item in self.shelf_episode()['files'] if item['file'] == target.relative_to(self.root).as_posix())
         self.assertNotIn('deleted_at', record)
+
+
+    def test_index_refreshes_renamed_path_and_versions_same_byte_role_removal(self):
+        self.publish(mode='index')
+        renamed = self.cover.with_name('renamed.png')
+        self.cover.rename(renamed)
+        result = self.publish({'video': self.video, 'cover': renamed}, mode='index')
+        self.assertEqual(1, result['version'])
+        current = exports.episode_snapshot(self.shelf_episode())['current']
+        self.assertEqual(renamed.relative_to(self.root.parent).as_posix(), current['cover']['file'])
+        result = self.publish({'video': self.video}, mode='index')
+        self.assertEqual(2, result['version'])
+        self.assertEqual({'video'}, exports.episode_snapshot(self.shelf_episode())['current'].keys())
+
+    def test_already_indexed_requires_exact_final_member_path_and_hash(self):
+        self.publish()
+        self.prepare_reindex()
+        self.reindex('--apply')
+        index = self.root / exports.INDEX
+        data = json.loads(index.read_bytes())
+        episode = next(iter(data['episodes'].values()))
+        cover = next(item for item in episode['files'] if item['role'] == 'cover' and item['current'])
+        cover['file'] = str(Path(cover['file']).with_name('stale.png'))
+        index.write_text(json.dumps(data))
+        before = self.snapshot()
+        report = self.reindex('--apply', '--delete-copies')
+        self.assertEqual('cover_mismatch', report['episodes'][0]['status'])
+        self.assertFalse(any(copy['deleted'] for copy in report['copies']))
+        self.assertEqual(before, self.snapshot())
+
+    def test_pending_reindex_rejects_video_changed_while_entering_shelf_lock(self):
+        self.publish()
+        video = self.prepare_reindex() / 'final.mp4'
+        before = (self.root / exports.INDEX).read_bytes()
+        lock = exports.package_write_lock
+
+        @contextmanager
+        def changed_before_lock(path):
+            video.write_bytes(b'other video')
+            with lock(path):
+                yield
+
+        with patch.object(exports, 'package_write_lock', changed_before_lock):
+            with self.assertRaisesRegex(work_cli.HarnessError, 'Frozen export source changed: video'):
+                self.reindex('--apply')
+        self.assertEqual(before, (self.root / exports.INDEX).read_bytes())
+        receipt = self.variant / '.runtime/final-package.json'
+        self.assertEqual('reindex', json.loads(receipt.read_text())['export_pending']['source'])
+        video.write_bytes(self.video.read_bytes())
+        self.assertEqual('converted', self.reindex('--apply')['episodes'][0]['status'])
+        self.assertNotIn('export_pending', json.loads(receipt.read_text()))
+
+    def test_reconcile_refuses_a_different_episode_after_source_validation(self):
+        self.publish(mode='index')
+        old = exports.episode_snapshot(self.shelf_episode())
+        self.video.write_bytes(b'concurrent video')
+        self.publish(mode='index', revision=2)
+        self.video.write_bytes(b'pending video')
+        before = self.snapshot()
+        sources = {'video': self.video}
+        record = {'work': self.work.name, 'variant': self.variant.name, 'revision': 3,
+                  'account_name': 'Fixture', 'series_name': 'Fixture', 'number': 12}
+        with self.assertRaises(exports.ExportConflictError):
+            exports.reconcile_pending_place(self.root, self.work, self.variant, ('acct-a', 'english-learning', STEM),
+                                           sources, record, mode='index', retain_copies=False, expected_episode=old,
+                                           expected_hashes={'video': exports.sha256(self.video)})
+        self.assertEqual(before, self.snapshot())
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX symbolic link fixture')
+    def test_reconcile_verifies_additional_file_under_linked_parent_prefix(self):
+        actual_work = self.work.resolve()
+        variant = self.variant.resolve()
+        root = self.root.resolve()
+        alias = self.base.resolve() / 'alias'
+        alias.symlink_to(actual_work, target_is_directory=True)
+        video_input = alias / self.video.relative_to(self.work)
+        cover = self.cover.resolve()
+        target = ('acct-a', 'english-learning', STEM)
+        record = {'work': actual_work.name, 'variant': variant.name, 'revision': 1,
+                  'account_name': 'Fixture', 'series_name': 'Fixture', 'number': 12}
+        options = {'mode': 'copy', 'retain_copies': False, 'expected_episode': None}
+        with self.assertRaisesRegex(ValueError, 'Frozen export source changed: video'):
+            exports.reconcile_pending_place(root, actual_work, variant, target, {'cover': cover}, record,
+                                            verify_files={'video': (video_input, '0' * 64)}, **options)
+        self.assertFalse((root / exports.INDEX).exists())
+        result = exports.reconcile_pending_place(root, actual_work, variant, target, {'cover': cover}, record,
+                                                 verify_files={'video': (video_input, exports.sha256(self.video))},
+                                                 **options)
+        self.assertEqual(b'cover fixture', (Path(result['directory']) / result['files']['cover']).read_bytes())
+
+    def test_variant_lock_only_reenters_inside_its_own_thread(self):
+        def other_writer():
+            with work_cli._variant_write_lock(self.variant):
+                return 'writer entered'
+
+        with work_cli._variant_write_lock(self.variant), ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertEqual('writer entered', other_writer())
+            with self.assertRaisesRegex(ValueError, 'Object is busy'):
+                pool.submit(other_writer).result()
+        self.assertEqual('writer entered', other_writer())
+
+
+    def test_variant_lock_excludes_a_separate_process(self):
+        studio = Path(work_cli.__file__).parent
+        command = [sys.executable, '-B', '-c',
+                   'from pathlib import Path\nfrom sys import argv\nfrom work import _variant_write_lock\n'
+                   'with _variant_write_lock(Path(argv[1])):\n    print("entered")', str(self.variant)]
+        with work_cli._variant_write_lock(self.variant):
+            result = subprocess.run(command, cwd=studio, capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn('Object is busy', result.stderr)
+        result = subprocess.run(command, cwd=studio, capture_output=True, text=True, timeout=15)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('entered', result.stdout.strip())
 
 
 if __name__ == '__main__': unittest.main()

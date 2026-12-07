@@ -357,6 +357,9 @@ class WorkCliTest(unittest.TestCase):
             self.invoke('preview', 'accept', first)
             state = WORK_CLI.read_json(variant / 'variant.yaml')
             state['current_final'] = 'fixture-final'
+            state['accepted_generated_covers'] = [
+                {'file': 'cover.png', 'source': 'covers/cover.png', 'sha256': 'a' * 64},
+            ]
             WORK_CLI.write_variant(variant, state)
             self.assertEqual('fixture-cover', state['accepted_cover'])
             self.assertEqual(first, state['draft_acceptance']['draft_id'])
@@ -384,6 +387,7 @@ class WorkCliTest(unittest.TestCase):
             self.assertEqual(state['plan_revision'] + 1, updated['plan_revision'])
             self.assertFalse(updated['confirmations'])
             self.assertNotIn('draft_acceptance', updated)
+            self.assertNotIn('accepted_generated_covers', updated)
             for key in ('accepted_cover', 'accepted_preview', 'accepted_visual_plan',
                         'accepted_visual_plan_design_files_sha256', 'accepted_plan_revision',
                         'accepted_script_revision', 'current_final'):
@@ -717,7 +721,8 @@ class WorkCliTest(unittest.TestCase):
         final_source = self.root / 'index-final.mp4'
         final_source.write_bytes(b'final fixture')
         with mock.patch.dict(WORK_CLI.os.environ, {'HYPERFRAMES_AI_RESOLVED_CONFIG': '{"export_mode":"index"}'}), \
-                mock.patch.object(cover, 'verify'):
+                mock.patch.object(cover, 'verify', side_effect=lambda path, **_: {
+                    'files': {'chosen.png': WORK_CLI.file_sha256(path / 'chosen.png')}}):
             final = Path(self.invoke('finalize', str(final_source), '--qa-passed')).parent
             receipt = WORK_CLI.read_json(final.parent / '.runtime/finalize.json')['export']
             self.assertEqual(str(final), receipt['directory'])
@@ -753,7 +758,8 @@ class WorkCliTest(unittest.TestCase):
         WORK_CLI.write_variant(variant, state)
         video = self.root / 'cover-replacement-final.mp4'
         video.write_bytes(b'final fixture')
-        with mock.patch.object(cover, 'verify'):
+        with mock.patch.object(cover, 'verify', side_effect=lambda path, **_: {
+                'files': {'cover.png': WORK_CLI.file_sha256(path / 'cover.png')}}):
             final = Path(self.invoke('finalize', str(video), '--qa-passed')).parent
             old_package = WORK_CLI.read_json(final / 'package.json')
             manifest = (final / 'manifest.json').read_bytes()
@@ -776,6 +782,359 @@ class WorkCliTest(unittest.TestCase):
         self.assertNotEqual(old_package['covers'][0]['sha256'], package['covers'][0]['sha256'])
         self.assertEqual(manifest, (final / 'manifest.json').read_bytes())
         self.assertEqual(b'final fixture', (final / 'final.mp4').read_bytes())
+
+
+    def interrupt_package_before_commit(self, work, variant):
+        real_replace = WORK_CLI.os.replace
+
+        def interrupted(source, target):
+            if Path(target).name == 'committed.json':
+                raise OSError('interrupted before commit')
+            return real_replace(source, target)
+
+        with (mock.patch.object(WORK_CLI.os, 'replace', side_effect=interrupted),
+              mock.patch.object(WORK_CLI, 'recover_final_promotion'),
+              self.assertRaisesRegex(OSError, 'interrupted before commit')):
+            WORK_CLI.write_final_package(work, variant, {})
+        return variant / '.runtime/final-promotion'
+
+    def test_rollback_removes_same_byte_repair_of_previously_missing_cover(self):
+        _, work = self.new_work()
+        variant = work / 'variants/main'
+        doc = work / 'WORK.md'
+        doc.write_text(doc.read_text() + '\n- 封面：`image.png`\n')
+        (work / 'image.png').write_bytes(b'cover')
+        previous = WORK_CLI.write_final_package(work, variant, {})
+        target = variant / 'final/image.png'
+        target.unlink()
+        journal = self.interrupt_package_before_commit(work, variant)
+        data = WORK_CLI.read_json(journal / 'prepared.json')
+        self.assertEqual(['image.png'], data['old_ownership']['pre_missing'])
+        self.assertIs(data['files']['final/image.png'], False)
+        self.assertEqual(b'cover', target.read_bytes())
+        WORK_CLI.recover_final_promotion(variant)
+        self.assertFalse(target.exists())
+        self.assertTrue((journal / 'restored.json').is_file())
+        self.assertEqual(previous, WORK_CLI.read_json(variant / 'final/package.json'))
+
+    def test_rollback_uses_frozen_legacy_work_description(self):
+        _, work = self.new_work()
+        variant = work / 'variants/main'
+        doc = work / 'WORK.md'
+        before = doc.read_text()
+        doc.write_text(before + '\n- 作品简介：original\n')
+        previous = WORK_CLI.write_final_package(work, variant, {})
+        (variant / '.runtime/final-package.json').unlink()
+        expected = doc.read_bytes()
+        journal = self.interrupt_package_before_commit(work, variant)
+        self.assertEqual(expected, (journal / 'WORK.md').read_bytes())
+        doc.write_text(before + '\n- 作品简介：edited after interruption\n')
+        snapshot = journal / 'WORK.md'
+        snapshot.write_bytes(b'edited snapshot')
+        with self.assertRaisesRegex(WORK_CLI.HarnessError, 'previous Final description'):
+            WORK_CLI.recover_final_promotion(variant)
+        self.assertFalse((journal / 'restored.json').exists())
+        snapshot.write_bytes(expected)
+        WORK_CLI.recover_final_promotion(variant)
+        self.assertIn('edited after interruption', doc.read_text())
+        self.assertEqual(b'original\n', (variant / 'final/简介.md').read_bytes())
+        self.assertEqual(previous, WORK_CLI.read_json(variant / 'final/package.json'))
+        self.assertFalse((variant / '.runtime/final-package.json').exists())
+
+    def test_rollback_preserves_unproven_legacy_cover_and_rejects_omitted_new_member(self):
+        _, work = self.new_work()
+        variant = work / 'variants/main'
+        doc = work / 'WORK.md'
+        header = doc.read_text()
+        doc.write_text(header + '\n- 封面：`old.png`\n')
+        (work / 'old.png').write_bytes(b'keep')
+        previous = WORK_CLI.write_final_package(work, variant, {})
+        (variant / '.runtime/final-package.json').unlink()
+        doc.write_text(header + '\n- 封面：`new.png`\n')
+        (work / 'new.png').write_bytes(b'new')
+        journal = self.interrupt_package_before_commit(work, variant)
+        prepared = journal / 'prepared.json'
+        data = WORK_CLI.read_json(prepared)
+        self.assertEqual({}, data['old_ownership']['proofs'])
+        incomplete = {**data, 'files': {key: value for key, value in data['files'].items() if key != 'final/new.png'}}
+        _, incomplete['temp_files'], incomplete['temp_dirs'] = WORK_CLI._promotion_temp_plan(
+            data['tx_id'], incomplete['files'], kind=data['kind'])
+        WORK_CLI.write_json(prepared, incomplete)
+        with self.assertRaisesRegex(WORK_CLI.HarnessError, 'exact package members'):
+            WORK_CLI.recover_final_promotion(variant)
+        self.assertFalse((journal / 'restored.json').exists())
+        self.assertEqual(b'new', (variant / 'final/new.png').read_bytes())
+        WORK_CLI.write_json(prepared, data)
+        WORK_CLI.recover_final_promotion(variant)
+        self.assertFalse((variant / 'final/new.png').exists())
+        self.assertEqual(b'keep', (variant / 'final/old.png').read_bytes())
+        self.assertEqual(previous, WORK_CLI.read_json(variant / 'final/package.json'))
+
+    def test_copy_cover_only_checks_frozen_final_video_inside_shelf_lock(self):
+        from contextlib import contextmanager
+        import exports
+
+        identity, work = self.new_work()
+        work = work.resolve()
+        variant = work / 'variants/main'
+        document = work / 'WORK.md'
+        document.write_text(document.read_text() + '\n- 封面：`cover.png`\n')
+        cover = work / 'cover.png'
+        cover.write_bytes(b'first cover')
+        video = variant / 'final/final.mp4'
+        video.parent.mkdir(exist_ok=True)
+        video.write_bytes(b'committed video')
+        state = WORK_CLI.read_json(variant / 'variant.yaml')
+        names = WORK_CLI.export_names(self.root, work, variant, state)
+        package = WORK_CLI.write_final_package(work, variant, state)
+        export_root = self.root.resolve() / 'exports'
+        exports.publish(export_root, work, variant,
+                        {'video': video, 'cover': video.parent / package['covers'][0]['file']}, **names)
+        before = (export_root / exports.INDEX).read_bytes()
+        cover.write_bytes(b'new cover')
+        lock = exports.package_write_lock
+
+        @contextmanager
+        def change_video(path):
+            with lock(path):
+                video.write_bytes(b'changed during lock acquisition')
+                yield
+
+        with mock.patch.object(exports, 'package_write_lock', change_video):
+            error = self.invoke('--work', identity, 'cover', 'export', expected=2)
+        self.assertIn('Frozen export source changed: video', error)
+        self.assertEqual(before, (export_root / exports.INDEX).read_bytes())
+        receipt = variant / '.runtime/final-package.json'
+        pending = WORK_CLI.read_json(receipt)['export_pending']
+        self.assertEqual(['cover'], pending['roles'])
+        self.assertTrue(WORK_CLI.storage.is_sha256(pending['video_sha256']))
+        with self.assertRaisesRegex(WORK_CLI.HarnessError, 'recovery pending'):
+            WORK_CLI.write_final_package(work, variant, state)
+        video.write_bytes(b'committed video')
+        shelf_paths = sorted(export_root.rglob('*'))
+        shelf_files = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in shelf_paths if path.is_file()}
+        pending_receipt = receipt.read_bytes()
+        for invalid_digest in (None, '', 'not-a-sha256'):
+            with self.subTest(video_sha256=invalid_digest):
+                with self.assertRaisesRegex(WORK_CLI.HarnessError, 'Frozen export source changed: video'):
+                    WORK_CLI._replay_pending_export(self.root, work, variant, {**pending, 'video_sha256': invalid_digest})
+                self.assertEqual(shelf_paths, sorted(export_root.rglob('*')))
+                self.assertEqual(shelf_files, {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in shelf_files})
+                self.assertEqual(pending_receipt, receipt.read_bytes())
+        commit = WORK_CLI.commit_final_package_update
+
+        def stop_after_shelf(*args, **kwargs):
+            if kwargs.get('delivery'):
+                raise OSError('interrupted after shelf commit')
+            return commit(*args, **kwargs)
+
+        with (mock.patch.object(WORK_CLI, 'commit_final_package_update', side_effect=stop_after_shelf),
+              self.assertRaisesRegex(OSError, 'interrupted after shelf commit')):
+            self.invoke('--work', identity, 'cover', 'export')
+        after = (export_root / exports.INDEX).read_bytes()
+        self.assertNotEqual(before, after)
+        self.invoke('--work', identity, 'finalize')
+        self.assertEqual(after, (export_root / exports.INDEX).read_bytes())
+        self.assertNotIn('export_pending', WORK_CLI.read_json(receipt))
+        episode = next(iter(WORK_CLI.read_json(export_root / exports.INDEX)['episodes'].values()))
+        self.assertEqual(2, episode['version'])
+        self.assertEqual({'video', 'cover'}, set(exports.episode_snapshot(episode)['current']))
+
+
+    def test_generated_draft_acceptance_rechecks_all_entries_and_reselect_clears_state(self):
+        WORK_CLI.account_service(self.root).put('account', 'main', {
+            'name': 'Fixture', 'overrides': {'cover': {'mode': 'generated'}}})
+        identity, work = self.new_work()
+        variant = work / 'variants/main'
+        draft = self.prepare_preview(work)
+        document = work / 'WORK.md'
+        header = document.read_text()
+        state_path = variant / 'variant.yaml'
+        pending = self.invoke('preview', 'register', str(draft))
+        source = work / 'cover.png'
+        document.write_text(header + '\n- 封面：`cover.png`\n')
+        source.write_bytes(b'ready')
+        before = state_path.read_bytes()
+        self.assertIn('Generated covers changed', self.invoke('preview', 'accept', pending, expected=2))
+        self.assertEqual(before, state_path.read_bytes())
+        ready = self.invoke('preview', 'register', str(draft))
+        self.assertNotEqual(pending, ready)
+        meta = WORK_CLI.preview_metadata(variant / 'previews' / ready)
+        self.assertEqual('ready', meta['generated_cover_status'])
+        self.invoke('workflow', 'advance', 'draft', '--draft', ready, '--sha256', meta['snapshot_sha256'])
+        accepted = WORK_CLI.read_json(state_path)
+        self.assertEqual(meta['generated_covers'], accepted['accepted_generated_covers'])
+        receipt = accepted['draft_acceptance']
+        self.assertEqual('generated', receipt['cover_mode'])
+        source.unlink()
+        accepted['workflow_settings'] = {'human_confirmation': {'draft': False}}
+        WORK_CLI.write_variant(variant, accepted)
+        for _ in range(2):
+            error = self.invoke('preview', 'register', str(draft), expected=2)
+            self.assertIn('Generated cover registration is invalid', error)
+            state = WORK_CLI.read_json(state_path)
+            self.assertEqual('invalid', state['generated_cover_status'])
+            self.assertEqual(receipt, state['draft_acceptance'])
+            self.assertIn('cover_issue', state)
+        self.assertEqual(3, len(list((variant / 'previews').glob('draft-v*'))))
+        self.invoke('--work', identity, '--variant', variant.name, 'variant', 'reselect',
+                    '--no-account', '--design', 'stage-light', '--apply')
+        state = WORK_CLI.read_json(state_path)
+        for field in ('generated_covers', 'generated_cover_status', 'accepted_generated_covers', 'draft_acceptance'):
+            self.assertNotIn(field, state)
+        self.assertEqual(meta, WORK_CLI.preview_metadata(variant / 'previews' / ready))
+
+    def test_cover_export_eligibility_keeps_package_shelf_and_pending_receipts_intact(self):
+        import exports
+
+        identity, work = self.new_work()
+        variant = work / 'variants/main'
+        video = variant / 'final/final.mp4'
+        video.parent.mkdir(exist_ok=True)
+        video.write_bytes(b'video')
+        document = work / 'WORK.md'
+        document.write_text(document.read_text() + '\n- 封面：`cover.png`\n')
+        (work / 'cover.png').write_bytes(b'cover')
+        args = WORK_CLI.build_parser().parse_args(['--work', identity, 'cover', 'export'])
+
+        def evidence():
+            return {p: p.read_bytes() for parent in (variant / 'final', variant / '.runtime', self.root / 'exports')
+                    for p in parent.rglob('*') if p.is_file()}
+
+        for replay in (False, True):
+            if replay:
+                with (mock.patch.object(exports, 'reconcile_pending_place', side_effect=OSError('interrupted')),
+                      self.assertRaisesRegex(WORK_CLI.HarnessError, 'interrupted')):
+                    WORK_CLI.command_cover(self.root, args)
+            before = evidence()
+            with (mock.patch.dict(WORK_CLI.os.environ, {'HYPERFRAMES_AI_REVIEW': '1'}),
+                  self.assertRaisesRegex(WORK_CLI.HarnessError, 'Review/test-work')):
+                WORK_CLI.command_cover(self.root, args)
+            self.assertEqual(before, evidence())
+            self.update_frontmatter(document, purpose='test')
+            with self.assertRaisesRegex(WORK_CLI.HarnessError, 'Review/test-work'):
+                WORK_CLI.command_cover(self.root, args)
+            self.assertEqual(before, evidence())
+            self.update_frontmatter(document, purpose='standard')
+
+    def test_package_update_restores_both_receipts_after_finalize_receipt_write_fails(self):
+        _, work = self.new_work()
+        draft = self.prepare_preview(work)
+        self.invoke('preview', 'register', str(draft))
+        self.invoke('preview', 'accept', 'draft-v001')
+        final = self.root / 'fixture-final.mp4'
+        final.write_bytes(b'encoded')
+        self.invoke('finalize', str(final), '--qa-passed')
+        variant = work / 'variants/main'
+        paths = [variant / name for name in ('final/package.json', '.runtime/finalize.json', '.runtime/final-package.json')]
+        before = [path.read_bytes() for path in paths]
+        document = work / 'WORK.md'
+        document.write_text(document.read_text() + '\n- 作品简介: new description\n')
+        write_json = WORK_CLI.write_json
+
+        def fail_finalize_receipt(path, value):
+            if path == paths[1]:
+                raise OSError('receipt interrupted')
+            return write_json(path, value)
+
+        with (mock.patch.object(WORK_CLI, 'write_json', side_effect=fail_finalize_receipt),
+              self.assertRaisesRegex(OSError, 'receipt interrupted')):
+            WORK_CLI.write_final_package(work, variant, {})
+        self.assertEqual(before, [path.read_bytes() for path in paths])
+        self.assertFalse((variant / 'final/简介.md').exists())
+        new_package = WORK_CLI.write_final_package(work, variant, {})
+        for path in paths[1:]:
+            receipt = WORK_CLI.read_json(path)
+            self.assertEqual(new_package, receipt['package'])
+            self.assertEqual(WORK_CLI.file_sha256(paths[0]), receipt['package_sha256'])
+
+    def test_recovery_refuses_invalid_kind_target_and_preserves_edited_new_member(self):
+        _, work = self.new_work()
+        variant = work / 'variants/main'
+        document = work / 'WORK.md'
+        document.write_text(document.read_text() + '\n- 封面：`new.png`\n')
+        (work / 'new.png').write_bytes(b'new cover')
+        journal = self.interrupt_package_before_commit(work, variant)
+        prepared = journal / 'prepared.json'
+        raw = WORK_CLI.read_json(prepared)
+        invalid = {**raw, 'files': {**raw['files'], 'final/final.mp4': False}}
+        _, invalid['temp_files'], invalid['temp_dirs'] = WORK_CLI._promotion_temp_plan(
+            raw['tx_id'], invalid['files'], kind='package_update')
+        WORK_CLI.write_json(prepared, invalid)
+        with self.assertRaisesRegex(WORK_CLI.HarnessError, 'fixed targets'):
+            WORK_CLI.recover_final_promotion(variant)
+        self.assertFalse((journal / 'restored.json').exists())
+        WORK_CLI.write_json(prepared, raw)
+        target = variant / 'final/new.png'
+        target.write_bytes(b'user edit')
+        with self.assertRaisesRegex(WORK_CLI.HarnessError, 'New Final member differs'):
+            WORK_CLI.recover_final_promotion(variant)
+        self.assertEqual(b'user edit', target.read_bytes())
+        self.assertFalse((journal / 'restored.json').exists())
+
+    def test_recovery_still_restores_legacy_v1_journal(self):
+        _, work = self.new_work()
+        variant = work / 'variants/main'
+        journal = variant / '.runtime/final-promotion'
+        old_files = {name: name == 'variant.yaml' for name in WORK_CLI.FINAL_PROMOTION_FILES}
+        before = (variant / 'variant.yaml').read_bytes()
+        journal.mkdir(parents=True)
+        (journal / 'variant.yaml').write_bytes(before)
+        WORK_CLI.write_json(journal / 'prepared.json', old_files)
+        (variant / 'variant.yaml').write_text('{}')
+        WORK_CLI.recover_final_promotion(variant)
+        self.assertEqual(before, (variant / 'variant.yaml').read_bytes())
+        self.assertTrue((journal / 'restored.json').is_file())
+
+
+    def test_shrinking_a_package_preserves_manually_edited_members(self):
+        _, work = self.new_work()
+        variant = work / 'variants/main'
+        doc = work / 'WORK.md'
+        header = doc.read_text()
+        doc.write_text(header + '\n- 封面：`cover.png`\n- 作品简介：old description\n')
+        (work / 'cover.png').write_bytes(b'old cover')
+        WORK_CLI.write_final_package(work, variant, {})
+        final = variant / 'final'
+        changes = {'cover.png': b'edited cover', '简介.md': b'edited description'}
+        for name, data in changes.items():
+            (final / name).write_bytes(data)
+        with self.assertRaisesRegex(WORK_CLI.HarnessError, 'name collision'):
+            WORK_CLI.write_final_package(work, variant, {})
+        doc.write_text(header)
+        package = WORK_CLI.write_final_package(work, variant, {})
+        self.assertEqual(['cover', 'description'], package['missing'])
+        self.assertEqual(changes, {name: (final / name).read_bytes() for name in changes})
+
+    def test_history_staging_link_is_rejected_before_restoring_interrupted_copy(self):
+        _, work = self.new_work()
+        variant = work / 'variants/main'
+        final = variant / 'final'
+        final.mkdir(exist_ok=True)
+        video = final / 'final.mp4'
+        video.write_bytes(b'old video')
+        staged = WORK_CLI.stage_delivery_package(work, variant, {})
+        fixed = WORK_CLI.V2_FIXED_FILES['finalize']['required']
+        staging = None
+
+        def interrupt_copy(source, target):
+            target.write_bytes(b'partial copy')
+            (target.parent / 'link').symlink_to(video)
+            raise OSError('history copy interrupted')
+
+        with mock.patch.object(WORK_CLI.shutil, 'copy2', side_effect=interrupt_copy):
+            with self.assertRaisesRegex(WORK_CLI.HarnessError, 'Linked Final promotion entry'):
+                with WORK_CLI._final_promotion(variant, staged, kind='finalize', fixed=fixed,
+                                               final_digest='a' * 64) as (_, dirs):
+                    staging = variant / dirs[0]
+                    WORK_CLI.preserve_final_history(final, staging_dir=staging)
+        self.assertIsNotNone(staging)
+        self.assertEqual(b'old video', video.read_bytes())
+        self.assertEqual(b'partial copy', (staging / 'final.mp4').read_bytes())
+        (staging / 'link').unlink()
+        WORK_CLI.recover_final_promotion(variant)
+        self.assertFalse(staging.exists())
+        self.assertEqual(b'old video', video.read_bytes())
 
 
 if __name__ == "__main__":

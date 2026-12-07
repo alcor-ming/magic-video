@@ -59,6 +59,19 @@ class DesignCatalogTest(unittest.TestCase):
         with self.assertRaisesRegex(designs.DesignError, "does not declare override field: bgm.enabled"):
             designs.resolve("stage-full", card=card, account={"bgm": {"enabled": True}})
 
+    def test_cover_mode_enum_and_cover_override_permission(self):
+        card = designs.require('stage-full')
+        self.assertNotIn('cover.mode', designs.defaults('stage-full'))
+        self.assertIn('cover.mode', designs.override_fields(card))
+        for mode in ('template', 'generated'):
+            result = designs.resolve('stage-full', account={'cover': {'mode': mode}})
+            self.assertEqual(mode, result['values']['cover.mode'])
+        for invalid in ('auto', 1, None):
+            with self.subTest(invalid=invalid), self.assertRaises(designs.DesignError):
+                designs.layer_values({'cover': {'mode': invalid}}, 'Fixture')
+        limited = {**card, 'fields': [field for field in card['fields'] if field != 'cover.enabled']}
+        self.assertNotIn('cover.mode', designs.override_fields(limited))
+
     def test_identity_version_and_declarations_are_separate_from_overrides(self):
         card = designs.get("stage-full")
         self.assertEqual({"id", "version", "compatibility"}, {"id", "version", "compatibility"} & set(card))
