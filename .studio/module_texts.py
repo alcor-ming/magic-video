@@ -11,6 +11,7 @@ from work_requests import safe
 
 CANVAS_SUFFIXES = {'.html', '.htm', '.js', '.mjs'}
 CANVAS_SOURCE = re.compile(r"<canvas\b|createElement\(\s*(['\"])canvas\1\s*\)|\bOffscreenCanvas\b", re.I)
+PAGE_SOURCE = re.compile(r'data-hf-page\b|\bdataset\s*\.\s*hfPage\b', re.I)
 FAILURE_LIMIT = 4000
 # Drafts registered by tools that apply the font closure and canvas rules record this in module_texts_rules.
 RULES = 2
@@ -51,7 +52,23 @@ def has_canvas_source(project):
     return False
 
 
-def needs_inventory(project, *, include_canvas=True):
+def has_page_font_scope(project):
+    project = Path(project)
+    lock = project / 'COMPONENT_LOCK.json'
+    if lock.is_file():
+        if any('page' in _module_asset(project, item)[1] for item in _components(lock)
+               if item.get('asset_kind') == 'module'):
+            return True
+    for path in sorted(project.rglob('*')):
+        if any(part in ('node_modules', '.runtime', 'runtime', 'vendor') for part in path.relative_to(project).parts):
+            continue
+        if path.suffix.lower() in CANVAS_SUFFIXES and not path.is_symlink() and path.is_file():
+            if PAGE_SOURCE.search(path.read_text(encoding='utf-8', errors='replace')):
+                return True
+    return False
+
+
+def needs_inventory(project, *, include_canvas=True, include_pages=True):
     """Font locks, module locks and (with include_canvas) canvas drawing all require an inventory."""
     project = Path(project)
     appearance = project / 'appearance-lock.json'
@@ -65,12 +82,17 @@ def needs_inventory(project, *, include_canvas=True):
             return True  # a damaged component lock is never "no modules"; collection reports the damage
         if any(item.get('asset_kind') == 'module' for item in components):
             return True
-    return include_canvas and has_canvas_source(project)
+    return (include_pages and has_page_font_scope(project)) or (include_canvas and has_canvas_source(project))
 
 
 def texts_version(project):
-    """Version 2 only for Drafts that the canvas condition alone brings under inventory."""
-    return 2 if needs_inventory(project) and not needs_inventory(project, include_canvas=False) else 1
+    """Page font checks use version 3; preserve the earlier canvas-only and default versions."""
+    try:
+        if has_page_font_scope(project):
+            return 3
+    except ValueError:
+        return 1  # Collection reports a damaged installation as an inventory failure.
+    return 2 if needs_inventory(project, include_pages=False) and not needs_inventory(project, include_canvas=False, include_pages=False) else 1
 
 
 def _failure_text(error):
@@ -153,6 +175,9 @@ def blocking_errors(inventory):
     dom = inventory.get('dom_fonts') or {}
     if dom.get('coverage') is False:
         errors.append({'kind': 'dom_font_coverage', 'missing': dom.get('missing', [])})
+    pages = inventory.get('page_fonts') or {}
+    if pages.get('coverage') is False:
+        errors.append({'kind': 'page_font_coverage', 'missing': pages.get('missing', [])})
     for item in inventory['items']:
         if not item.get('embedded'):
             continue
@@ -193,6 +218,7 @@ def diagnostics(items):
 MESSAGES = {
     'inventory_failed': 'Module text inventory failed',
     'inventory_incomplete': 'Embedded text inventory is incomplete',
+    'page_font_coverage': 'Page font closure does not cover visible page characters or page ownership',
     'dom_font_coverage': 'Card font closure does not cover text/caption characters',
     'embedded_scene_missing': 'Embedded text requires a Scene identity',
     'font_glyph_missing': 'Embedded text font closure does not cover actual characters',

@@ -60,9 +60,9 @@ export function createPlates(overlay, { fontFamily, sides = {}, mode = 'standalo
   }
   sheet.count++;
   let disposed = false;
-  const layer = document.createElement('div'); layer.className = 'pl-layer'; if (fontFamily) layer.style.fontFamily = /[,"']/.test(fontFamily) ? fontFamily : `"${fontFamily}", "Source Han Sans CN", sans-serif`;
+  const layer = doc.createElement('div'); layer.className = 'pl-layer'; if (fontFamily) layer.style.fontFamily = /[,"']/.test(fontFamily) ? fontFamily : `"${fontFamily}", "Source Han Sans CN", sans-serif`;
   const svgNS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNS, 'svg'); svg.setAttribute('class', 'pl-threads'); svg.setAttribute('width', 1920); svg.setAttribute('height', 1080);
+  const svg = doc.createElementNS(svgNS, 'svg'); svg.setAttribute('class', 'pl-threads'); svg.setAttribute('width', 1920); svg.setAttribute('height', 1080);
   layer.appendChild(svg); overlay.appendChild(layer);
 
   const sideColor = s => (s && sides[s] && sides[s].color) || NEUTRAL;
@@ -77,8 +77,8 @@ export function createPlates(overlay, { fontFamily, sides = {}, mode = 'standalo
   let spec = {};
 
   function mk(kind, id, cls, html, color, seed, clipC, extra = {}) {
-    const el = document.createElement('div'); el.className = `pl pl-${kind} ${cls || ''}`; el.dataset.id = id;
-    const body = document.createElement('div'); body.className = 'pl-body'; body.style.setProperty('--side', color); body.innerHTML = html; el.appendChild(body);
+    const el = doc.createElement('div'); el.className = `pl pl-${kind} ${cls || ''}`; el.dataset.id = id;
+    const body = doc.createElement('div'); body.className = 'pl-body'; body.style.setProperty('--side', color); body.innerHTML = html; el.appendChild(body);
     layer.appendChild(el);
     return { el, body, kind, id, color, seed, clipC, ...extra };
   }
@@ -126,8 +126,8 @@ export function createPlates(overlay, { fontFamily, sides = {}, mode = 'standalo
     }
     for (const it of items) {
       if (it.thread) {
-        it.line = document.createElementNS(svgNS, 'line'); it.line.setAttribute('class', 'pl-thread');
-        it.pin = document.createElementNS(svgNS, 'circle'); it.pin.setAttribute('class', 'pl-pin'); it.pin.setAttribute('r', 10); it.pin.style.setProperty('--c', it.color);
+        it.line = doc.createElementNS(svgNS, 'line'); it.line.setAttribute('class', 'pl-thread');
+        it.pin = doc.createElementNS(svgNS, 'circle'); it.pin.setAttribute('class', 'pl-pin'); it.pin.setAttribute('r', 10); it.pin.style.setProperty('--c', it.color);
         svg.appendChild(it.line); svg.appendChild(it.pin);
       }
     }
@@ -136,9 +136,10 @@ export function createPlates(overlay, { fontFamily, sides = {}, mode = 'standalo
   let measured = false;
   function finalize() {
     if (measured) return true;
-    if (!sheet.link.sheet) return false;
-    for (const it of dates) measure(it);
-    for (const it of items) measure(it);
+    if (!sheet.link.sheet || !layer.isConnected || !layer.getClientRects().length) return false;
+    const entries = [...dates, ...items];
+    for (const it of entries) measure(it);
+    if (entries.some(it => it.w === 0 || it.h === 0)) return false;
     // 角落静态堆叠：同角落、时间有交叠的按载入顺序依次叠开
     const dateH = dates.length ? Math.max(...dates.map(d => d.h)) : 0;
     const topStart = dates.length ? DATE_POS.y + dateH + 24 : BOUNDS.y0;

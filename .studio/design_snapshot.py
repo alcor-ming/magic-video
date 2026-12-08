@@ -167,6 +167,7 @@ def stage(identity: str, *, root=None, config=None) -> dict:
         raise designs.DesignError(f'{identity!r} is a material card')
     for ref in card.get('references', []):
         owner, asset = designs._parse_reference(ref)
+        designs.assert_reference_direction(identity, owner, root=root, config=config)
         owner_path = designs.card_path(owner) if root is None and config is None else designs.card_path(owner, root, config)
         validate_review_path(owner_path)
         origin = scoped_path(owner_path, 'assets/' + asset)
