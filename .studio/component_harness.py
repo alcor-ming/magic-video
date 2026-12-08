@@ -1082,10 +1082,81 @@ def _old_vendor_references(project: Path, old_paths: list[Path]) -> dict[Path, l
     return {path: sorted(names) for path, names in found.items()}
 
 
+def _publish_staged_changes(project, staging, changes):
+    undo = []
+    created = []
+    keep_staging = False
+    try:
+        for target, payload in changes:
+            if target.exists():
+                backup = staging / f"backup-{len(undo)}"
+                os.replace(target, backup)
+                undo.append((backup, target))
+            if payload is not None:
+                for parent in reversed(target.parents):
+                    if parent.is_relative_to(project) and not parent.exists():
+                        parent.mkdir()
+                        created.append(parent)
+                os.replace(payload, target)
+                undo.append((target, payload))
+    except Exception:
+        try:
+            for source, target in reversed(undo):
+                os.replace(source, target)
+            for directory in reversed(created):
+                directory.rmdir()
+        except OSError as rollback_error:
+            keep_staging = True
+            raise ComponentError(f"Component rollback failed; backups at {staging}") from rollback_error
+        raise
+    finally:
+        if not keep_staging:
+            shutil.rmtree(staging)
+
+
+@contextmanager
+def _stage_install(project, extra_writes):
+    from work_requests import safe
+
+    staging = Path(tempfile.mkdtemp(prefix=".component-install-", dir=project))
+    changes = []
+    try:
+        yield staging, changes
+        targets = {target for target, _ in changes}
+        for index, (target, data) in enumerate(extra_writes or ()):
+            if not target.is_relative_to(project) or target == project:
+                raise ComponentError(f"Installation write escapes project: {target}")
+            safe(project, target.relative_to(project).as_posix())
+            if (any(target.is_relative_to(other) or other.is_relative_to(target) for other in targets)
+                    or target.exists() and (not target.is_file() or target.stat().st_nlink > 1)):
+                raise ComponentError(f"Invalid installation write target: {target}")
+            payload = staging / f"extra-{index}"
+            payload.write_bytes(data)
+            changes.append((target, payload))
+            targets.add(target)
+    except Exception:
+        shutil.rmtree(staging)
+        raise
+    _publish_staged_changes(project, staging, changes)
+
+
+def _stage_vendor(release_directory, release, vendor_path, staging, changes, allow_unapproved):
+    exists = vendor_path.exists()
+    copy = vendor_path if exists else staging / "vendor"
+    if not exists:
+        shutil.copytree(release_directory, copy)
+    installed = validate_component_release(copy, expected_ref=release["component_ref"], allow_unapproved=allow_unapproved)
+    if installed["package_sha256"] != release["package_sha256"] or not _same_tree(release_directory, copy):
+        raise ComponentError(f"Vendor copy differs from the release: {vendor_path}")
+    if not exists:
+        changes.append((vendor_path, copy))
+    return copy
+
+
 def _replace_card_asset(release_directory: Path, release: dict[str, Any], project: Path, vendor_path: Path,
                         lock_path: Path, lock: dict[str, Any], components: list[dict[str, Any]],
                         old_records: list[dict[str, Any]], binding_rel: str, binding_data: dict[str, Any],
-                        *, allow_unapproved: bool, record_fields: dict[str, Any]) -> dict[str, Any]:
+                        *, allow_unapproved: bool, record_fields: dict[str, Any], extra_writes=None) -> dict[str, Any]:
     from work_requests import safe
 
     old_paths = []
@@ -1134,24 +1205,8 @@ def _replace_card_asset(release_directory: Path, release: dict[str, Any], projec
     for item, path in zip(replaced, old_paths):
         item["referenced_by"] = references[path]
 
-    install_vendor = not vendor_path.exists()
-    if not install_vendor:
-        existing = validate_component_release(vendor_path, expected_ref=release["component_ref"], allow_unapproved=allow_unapproved)
-        if existing["package_sha256"] != release["package_sha256"] or not _same_tree(release_directory, vendor_path):
-            raise ComponentError(f"Existing vendor copy differs: {vendor_path}")
-
-    staging = Path(tempfile.mkdtemp(prefix=".component-replacement-", dir=project))
-    keep_staging = False
-    try:
-        changes: list[tuple[Path, Path | None]] = []
-        vendor_copy = vendor_path
-        if install_vendor:
-            vendor_copy = staging / "vendor"
-            shutil.copytree(release_directory, vendor_copy)
-            installed = validate_component_release(vendor_copy, expected_ref=release["component_ref"], allow_unapproved=allow_unapproved)
-            if installed["package_sha256"] != release["package_sha256"] or not _same_tree(release_directory, vendor_copy):
-                raise ComponentError("Vendor copy changed during installation")
-            changes.append((vendor_path, vendor_copy))
+    with _stage_install(project, extra_writes) as (staging, changes):
+        vendor_copy = _stage_vendor(release_directory, release, vendor_path, staging, changes, allow_unapproved)
 
         entries = []
         for index, (relative, path) in enumerate(binding_paths.items()):
@@ -1170,36 +1225,6 @@ def _replace_card_asset(release_directory: Path, release: dict[str, Any], projec
         changes.extend((path, None) for path in old_paths)
         changes.append((lock_path, staged_lock))
 
-        # Publish only after preflight and staging succeed. Keep the originals
-        # by rename so a failed publish can restore their bytes and metadata.
-        undo = []
-        created = []
-        try:
-            for target, payload in changes:
-                if target.exists():
-                    backup = staging / f"backup-{len(undo)}"
-                    os.replace(target, backup)
-                    undo.append((backup, target))
-                if payload is not None:
-                    for parent in reversed(target.parents):
-                        if parent.is_relative_to(project) and not parent.exists():
-                            parent.mkdir()
-                            created.append(parent)
-                    os.replace(payload, target)
-                    undo.append((target, payload))
-        except Exception:
-            try:
-                for source, target in reversed(undo):
-                    os.replace(source, target)
-                for directory in reversed(created):
-                    directory.rmdir()
-            except OSError as error:
-                keep_staging = True
-                raise ComponentError(f"Component replacement rollback failed; backups at {staging}") from error
-            raise
-    finally:
-        if not keep_staging:
-            shutil.rmtree(staging)
     return {"component": record, "lock_path": str(lock_path), "replaced": replaced}
 
 
@@ -1236,6 +1261,7 @@ def install_component(
     expected_ref: str | None = None,
     review_root: Path | None = None,
     acceptance: dict[str, Any] | None = None,
+    extra_writes: list[tuple[Path, bytes]] | None = None,
 ) -> dict[str, Any]:
     """Vendor one validated release, bind one Scene, and update the Lock."""
 
@@ -1254,6 +1280,7 @@ def install_component(
     project = Path(project)
     if project.is_symlink() or not project.is_dir():
         raise ComponentError(f"Work project is not a regular directory: {project}")
+    project = project.resolve()
     binding_data = _load_binding(binding)
     validate_binding(binding_data, release)
     surface_records = {} if generic else validate_surface_payloads(project, binding_data, release)
@@ -1263,6 +1290,8 @@ def install_component(
     package_id, version = parse_component_ref(release["component_ref"])
     vendor_path = project / _vendor_relative(package_id, version)
     lock_path = project / "COMPONENT_LOCK.json"
+    if target_binding == lock_path or target_binding.is_relative_to(vendor_path):
+        raise ComponentError(f"Invalid installation binding target: {target_binding}")
     from work_requests import safe
     for target in (target_binding, vendor_path, lock_path):
         safe(project, target.relative_to(project).as_posix())
@@ -1282,51 +1311,39 @@ def install_component(
                 fields["review"] = review_identity(review_root)
             return _replace_card_asset(Path(release_directory), release, project, vendor_path, lock_path, lock,
                                        components, old_records, binding_rel, binding_data,
-                                       allow_unapproved=allow_unapproved, record_fields=fields)
-    vendor_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if vendor_path.exists():
-        existing = validate_component_release(vendor_path, expected_ref=release["component_ref"], allow_unapproved=allow_unapproved)
-        if existing["package_sha256"] != release["package_sha256"] or not _same_tree(Path(release_directory), vendor_path):
-            raise ComponentError(f"Existing vendor copy differs: {vendor_path}")
-    else:
-        staging = vendor_path.parent / f".{vendor_path.name}.staging"
-        if staging.exists():
-            raise ComponentError(f"Refusing to reuse stale staging directory: {staging}")
-        shutil.copytree(release_directory, staging)
-        try:
-            installed = validate_component_release(staging, expected_ref=release["component_ref"], allow_unapproved=allow_unapproved)
-            if installed["package_sha256"] != release["package_sha256"] or not _same_tree(Path(release_directory), staging):
-                raise ComponentError("Vendor copy changed during installation")
-            os.replace(staging, vendor_path)
-        except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
-
+                                       allow_unapproved=allow_unapproved, record_fields=fields,
+                                        extra_writes=extra_writes)
     if target_binding.exists():
         existing_binding = _read_json(target_binding)
         validate_binding(existing_binding, release)
         if existing_binding != binding_data:
             raise ComponentError(f"Existing binding differs: {target_binding}")
-    else:
-        _atomic_json(target_binding, binding_data)
 
-    binding_entry = {
-        "path": target_binding.relative_to(project).as_posix(),
-        "sha256": file_sha256(target_binding),
-        "surfaces": [surface_records[surface_id] for surface_id in sorted(surface_records)],
-    }
-    record = _lock_record(release, project, [binding_entry], vendor_path)
-    if release.get("card_ref"):
-        record["card_ref"] = release["card_ref"]
-    if generic:
-        record["asset_kind"] = release["metadata"]["asset_type"]
-    if acceptance is not None:
-        record["acceptance"] = acceptance
-    if review_root is not None:
-        record["review"] = review_identity(review_root)
-    record = _merge_install_record(lock, components, record, generic=generic)
-    _atomic_json(lock_path, lock)
+    with _stage_install(project, extra_writes) as (staging, changes):
+        vendor_copy = _stage_vendor(Path(release_directory), release, vendor_path, staging, changes, allow_unapproved)
+        binding_copy = target_binding
+        if not target_binding.exists():
+            binding_copy = staging / "binding.json"
+            _atomic_json(binding_copy, binding_data)
+            changes.append((target_binding, binding_copy))
+        binding_entry = {
+            "path": binding_rel,
+            "sha256": file_sha256(binding_copy),
+            "surfaces": [surface_records[surface_id] for surface_id in sorted(surface_records)],
+        }
+        record = _lock_record(release, project, [binding_entry], vendor_path, vendor_copy=vendor_copy)
+        if card_ref:
+            record["card_ref"] = card_ref
+        if generic:
+            record["asset_kind"] = release["metadata"]["asset_type"]
+        if acceptance is not None:
+            record["acceptance"] = acceptance
+        if review_root is not None:
+            record["review"] = review_identity(review_root)
+        record = _merge_install_record(lock, components, record, generic=generic)
+        staged_lock = staging / lock_path.name
+        _atomic_json(staged_lock, lock)
+        changes.append((lock_path, staged_lock))
     return {"component": record, "lock_path": str(lock_path)}
 
 

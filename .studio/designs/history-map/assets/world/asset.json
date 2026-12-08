@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "world",
-  "version": 1,
+  "version": 2,
   "kind": "module",
   "entry": "index.js",
   "dependencies": [
@@ -19,6 +19,7 @@
     "textures/wood.webp",
     "util.js"
   ],
+  "runtime": {"versions": {"three": "0.160.0"}},
   "description": "可按绝对秒数求值的地图桌、模切纸片、镜头、灯光、雾、纸烟和画面粒子。",
   "rights": "Apache-2.0",
   "asset_layer": "building-block"

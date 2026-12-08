@@ -368,6 +368,13 @@ def _locate(root=None, config=None) -> tuple:
     return located, problems
 
 
+def assert_reference_direction(card_id, target_card_id, *, root=None, config=None, sources=None):
+    if sources is None:
+        sources, _ = _locate(root, config)
+    if sources.get(card_id, (None, None))[1] == "builtin" and sources.get(target_card_id, (None, None))[1] == "user":
+        raise DesignError(f"Built-in card {card_id!r} cannot reference user card {target_card_id!r}")
+
+
 def _located(root=None, config=None) -> dict:
     located, problems = _locate(root, config)
     if problems:
@@ -433,6 +440,26 @@ def card_asset_path(card, asset, root=None, config=None) -> Path:
     """Absolute directory of one in-card asset, refusing traversal and links."""
     base = assets_dir(card, root, config)
     return _safe_child(base, _check_asset_id(asset))
+
+
+def effective_three_specs(card, *, root=None, config=None, frozen_dir=None) -> list[str]:
+    specs = [(card.get("runtime") or {}).get("three")]
+    for ref in card.get("references", []):
+        owner, asset = _parse_reference(ref)
+        if frozen_dir is None:
+            assert_reference_direction(card["id"], owner, root=root, config=config)
+            directory = card_asset_path(owner, asset, root, config)
+        else:
+            directory = _safe_child(frozen_dir, "references/" + ref)
+        try:
+            metadata = json.loads(_safe_child(directory, "asset.json").read_text(encoding="utf-8"))
+            versions = metadata.get("runtime", {}).get("versions", {})
+            if not isinstance(versions, dict) or any(not isinstance(spec, str) or not spec.strip() for spec in versions.values()):
+                raise ValueError("Invalid asset runtime versions")
+        except (OSError, ValueError, AttributeError) as error:
+            raise DesignError(f"Cannot read runtime for {ref}: {error}") from error
+        specs.append(versions.get("three"))
+    return list(dict.fromkeys(spec for spec in specs if spec is not None))
 
 
 def _safe_child(base: Path, name: str) -> Path:
@@ -1235,6 +1262,7 @@ def _validate_one(name, card, found, root, config, runtime_root, tracked_root=No
             errors.append(f"{name}.{ref}: source card {source_card!r} is not installed")
             continue
         try:
+            assert_reference_direction(name, source_card, root=root, config=config)
             directory = card_asset_path(source_card, source_asset, root, config)
         except DesignError as exc:
             references[ref] = {"target": target, "status": "broken", "error": str(exc)}
@@ -1245,6 +1273,15 @@ def _validate_one(name, card, found, root, config, runtime_root, tracked_root=No
             errors.append(f"{name}.{ref}: asset is missing")
             continue
         contract_errors, contract_warnings = _asset_contract_errors(directory)
+        if not contract_errors:
+            try:
+                specs = effective_three_specs({"id": name, "references": [ref]}, root=root, config=config)
+                version = host_three(root) if specs else None
+                for spec in specs:
+                    if not version_satisfies(version, spec):
+                        contract_errors.append(f"three {spec} is not satisfied by host {version}")
+            except DesignError as error:
+                contract_errors.append(str(error))
         errors.extend(f"{name}.{ref}: {message}" for message in contract_errors)
         warnings.extend(f"{name}.{ref}: {message}" for message in contract_warnings)
         status = "broken" if contract_errors else "unverified" if contract_warnings else "ok"

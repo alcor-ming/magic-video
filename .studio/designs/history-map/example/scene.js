@@ -8,9 +8,9 @@ const query = new URLSearchParams(location.search);
 const mode = query.get('mode') === 'standalone' ? 'standalone' : 'page';
 let film, timeline, disposed = false;
 const clock = { seconds: 0 };
-const textSource = () => film?.world?.texts() || [];
-const textSources = window.__hfTextSources ||= [];
-textSources.push(textSource);
+const textSource = () => film?.texts() || [];
+const textSources = (window.__hfTextSources ??= new Set());
+textSources.add(textSource);
 
 async function seek(time) {
   await ready;
@@ -27,7 +27,7 @@ function dispose() {
   if (disposed) return;
   disposed = true;
   window.removeEventListener('hf-seek', handleSeek);
-  textSources.splice(textSources.indexOf(textSource), 1);
+  textSources.delete(textSource);
   if (timeline) {
     timeline.kill();
     delete window.__timelines[id];

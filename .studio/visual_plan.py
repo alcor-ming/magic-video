@@ -817,7 +817,7 @@ def rollback_scan(root, config=None):
         if purpose[1] != 'draft':
             return
         version = metadata.get('module_texts_version')
-        if version == 2:
+        if isinstance(version, int) and version >= 2:
             result['module_texts_v2'].append({'path': str(preview), **at})
         if (version in (None, 1) and metadata.get('module_texts_rules') != module_texts.RULES
                 and preview.name != state.get('accepted_preview') and snapshot.is_dir()):

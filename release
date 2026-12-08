@@ -749,6 +749,12 @@ def validate_distribution(staging: Path, personal_cards=()) -> None:
     actual = {p.parent.name for p in (staging / '.studio/designs').glob('*/design.json')}
     if actual != expected:
         raise ReleaseError(f'Incomplete package design catalog: expected {sorted(expected)}, got {sorted(actual)}')
+    for card in scopes['public_cards']:
+        manifest = staging / '.studio/designs' / card / 'design.json'
+        references = json.loads(manifest.read_text(encoding='utf-8')).get('references', [])
+        for ref in references:
+            if not isinstance(ref, str) or ref.partition('/')[0] not in scopes['public_cards']:
+                raise ReleaseError(f'Public card {card} references a non-public card: {ref}')
     prefixes = tuple(scopes['personal_prefixes'])
     personal_files = set(scopes['personal_files'])
     for path in staging.rglob('*'):

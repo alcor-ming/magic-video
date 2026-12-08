@@ -104,6 +104,27 @@ def _declaration(directory, metadata):
     return validate_declaration(payload, metadata, directory, check_defaults=True)
 
 
+def _validate_font(font, metadata, directory, *, local_font=False):
+    _fields(font, {"family", "path", "license", "style", "weight"}, {"family", "path", "license"}, "font")
+    if not isinstance(font["family"], str) or not font["family"].strip():
+        raise COMPONENT.ComponentError("Font requires a family")
+    if font.get("style", "normal") not in ("normal", "italic", "oblique"):
+        raise COMPONENT.ComponentError("Font style must be normal, italic or oblique")
+    weight = font.get("weight", "normal")
+    if not (type(weight) is int and 1 <= weight <= 1000):
+        if not isinstance(weight, str) or not re.fullmatch(r"normal|bold|[1-9][0-9]{0,3}(?: [1-9][0-9]{0,3})?", weight):
+            raise COMPONENT.ComponentError("Invalid font weight or variable weight range")
+        if weight not in ("normal", "bold"):
+            weights = list(map(int, weight.split()))
+            if max(weights) > 1000 or weights != sorted(weights):
+                raise COMPONENT.ComponentError("Invalid font weight or variable weight range")
+    if local_font and Path(_relative(directory, font['path'])).suffix.lower() not in {'.ttf', '.otf', '.woff', '.woff2'}:
+        raise COMPONENT.ComponentError("Unsupported page font file suffix")
+    for key in ("path", "license"):
+        if _relative(directory, font[key]) not in metadata.get("dependencies", []):
+            raise COMPONENT.ComponentError("Font files and license must be declared dependencies")
+
+
 def validate_declaration(payload, metadata, directory, *, check_defaults=False):
     """Validate both package defaults and resolved, explicitly overridden declarations."""
     kind = metadata["kind"]
@@ -117,22 +138,7 @@ def validate_declaration(payload, metadata, directory, *, check_defaults=False):
         if not isinstance(fonts, list):
             raise COMPONENT.ComponentError("Theme fonts must be an array")
         for font in fonts:
-            _fields(font, {"family", "path", "license", "style", "weight"}, {"family", "path", "license"}, "Theme font")
-            if not isinstance(font["family"], str) or not font["family"].strip():
-                raise COMPONENT.ComponentError("Font requires a family")
-            if font.get("style", "normal") not in ("normal", "italic", "oblique"):
-                raise COMPONENT.ComponentError("Font style must be normal, italic or oblique")
-            weight = font.get("weight", "normal")
-            if not (type(weight) is int and 1 <= weight <= 1000):
-                if not isinstance(weight, str) or not re.fullmatch(r"normal|bold|[1-9][0-9]{0,3}(?: [1-9][0-9]{0,3})?", weight):
-                    raise COMPONENT.ComponentError("Invalid font weight or variable weight range")
-                if weight not in ("normal", "bold"):
-                    weights = list(map(int, weight.split()))
-                    if max(weights) > 1000 or weights != sorted(weights):
-                        raise COMPONENT.ComponentError("Invalid font weight or variable weight range")
-            for key in ("path", "license"):
-                if _relative(directory, font[key]) not in metadata.get("dependencies", []):
-                    raise COMPONENT.ComponentError("Font files and license must be declared dependencies")
+            _validate_font(font, metadata, directory)
     elif kind == "background":
         _fields(payload, {"renderer", "parameters", "readability", "entry"}, {"renderer", "parameters"}, "Background")
         if payload["renderer"] not in ("solid", "transparent", "module"):
@@ -361,7 +367,7 @@ def _audio_role(metadata):
 def _schema2(directory, metadata):
     _fields(metadata, {"schema_version", "id", "version", "kind", "entry", "contract_version", "parameters",
                       "compatibility", "dependencies", "asset_dependencies", "runtime", "usage", "example", "license",
-                      "files", "description", "source_url", "rights", "purpose", "tags", "hit_offset", "hit_offset_estimated", "asset_layer", "broll", "text_ownership",
+                      "files", "description", "source_url", "rights", "purpose", "tags", "hit_offset", "hit_offset_estimated", "asset_layer", "broll", "page", "text_ownership",
                       "audio_role"},
             {"contract_version", "parameters", "compatibility"}, "schema 2 manifest")
     if "audio_role" in metadata:
@@ -410,6 +416,35 @@ def _check_name(name):
             or any(ord(char) < 32 or char in '<>:"\\|?*' for char in name)
             or DEVICE.match(name) or name.casefold() in PRIVATE_NAMES | PRIVATE_FILES):
         raise COMPONENT.ComponentError(f"Unsafe or private asset path: {name!r}")
+
+
+def validate_page(metadata, directory):
+    if "page" not in metadata:
+        return
+    if metadata.get("kind") != "module":
+        raise COMPONENT.ComponentError("Only module assets may declare page")
+    page = metadata["page"]
+    required = {"surface", "texture_frame", "appearance_isolation"}
+    _fields(page, required | {"width", "height", "safe_zone", "guide", "fonts"}, required, "page")
+    if (page["surface"] not in ("2d", "webgl", "dom", "composite")
+            or page["texture_frame"] not in ("full", "none")
+            or page["appearance_isolation"] not in ("self-contained", "host-font")):
+        raise COMPONENT.ComponentError("Invalid page surface, texture_frame or appearance_isolation")
+    width, height = page.get("width", 1920), page.get("height", 1080)
+    if any(type(size) is not int or size <= 0 for size in (width, height)):
+        raise COMPONENT.ComponentError("Page width and height must be positive integers")
+    zone = page.get("safe_zone", [120, 110, 1800, 800])
+    if (not isinstance(zone, list) or len(zone) != 4
+            or any(type(n) not in {int, float} or not math.isfinite(n) for n in zone)
+            or not (0 <= zone[0] < zone[2] <= width and 0 <= zone[1] < zone[3] <= height)):
+        raise COMPONENT.ComponentError("Page safe_zone must be a rectangle within the page")
+    if "guide" in page and Path(_relative(directory, page["guide"])).suffix.lower() != ".md":
+        raise COMPONENT.ComponentError("Page guide must be a local Markdown file")
+    fonts = page.get("fonts", [])
+    if not isinstance(fonts, list):
+        raise COMPONENT.ComponentError("Page fonts must be an array")
+    for font in fonts:
+        _validate_font(font, metadata, directory, local_font=True)
 
 
 def validate_broll(metadata):
@@ -641,11 +676,18 @@ def _inputs(directory):
     runtime = metadata.get("runtime", {})
     if not isinstance(runtime, dict) or not isinstance(runtime.get("versions", {}), dict):
         raise COMPONENT.ComponentError("Asset runtime and runtime.versions must be objects")
+    if any(not isinstance(value, str) or not value.strip()
+           for pair in runtime.get("versions", {}).items() for value in pair):
+        raise COMPONENT.ComponentError("Asset runtime version names and specs must be nonempty strings")
     seeds = {"asset.json", entry}
     dependencies = metadata.get("dependencies", [])
     if not isinstance(dependencies, list):
         raise COMPONENT.ComponentError("Asset dependencies must be a list of local files")
     seeds.update(_relative(directory, item) for item in dependencies)
+    validate_page(metadata, directory)
+    guide = metadata.get("page", {}).get("guide")
+    if guide is not None:
+        seeds.add(guide)
     for key in ("usage", "example", "license"):
         if key in metadata:
             seeds.add(_relative(directory, metadata[key]))

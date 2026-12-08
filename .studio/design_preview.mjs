@@ -4,6 +4,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
 import {actualCharacters, coveredCharacters} from './font_cmap.mjs';
 assert(process.env.HYPERFRAMES_CLI, 'Runtime is not configured: HYPERFRAMES_CLI');
 // The host ships only the runtime's puppeteer-core; .studio/parser is a development toolchain.
@@ -77,9 +80,11 @@ try {
   };
   await load();
   const duration = await page.evaluate(() => window.__example.duration);
+  let hasPages = false;
   for (const time of [duration * .15, duration * .52, duration * .7, duration * .9, duration - .1]) {
     await load();
     await seek(time);
+    hasPages ||= await page.evaluate(() => !!document.querySelector('[data-hf-page]'));
     const directState = await state();
     const direct = await screenshot();
     await seek(duration - .01); await seek(time);
@@ -96,6 +101,23 @@ try {
     const file = 'frame-' + time.toFixed(2) + '.png';
     await fs.writeFile(path.join(output, file), direct);
     seeks.push({time, sha256: hash(direct), file});
+  }
+  if (hasPages) {
+    const temporary = await fs.mkdtemp(path.join(output, '.page-inventory-'));
+    try {
+      const request = path.join(temporary, 'request.json');
+      await fs.writeFile(request, JSON.stringify({project: directory, width: lock.width, height: lock.height,
+        scenes: seeks.map(({time}) => ({start: time, duration: .001}))}));
+      const script = fileURLToPath(new URL('./text_inventory.mjs', import.meta.url));
+      const {stdout} = await promisify(execFile)(process.execPath, [script, request], {timeout: 120_000});
+      const inventory = JSON.parse(stdout);
+      assert(inventory.complete && inventory.page_fonts?.coverage !== false,
+        'Page font coverage: ' + JSON.stringify(inventory.page_fonts?.missing));
+      assert(inventory.dom_fonts?.coverage !== false && inventory.items.every(item => !item.embedded || item.font_coverage),
+        'Host and embedded font coverage: ' + JSON.stringify(inventory.dom_fonts?.missing));
+    } finally {
+      await fs.rm(temporary, {recursive: true, force: true});
+    }
   }
   await page.evaluate(async () => {
     for (const source of window.__hfTextSources || []) for (const item of source()) {
@@ -117,7 +139,7 @@ try {
     glyphs += fonts.reduce((sum, font) => sum + font.glyphCount, 0);
   }
   assert(glyphs > 0);
-  if (lock.card_fonts) {
+  if (lock.card_fonts && !hasPages) {
     const text = await page.evaluate(() => document.body.innerText + [...(window.__hfTextSources || [])].flatMap(source => source()).map(item => item.text).join(''));
     const characters = actualCharacters(text), covered = new Set();
     for (const font of lock.card_fonts.fonts) {

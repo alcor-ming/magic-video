@@ -88,6 +88,20 @@ v3 的缓动增加 back-out 与固定采样 spring；normal 可选整数 hold_fp
 
 账号外观可完整指定 Theme/Background；跨账号的风格叠加只指定 background、省略 theme。后者保留账号 Theme，前者覆盖，沿用当前解析合并规则，不新增资产 kind。
 
+### 跨卡供页资产
+
+schema 1 或 2 的 `module` 可声明 `page`。必填 `surface`（`2d`、`webgl`、`dom` 或 `composite`）、`texture_frame`（`full` 或 `none`）及 `appearance_isolation`（`self-contained` 或 `host-font`）。`width`、`height` 为正整数，默认 1920×1080。`safe_zone` 为页内 `[x0,y0,x1,y1]`，默认 `[120,110,1800,800]`。
+
+`page.guide` 为资产内 Markdown 文件，会自动加入安装闭包。`workflow stage plan|draft` 随 `referenced_page_guides` 和 `read_files` 交付。已有冻结收据时，先核验整份快照和指南摘要。`component list` 和 `component interface` 展示 `page` 声明，后者附使用指南。
+
+`page.fonts` 可声明本页字库，每项必填 `family`、`path`、`license`，可选 `style` 和 `weight`，取值同 Theme。字体文件后缀为 `.ttf`、`.otf`、`.woff` 或 `.woff2`，许可可用 `LICENSE`、`.txt` 或 `.md` 等常规文本文件。字体与许可均须列入 `dependencies`。`self-contained` 只准用本页声明的字体，空字体集的页面只显示无字画面。`host-font` 可另用宿主字体闭包。两种模式均逐页检查实际字形、来源和字符覆盖。
+
+用户卡可以在 `references` 引用公开内置卡的资产。公开或内置卡的来源须位于公开或内置卡集合。校验、冻结、资产发现与发布包均执行引用方向检查。
+
+引用资产的 `runtime.versions.three` 与卡片 `runtime.three` 一起按宿主锁校验。新建、重选和在线 `variant design-update` 会物化相同的 `runtime/three.min.js` 并更新 `snapshot_dependencies`。`component install` 将上述运行时文件和配置与 vendor、Binding 及 Lock 一起提交。已有冻结 Variant 可通过 `variant design-update --repair-runtime` 从已核验收据读取版本约束并离线补齐工程运行时，Plan 修订和确认保持有效。
+
+直接安装入口和作品定制页的挂载与取帧合同见 [运行时接口](runtime-interfaces.md#跨卡供页)。
+
 ### 动效 B-roll 镜头模块
 
 可选 `broll` 块及挂载示例见 [创作合同](broll-assets.md)。资产校验检查角色、时长、timing、插槽/参数、各画幅安全区与完整 usage/examples；无 broll 的 module 不变。`component list --broll-role hook|concept|transition` 与 `--tag` 组合筛选，`component interface` 展示完整 broll。插槽由 Scene 源码传入，不改变 Binding schema 3、不新增 Plan 解析字段。

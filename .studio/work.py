@@ -1433,33 +1433,52 @@ def write_variant(path: Path, data: dict[str, Any]) -> None:
     write_json(path / "variant.yaml", data)
 
 
-def materialize_design_three(root: Path, project: Path, card: dict) -> None:
-    spec = (card.get('runtime') or {}).get('three')
-    if not spec:
-        return
+def plan_design_three(root, project, card, *, frozen_dir=None, extra_specs=()):
+    specs = [*designs.effective_three_specs(card, frozen_dir=frozen_dir), *extra_specs]
+    if not specs:
+        return None
     from design_examples import sha256, three_runtime
 
-    entry, source = three_runtime(spec, root)
+    resolved = [three_runtime(spec, root) for spec in dict.fromkeys(specs)]
+    entry, source = resolved[0]
     relative = entry['target']
     target = storage.scoped_path(project, relative)
     config_path = storage.scoped_path(project, 'project-config.json')
     config = read_json(config_path) if config_path.exists() else {}
-    dependencies = config.get('snapshot_dependencies', []) if isinstance(config, dict) else None
+    dependencies = config.get('snapshot_dependencies', [])
     if not isinstance(dependencies, list) or not all(isinstance(item, str) for item in dependencies):
         raise HarnessError('snapshot_dependencies must be a list of local files')
-    if target.exists():
-        if not target.is_file() or sha256(target) != entry['sha256']:
-            raise HarnessError(f'Project runtime differs from host: {relative}')
-    else:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='.three-', dir=target.parent) as temporary:
-            staged = Path(temporary) / target.name
-            shutil.copyfile(source, staged)
-            if sha256(staged) != entry['sha256']:
-                raise HarnessError('Host runtime changed while copying')
-            staged.replace(target)
-    if relative not in dependencies:
-        write_json(config_path, {**config, 'snapshot_dependencies': [*dependencies, relative]})
+    write_runtime = not target.exists()
+    if not write_runtime and (not target.is_file() or sha256(target) != entry['sha256']):
+        raise HarnessError(f'Project runtime differs from host: {relative}')
+    write_config = relative not in dependencies
+    next_config = {**config, 'snapshot_dependencies': [*dependencies, relative]} if write_config else config
+    return {'entry': entry, 'source': source, 'target': target, 'write_runtime': write_runtime,
+            'config_path': config_path, 'next_config': next_config, 'write_config': write_config}
+
+
+def _design_three_writes(plan):
+    writes = []
+    if plan is None:
+        return writes
+    if plan['write_runtime']:
+        data = plan['source'].read_bytes()
+        if hashlib.sha256(data).hexdigest() != plan['entry']['sha256']:
+            raise HarnessError('Host runtime changed while copying')
+        writes.append((plan['target'], data))
+    if plan['write_config']:
+        data = json.dumps(plan['next_config'], ensure_ascii=False, indent=2) + '\n'
+        writes.append((plan['config_path'], data.encode('utf-8')))
+    return writes
+
+
+def apply_design_three(plan):
+    for target, data in _design_three_writes(plan):
+        atomic_write(target, data)
+
+
+def materialize_design_three(root, project, card, *, frozen_dir=None):
+    apply_design_three(plan_design_three(root, project, card, frozen_dir=frozen_dir))
 
 
 def create_video_variant(
@@ -2278,12 +2297,19 @@ def command_variant_design_update(root, args):
     old = state.get('design_files')
     if not old:
         raise HarnessError('This Variant has no frozen card files; legacy snapshots remain unchanged')
+    if args.repair_runtime:
+        frozen_dir = storage.scoped_path(variant, old['path'])
+        design_snapshot.verify(frozen_dir, old)
+        materialize_design_three(root, variant / 'project', old['design'], frozen_dir=frozen_dir)
+        print_result(root, args, {'variant': variant.name, 'runtime_repaired': True})
+        return
     staged = design_snapshot.stage(state['design'])
     changes = design_snapshot.diff_receipts(old, staged['receipt'])
     preview = None
     if staged['digest'] == design_snapshot.receipt_digest(old):
-        design_snapshot.verify(storage.scoped_path(variant, old['path']), old)
-        materialize_design_three(root, variant / 'project', old['design'])
+        frozen_dir = storage.scoped_path(variant, old['path'])
+        design_snapshot.verify(frozen_dir, old)
+        materialize_design_three(root, variant / 'project', old['design'], frozen_dir=frozen_dir)
     else:
         receipt = design_snapshot.freeze_staged(variant, staged)
         adopt_card_files(state, receipt)
@@ -2306,7 +2332,8 @@ def command_variant_design_update(root, args):
                     metadata['status'] = 'draft'
                 metadata.pop('visual_plan', None)
                 updated_plan = '---\n' + json.dumps(metadata, ensure_ascii=False) + '\n---\n' + frontmatter_body(text)
-        materialize_design_three(root, variant / 'project', receipt['design'])
+        materialize_design_three(root, variant / 'project', receipt['design'],
+                                 frozen_dir=storage.scoped_path(variant, receipt['path']))
         if updated_plan is not None:
             atomic_write(plan_path, updated_plan)
         try:
@@ -2666,8 +2693,13 @@ def command_component_install(root: Path, args: argparse.Namespace) -> None:
                 data = json.loads(binding.read_text(encoding="utf-8"))
                 if data.get("component_ref") == card_ref:
                     data["component_ref"] = release["component_ref"]
-                result = install_component(frozen, project, data, binding_path=args.destination_binding,
-                                           expected_ref=release["component_ref"])
+                three_spec = release['metadata'].get('runtime', {}).get('versions', {}).get('three')
+                three_plan = plan_design_three(root, project, {}, extra_specs=(three_spec,) if three_spec else ())
+                try:
+                    result = install_component(frozen, project, data, binding_path=args.destination_binding,
+                                               expected_ref=release['component_ref'], extra_writes=_design_three_writes(three_plan))
+                except OSError as error:
+                    raise HarnessError(f'Component publish failed: {error}') from error
         else:
             result = install_component(source, project, binding, binding_path=args.destination_binding,
                                        expected_ref=args.component_ref, acceptance=acceptance)
@@ -3369,6 +3401,8 @@ def command_preview_register(root: Path, args: argparse.Namespace) -> None:
             if module_texts.needs_inventory(staging / 'source-snapshot'):
                 inventory = module_texts.collect(staging / 'source-snapshot',
                     scenes or scene_projection(project, plan_text), state.get('appearance_lock') or {})
+                if inventory.get('page_fonts') is not None:
+                    metadata['module_texts_version'] = 3
                 write_json(staging / 'module-texts.json', inventory)
                 metadata['module_texts_sha256'] = file_sha256(staging / 'module-texts.json')
                 metadata['embedded_text_scenes'] = sorted({item['scene'] for item in inventory['items'] if item.get('embedded')})
@@ -3576,12 +3610,14 @@ def draft_acceptance_check(root: Path, args: argparse.Namespace, variant: Path, 
     version, rules = metadata.get('module_texts_version'), metadata.get('module_texts_rules')
     if rules not in (None, module_texts.RULES):
         raise HarnessError(f'Unsupported module_texts_rules {rules!r}; use a newer tool')
-    if version not in ((None, 1) if rules is None else (1, 2)):
+    if version not in ((None, 1) if rules is None else (1, 2, 3)):
         raise HarnessError(f'Unsupported module_texts_version {version!r}; use a newer tool')
     try:
         # Registered before the font closure and canvas rules: accept only if those rules need no inventory.
-        stale = rules is None and module_texts.needs_inventory(snapshot)
-        needed = rules is not None and module_texts.needs_inventory(snapshot, include_canvas=version == 2)
+        page_scope = module_texts.has_page_font_scope(snapshot)
+        stale = (rules is None and module_texts.needs_inventory(snapshot)) or (version != 3 and page_scope)
+        needed = rules is not None and (version == 3 or module_texts.needs_inventory(
+            snapshot, include_canvas=version >= 2, include_pages=version >= 3))
     except (OSError, ValueError) as error:
         raise HarnessError(str(error)) from error
     if stale:
@@ -3594,7 +3630,10 @@ def draft_acceptance_check(root: Path, args: argparse.Namespace, variant: Path, 
         if reuse_receipt and not confirmed and state.get('accepted_preview') == draft_id:
             confirmed = embedded_receipt_scenes(preview, metadata)
         try:
-            embedded_confirmations = module_texts.confirmation(read_json(inventory_path), confirmed,
+            inventory = read_json(inventory_path)
+            if version == 3 and not page_scope and inventory.get('page_fonts') is None:
+                raise HarnessError('Unsupported module_texts_version 3 without a page font scope')
+            embedded_confirmations = module_texts.confirmation(inventory, confirmed,
                                                                automatic=getattr(args, '_automatic', False))
         except ValueError as error:
             raise HarnessError(str(error)) from error
@@ -6373,7 +6412,9 @@ def command_workflow(root: Path, args: argparse.Namespace) -> None:
                       if rules_ref and rules_ref.get('exists') and rules_ref.get('path') else None)
         plan_path = variant / 'ANIMATION_PLAN.md' if variant is not None else None
 
-        read_items: list[str] = [stage_path(item) for item in report['files']]
+        read_items: list[str] = list(dict.fromkeys(stage_path(item) for item in report['files']))
+        if args.stage in ('plan', 'draft'):
+            report['files'] = read_items.copy()
         if args.stage == 'research':
             read_items.extend(['.studio/spec/creative.md', '.studio/spec/hyperframes-research.md'])
             if rules_path is not None:
@@ -6420,6 +6461,36 @@ def command_workflow(root: Path, args: argparse.Namespace) -> None:
                 read_items.append(stage_path(package_path))
             write_targets = []
 
+        if variant is not None and args.stage in ('plan', 'draft'):
+            receipt = state.get('design_files')
+            guides = []
+            if receipt:
+                frozen_root = storage.scoped_path(variant, receipt['path'])
+                design_snapshot.verify(frozen_root, receipt)
+                card = receipt['design']
+            if receipt or state.get('design_live'):
+                for ref in card.get('references', []):
+                    owner, asset = designs._parse_reference(ref)
+                    if receipt:
+                        directory = storage.scoped_path(frozen_root, 'references/' + ref)
+                    else:
+                        designs.assert_reference_direction(card['id'], owner)
+                        directory = designs.card_asset_path(owner, asset)
+                    metadata_path = storage.scoped_path(directory, 'asset.json')
+                    asset_metadata = read_json(metadata_path)
+                    page = asset_metadata.get('page', {})
+                    if not isinstance(page, dict):
+                        raise HarnessError(f'Invalid page declaration: {ref}')
+                    if 'guide' not in page:
+                        continue
+                    name = page['guide']
+                    guide = storage.scoped_path(directory, name)
+                    if (not guide.is_file() or (receipt and
+                            receipt['references'][ref].get(name) != file_sha256(guide))):
+                        raise HarnessError(f'Missing or changed page guide for {ref}: {name}')
+                    guides.append(stage_path(guide))
+            report['referenced_page_guides'] = guides
+            read_items.extend(guides)
         report['read_files'] = list(dict.fromkeys(read_items))
         report['active_skills'] = [
             name for name in workflow_config.stage_skills(args.stage)
@@ -6987,7 +7058,9 @@ def build_parser() -> argparse.ArgumentParser:
     variant_use = variant_commands.add_parser("use")
     variant_use.add_argument("variant_id")
     variant_use.set_defaults(handler=command_variant_use)
-    variant_commands.add_parser("design-update", help="Copy current card; preserve authored project assets").set_defaults(handler=command_variant_design_update)
+    design_update = variant_commands.add_parser("design-update", help="Copy current card; preserve authored project assets")
+    design_update.add_argument("--repair-runtime", action="store_true", help="Restore the runtime from verified frozen card requirements")
+    design_update.set_defaults(handler=command_variant_design_update)
     variant_commands.add_parser("list").set_defaults(handler=command_variant_list)
     variant_name = variant_commands.add_parser("name")
     variant_name.add_argument("name")

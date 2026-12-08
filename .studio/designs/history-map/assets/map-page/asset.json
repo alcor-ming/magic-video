@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "map-page",
+  "version": 1,
+  "kind": "module",
+  "contract_version": 1,
+  "parameters": {},
+  "compatibility": {"ratios": ["16:9"]},
+  "asset_layer": "scene-template",
+  "entry": "index.js",
+  "usage": "PAGE_GUIDE.md",
+  "dependencies": ["map-page.css", "PAGE_GUIDE.md"],
+  "runtime": {"versions": {"three": "0.160.0"}},
+  "rights": "Apache-2.0",
+  "description": "六秒历史地图桌。纸面地形、阵营图钉和镜头与中文 DOM 纸牌按同一时间定位。",
+  "page": {
+    "surface": "composite",
+    "width": 1920,
+    "height": 1080,
+    "texture_frame": "none",
+    "safe_zone": [120, 110, 1800, 800],
+    "appearance_isolation": "host-font",
+    "guide": "PAGE_GUIDE.md"
+  }
+}

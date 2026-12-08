@@ -1,0 +1,37 @@
+.hm-page-plates {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.hm-page-plate {
+  --hm-side: #795a43;
+  position: absolute;
+  inset: 0 auto auto 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 520px;
+  padding: 12px 27px 15px;
+  border: 1px solid #b79b6d;
+  border-left: 9px solid var(--hm-side);
+  color: #352820;
+  background: linear-gradient(162deg, #f6e7c2 8%, #e4cd9d 95%);
+  box-shadow: 1px 5px 13px #2d1b1570;
+  clip-path: polygon(0 4px, 9px 0, calc(100% - 8px) 1px, 100% 8px, 100% calc(100% - 6px), calc(100% - 4px) 100%, 5px calc(100% - 1px), 0 calc(100% - 7px));
+  font-size: 50px;
+  line-height: 1.16;
+  opacity: 0;
+}
+
+.hm-page-date {
+  --hm-side: #7c2b22;
+  max-width: 720px;
+  font-size: 76px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .015em;
+}
+
+.hm-page-action {
+  background: linear-gradient(165deg, #fff0c9, #e0c394);
+  border-top: 2px solid var(--hm-side);
+}

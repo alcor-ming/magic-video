@@ -1049,7 +1049,7 @@ def _card_asset_row(card_id, asset_id, asset_dir, report):
         "verification": "card asset field contract checked; not accepted",
     }
     row.update({key: metadata[key] for key in ("purpose", "tags", "entry", "compatibility",
-        "hit_offset", "hit_offset_estimated", "asset_layer", "broll") if key in metadata})
+        "hit_offset", "hit_offset_estimated", "asset_layer", "broll", "page") if key in metadata})
     if str(metadata.get("entry", "")).lower().endswith(".mp3"):
         row["media_type"] = "audio"
     return row
@@ -1058,6 +1058,11 @@ def _card_asset_row(card_id, asset_id, asset_dir, report):
 def _reference_row(card_id, reference, cards, root, config, problems=()):
     from asset_contract import validate_card_asset, validate_card_asset_reference
     source_card, asset_id = validate_card_asset_reference(reference)
+    import designs
+    try:
+        designs.assert_reference_direction(card_id, source_card, root=root, config=config)
+    except designs.DesignError as error:
+        raise ComponentError(str(error)) from error
     if source_card not in cards:
         reason = next((item["error"] for item in problems if item["card"] == source_card), None)
         if reason:
@@ -1256,11 +1261,14 @@ def _card_interface(root: Path, value: str):
     card["declaration"] = str(source / "asset.json")
     card["check_scope"] = "card asset field contract checked; not accepted or frozen"
     keys = ("communication_goal", "purpose", "usage", "example", "examples", "ratio", "compatibility", "layers",
-            "slots", "parameters", "duration_range", "motion_recipe", "customization", "broll", "limits", "limitations")
+            "slots", "parameters", "duration_range", "motion_recipe", "customization", "broll", "page", "limits", "limitations")
     card["interface"] = {key: metadata[key] for key in keys if key in metadata}
     card["interface"].setdefault("layers", "not declared; verify the selected card asset before use")
-    for key in ("usage", "example"):
-        name = metadata.get(key)
+    attachments = {key: metadata.get(key) for key in ("usage", "example")}
+    guide = metadata.get("page", {}).get("guide")
+    if guide and guide != attachments["usage"]:
+        attachments["page_guide"] = guide
+    for key, name in attachments.items():
         if isinstance(name, str):
             try:
                 attachment = source / _safe_relative(name, f"interface {key}")
