@@ -1,6 +1,8 @@
 # 公共设计卡 history-map
 
-状态：v1 开发实现。随公共包提供，当前卡目录和运行时使用见[历史卡指南](../../.studio/designs/history-map/GUIDE.md)。
+公共包内置 `history-map` v2（含 `history-map/plates@v2`）。日期牌支持限时淡出和释位，字体参数支持完整字体栈。运行时接线与旧 Work 升级见 [历史卡指南](../../.studio/designs/history-map/GUIDE.md)。
+
+使用纯 `npx hyperframes` 的创作者可从独立分发仓取得地图桌卡、最小 `starter/` 与 `code-video` 引导 Skill。[magic-video-stage-cards](https://github.com/SynLatent/magic-video-stage-cards)
 
 ## 目标与范围
 

@@ -3,9 +3,11 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,6 +18,8 @@ import designs
 import storage
 
 CARD = REPO / '.studio/designs/history-map'
+PLATES = 'history-map/plates'
+VENDOR_PLATES = f'vendor/components/{PLATES}'
 THREE = 'runtime/three.min.js'
 HOST_THREE = 'runtime/npm/node_modules/three/build/three.min.js'
 GSAP_FILES = ('gsap.min.js', 'MotionPathPlugin.min.js')
@@ -33,6 +37,11 @@ def fixture_host(root):
 
 class HistoryMapTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {
+            'HYPERFRAMES_AI_WORK_ROOT': '', 'HYPERFRAMES_AI_CONFIG': '',
+            'HYPERFRAMES_AI_ASSET_CONFIG': '', 'HYPERFRAMES_AI_RESOLVED_CONFIG': '',
+            'HYPERFRAMES_AI_HOME': '', 'HYPERFRAMES_AI_REVIEW': '0',
+        }))
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -53,8 +62,20 @@ class HistoryMapTest(unittest.TestCase):
         card = designs.get('history-map')
         self.assertEqual('0.160.0', card['runtime']['three'])
         self.assertNotIn('english', designs.capabilities(card)['checks'])
+        self.assertGreaterEqual(card['version'], 2)
         destination = self.root / 'example'
         design_examples.build('history-map', destination, runtime_root=self.root)
+        manifest = design_examples.manifest('history-map')
+        self.assertEqual(1, manifest['version'])
+        plates = {item['target']: item['version'] for item in manifest['files']
+                  if item['source'].startswith('assets/plates/')}
+        self.assertEqual({f'{VENDOR_PLATES}/v2/{name}': '2'
+                          for name in ('asset.json', 'plates.css', 'plates.js')}, plates)
+        config = cli.read_json(destination / 'project-config.json')
+        self.assertEqual({f'{VENDOR_PLATES}/v2/plates.{ext}' for ext in ('css', 'js')},
+                         {name for name in config['snapshot_dependencies'] if name.startswith(VENDOR_PLATES)})
+        self.assertIn(f'./{VENDOR_PLATES}/v2/plates.js', (destination / 'napoleon.js').read_text(encoding='utf-8'))
+        self.assertIn(f'{PLATES}@v2', (destination / 'ANIMATION_PLAN.md').read_text(encoding='utf-8'))
         self.assertEqual(self.three.read_bytes(), (destination / THREE).read_bytes())
         self.assertEqual(['MotionPathPlugin'], card['runtime']['plugins'])
         html = (destination / 'index.html').read_text(encoding='utf-8')
@@ -74,6 +95,116 @@ class HistoryMapTest(unittest.TestCase):
         manifest = json.loads((REPO / '.studio/release-sources.json').read_text(encoding='utf-8'))
         self.assertEqual({p.relative_to(REPO).as_posix() for p in CARD.rglob('*') if p.is_file()},
                          {name for name in manifest['files'] if name.startswith('.studio/designs/history-map/')})
+
+    def test_plate_date_lifetimes_and_font_families(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('Node is required to import the plates module')
+        script = r'''
+import assert from 'node:assert/strict';
+const { createPlates } = await import(process.argv[1]);
+
+class Element {
+  constructor() {
+    this.ownerDocument = document;
+    this.children = [];
+    this.dataset = {};
+    this.style = {
+      setProperty() {},
+      set cssText(value) {
+        this.visibility = value.includes('visibility: hidden') ? 'hidden' : '';
+        delete this.opacity;
+      },
+    };
+    this.offsetWidth = 160;
+    this.offsetHeight = 50;
+  }
+  appendChild(child) { child.parent = this; this.children.push(child); }
+  addEventListener(type, callback) {
+    if (type === 'load') queueMicrotask(callback);
+  }
+  setAttribute() {}
+  querySelectorAll(selector) {
+    return this.children.filter(child => child.className?.split(' ').includes(selector.slice(1)));
+  }
+  remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
+}
+const document = globalThis.document = {
+  createElement(tag) {
+    const element = new Element();
+    if (tag === 'link') element.sheet = {};
+    return element;
+  },
+  createElementNS() { return new Element(); },
+};
+document.head = new Element();
+
+for (const [fontFamily, expected] of [
+  ['Inter', '"Inter", "Source Han Sans CN", sans-serif'],
+  ['Inter, serif', 'Inter, serif'],
+  ['"Example Serif", sans-serif', '"Example Serif", sans-serif'],
+  ['"Example Serif"', '"Example Serif"'],
+  ["'Example Serif'", "'Example Serif'"],
+]) {
+  const overlay = new Element();
+  const plates = createPlates(overlay, { fontFamily });
+  assert.equal(overlay.children[0].style.fontFamily, expected);
+  await plates.ready;
+  plates.dispose();
+}
+
+const overlay = new Element();
+const plates = createPlates(overlay, { mode: 'page' });
+await plates.ready;
+const date = at => ({ at, year: 1805, date: '12月2日' });
+const activeDates = time => plates.layoutAt(time).filter(item => item.kind === 'date').map(item => item.id);
+const dateNode = at => overlay.children[0].children.find(child => child.dataset.id === `date@${at}`);
+const textIntervals = () => plates.texts().filter(item => item.kind === 'date').map(({ start, end }) => [start, end]);
+const banner = { id: 'title', text: '地图', from: 0, to: 9, anchor: { x: 220, y: 150 } };
+const placedBanner = time => plates.layoutAt(time).find(item => item.id === banner.id);
+
+plates.load({ date: [{ ...date(1), to: 3 }, { ...date(4), to: 7 }, { ...date(6), to: 8 }], banners: [banner] });
+assert.deepEqual(activeDates(0.99), []);
+assert.deepEqual(activeDates(1), ['date@1']);
+assert.deepEqual(activeDates(2.99), ['date@1']);
+plates.apply(2.5);
+assert.equal(Number(dateNode(1).style.opacity), 1);
+plates.apply(2.75);
+const alpha = Number(dateNode(1).style.opacity);
+assert.ok(alpha > 0 && alpha < 1, `exit opacity: ${alpha}`);
+assert.equal(dateNode(1).style.visibility, 'visible');
+plates.apply(3);
+assert.equal(dateNode(1).style.visibility, 'hidden');
+assert.deepEqual(activeDates(3), []);
+assert.deepEqual(activeDates(3.5), []);
+assert.deepEqual(placedBanner(3), placedBanner(0.99));
+assert.notDeepEqual(placedBanner(2.75), placedBanner(3));
+plates.apply(2.75);
+assert.equal(Number(dateNode(1).style.opacity), alpha);
+
+assert.deepEqual(activeDates(4), ['date@4']);
+assert.deepEqual(activeDates(5.99), ['date@4']);
+plates.apply(5.9);
+assert.equal(Number(dateNode(4).style.opacity), 1);
+assert.deepEqual(activeDates(6), ['date@6']);
+assert.deepEqual(activeDates(7), ['date@6']);
+plates.apply(7.75);
+const lastAlpha = Number(dateNode(6).style.opacity);
+assert.ok(lastAlpha > 0 && lastAlpha < 1, `last date exit opacity: ${lastAlpha}`);
+assert.deepEqual(activeDates(8), []);
+assert.deepEqual(textIntervals(), [[1, 3], [4, 6], [6, 8]]);
+
+plates.load({ date: [date(1), date(4)] });
+assert.deepEqual(activeDates(3.99), ['date@1']);
+assert.deepEqual(activeDates(4), ['date@4']);
+assert.deepEqual(activeDates(99), ['date@4']);
+assert.deepEqual(textIntervals(), [[1, 4], [4, Infinity]]);
+plates.dispose();
+'''
+        module = (CARD / 'assets/plates/plates.js').as_uri()
+        result = subprocess.run([node, '--input-type=module', '-e', script, module],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_work_copies_runtime_and_preserves_local_bytes(self):
         work_id = self.new()
@@ -131,6 +262,119 @@ class HistoryMapTest(unittest.TestCase):
             self.invoke('--work', work_id, '--variant', 'variant1', 'variant', 'design-update')
         self.assertEqual(self.three.read_bytes(), (project / THREE).read_bytes())
         self.assertIn(THREE, storage.snapshot_files(project))
+        design_snapshot.verify(variant / receipt['path'], receipt)
+
+    def test_frozen_v1_plates_survive_card_update_and_can_be_explicitly_reinstalled(self):
+        import design_snapshot
+
+        work_id = self.new()
+        variant = cli.locate_work(self.root, work_id)[0] / 'variants/variant1'
+        project = variant / 'project'
+        selector = ('--work', work_id, '--variant', 'variant1')
+        v1, v2 = f'{VENDOR_PLATES}/v1', f'{VENDOR_PLATES}/v2'
+        v1_files = {f'{v1}/plates.{ext}' for ext in ('css', 'js')}
+        v2_files = {f'{v2}/plates.{ext}' for ext in ('css', 'js')}
+
+        # Preserve the old card and asset identities using a self-contained legacy module fixture.
+        old_card = self.root / 'legacy-card'
+        shutil.copytree(CARD / 'assets', old_card / 'assets')
+        cli.write_json(old_card / 'design.json', {**cli.read_json(CARD / 'design.json'), 'version': 1})
+        old_plates = old_card / 'assets/plates'
+        asset = old_plates / 'asset.json'
+        cli.write_json(asset, {**cli.read_json(asset), 'version': 1})
+        legacy_entry = b'''export function createPlates(overlay) {
+  let dates;
+  return {
+    ready: Promise.resolve(),
+    load(spec) { dates = spec.date; },
+    apply(t) { overlay.textContent = dates.filter(date => date.at <= t).at(-1)?.date ?? ''; },
+  };
+}
+'''
+        (old_plates / 'plates.js').write_bytes(legacy_entry)
+        with patch.object(designs, 'card_path', return_value=old_card):
+            receipt = design_snapshot.freeze(variant, 'history-map')
+        state = cli.read_json(variant / 'variant.yaml')
+        cli.adopt_card_files(state, receipt)
+        cli.write_variant(variant, state)
+        self.assertEqual(1, state['design_version'])
+
+        for name in ('SCRIPT.md', 'RESEARCH.md'):
+            shutil.copyfile(CARD / 'example' / name, cli.input_path(variant, name))
+        plan = variant / 'ANIMATION_PLAN.md'
+        plan.write_text('---\n' + json.dumps(cli.read_frontmatter(plan)) + '\n---\n'
+                        f'\n## S01\n\n在地图上显示日期牌 `{PLATES}@v1`。\n', encoding='utf-8')
+        (project / 'DESIGN.md').write_text('# 日期牌迁移夹具\n', encoding='utf-8')
+        (project / 'index.html').write_text('''<!doctype html>
+<div data-composition-id="fixture" data-start="0" data-duration="2" data-width="1920" data-height="1080">
+  <div data-hf-layer="background"></div>
+  <div data-hf-layer="stage" data-scene-id="S01" data-start="0" data-duration="2"></div>
+  <div data-hf-layer="overlay"></div>
+  <div data-hf-layer="text"></div>
+</div>
+<script type="module" src="scene.js"></script>
+''', encoding='utf-8')
+        scene = project / 'scene.js'
+        scene.write_text(f"import {{ createPlates }} from './{v1}/plates.js';\n"
+                         '''const plates = createPlates(document.querySelector('[data-hf-layer="text"]'));
+plates.load({date: [{at: 0, year: 1805, date: '12月2日'}]});
+await plates.ready;
+plates.apply(1);
+''', encoding='utf-8')
+        config_path = project / 'project-config.json'
+        config = cli.read_json(config_path)
+        config['snapshot_dependencies'].extend(sorted(v1_files))
+        cli.write_json(config_path, config)
+        self.invoke(*selector, 'plan', 'refresh')
+        binding = self.root / 'binding.json'
+        cli.write_json(binding, {'schema_version': 3, 'component_ref': PLATES, 'scene': 'S01',
+                                 'usage': {'role': 'auxiliary', 'required': True}})
+        install = ('component', 'install', PLATES, '--binding-file', str(binding), '--purpose', 'plan')
+        lock = project / 'COMPONENT_LOCK.json'
+        self.invoke(*selector, *install)
+        old_lock = lock.read_bytes()
+        old_scene, old_config = scene.read_bytes(), config_path.read_bytes()
+        self.assertEqual(legacy_entry, (project / v1 / 'plates.js').read_bytes())
+
+        # Run the real preview command and its closure checks without launching Studio in CI.
+        transport = self.root / 'cli.js'
+        transport.write_text('// Studio transport fixture\n', encoding='utf-8')
+        self.enterContext(patch.dict(os.environ, {'HYPERFRAMES_CLI': str(transport)}))
+        studio = self.enterContext(patch.object(cli.studio_preview, 'start', return_value={
+            'port': 3101, 'studioUrl': 'http://127.0.0.1:3101/',
+        }))
+        update = json.loads(self.invoke(*selector, 'variant', 'design-update'))
+        self.assertIn(PLATES, update['reinstall_assets'])
+        self.assertEqual('current', update['preview']['target'])
+        self.assertEqual(project.resolve(), studio.call_args.args[1])
+        self.assertEqual(2, cli.read_json(variant / 'variant.yaml')['design_version'])
+        self.assertEqual((old_scene, old_config, old_lock), (scene.read_bytes(), config_path.read_bytes(), lock.read_bytes()))
+        self.assertEqual(legacy_entry, (project / v1 / 'plates.js').read_bytes())
+        verified = json.loads(self.invoke(*selector, 'component', 'verify'))
+        self.assertEqual([f'{PLATES}@v1'], [item['component_ref'] for item in verified['components']])
+        self.invoke(*selector, 'plan', 'refresh')
+        registration = self.invoke(*selector, 'preview', 'register', '--purpose', 'plan')
+        old_snapshot = variant / 'previews' / registration / 'source-snapshot'
+        self.assertLessEqual(v1_files, set(storage.snapshot_files(old_snapshot)))
+
+        self.invoke(*selector, *install)
+        self.assertFalse((project / v1).exists())
+        self.assertEqual((old_scene, old_config), (scene.read_bytes(), config_path.read_bytes()))
+        scene.write_text(scene.read_text(encoding='utf-8').replace(v1, v2), encoding='utf-8')
+        config['snapshot_dependencies'] = [name.replace(v1, v2) for name in config['snapshot_dependencies']]
+        cli.write_json(config_path, config)
+        plan.write_text(plan.read_text(encoding='utf-8').replace(f'{PLATES}@v1', f'{PLATES}@v2'), encoding='utf-8')
+        self.invoke(*selector, 'plan', 'refresh')
+        verified = json.loads(self.invoke(*selector, 'component', 'verify'))
+        self.assertEqual([f'{PLATES}@v2'], [item['component_ref'] for item in verified['components']])
+        opened = json.loads(self.invoke(*selector, 'preview', 'open', 'current', '--no-open'))
+        self.assertEqual(str(project.resolve()), opened['project'])
+        registration = self.invoke(*selector, 'preview', 'register', '--purpose', 'plan')
+        snapshot = variant / 'previews' / registration / 'source-snapshot'
+        self.assertLessEqual(v2_files, set(storage.snapshot_files(snapshot)))
+        self.assertEqual((CARD / 'assets/plates/plates.js').read_bytes(), (snapshot / v2 / 'plates.js').read_bytes())
+        self.assertFalse((snapshot / v1).exists())
+        self.assertEqual(legacy_entry, (old_snapshot / v1 / 'plates.js').read_bytes())
         design_snapshot.verify(variant / receipt['path'], receipt)
 
     def test_no_voice_plan_and_executable_snapshot(self):

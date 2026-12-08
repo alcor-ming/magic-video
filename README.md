@@ -6,6 +6,14 @@ Work 管一期内容，Variant 管独立制作版本。设计卡在制作中实�
 
 ## 快速开始
 
+**开源设计卡与简易流程**。外部创作者可用 `stage-light` 或 `history-map` 的最小 `starter/`，由 `code-video` Skill 引导以纯 `npx hyperframes` 做片，无需部署 `./work` CLI 或 WorkStore。五道工序是调研 → 文案配音 → 分镜 → 代码 → 渲染，作者依次确认事实、锁定文案、批准分镜与素材。[magic-video-stage-cards](https://github.com/SynLatent/magic-video-stage-cards)
+
+```bash
+npx skills add https://github.com/SynLatent/magic-video-stage-cards --skill code-video
+```
+
+卡片与 starter 随仓提供，使用前克隆仓库。
+
 `history-map` 用作战地图桌、立体纸片小景和中文牌制作无旁白历史短片。先填事实表与史实底线表，再参考三皇会战示例编排。音乐可选，封面默认开启。参见[历史卡使用指南](.studio/designs/history-map/GUIDE.md)。
 
 资产选型使用 `component list` 查询卡内资产，按用途、类型、标签或画幅筛选，再通过 interface 阅读用法。来源卡缺失或引用断链时明确报告；单张无效或同 ID 冲突的卡只停用自身。`--design <card>` 只列该卡 Variant 可用的资产，`usable_by` 与安装/绑定的实际范围一致；`component trace` 只读核对卡—引用—账号—Work 关系，分开报告缺源、未安装与旧冻结副本。设计卡声明 Plan、阶段指导、资产范围和豁免；素材卡只被引用或本地化，不能用作 Variant 的设计。
@@ -181,6 +189,10 @@ TTS 读取已批准或无需批准的当前 Script 正文与稳定 Anchor，排�
 - `.studio/`：工作流、能力表、规范、Recipe、模板和生命周期 CLI。
 - `.agents/skills/hyperframes-production-workflow/`：阶段路由 Skill 与可选的旧外观参考。
 - `work`：无第三方依赖的本地 Work CLI。
+
+### 开源设计卡与简易流程
+
+`magic-video` 维护完整 Harness 工具链与 `stage-full`、`stage-light`、`history-map` 三张公共卡的真源。独立开源仓 `magic-video-stage-cards` 面向外部创作者分发可独立运行的 `stage-light`、`history-map`、最小 `starter/` 和 `code-video` Skill。用纯 `npx hyperframes` 走五道工序和三道人工门，安装命令见 [快速开始](#快速开始)。[magic-video-stage-cards](https://github.com/SynLatent/magic-video-stage-cards)
 
 ## 私有内容
 

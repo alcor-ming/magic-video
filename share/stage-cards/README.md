@@ -36,6 +36,16 @@ AGENTS.md                     给 AI 编码助手的使用说明与硬规则
 
 本包不含示范工程、字体、GSAP、位图与音频。
 
+### 开源设计卡与简易流程
+
+想用任意 Coding Agent 和纯 `npx hyperframes` 快速做片，可使用独立开源仓的 `stage-light`、`history-map`、最小 `starter/` 与 `code-video` 引导 Skill。五道工序为调研 → 文案配音 → 分镜 → 代码 → 渲染，无需部署 `./work`。[magic-video-stage-cards](https://github.com/SynLatent/magic-video-stage-cards)
+
+```bash
+npx skills add https://github.com/SynLatent/magic-video-stage-cards --skill code-video
+```
+
+卡片与 starter 随仓提供，使用前克隆仓库。
+
 ## 用法一：在 Magic Video 里
 
 1. 把 `designs/stage-full/` 与 `designs/stage-light/` 一起放进设计卡目录（配置的 `design_root`）；`stage-light` 引用 `stage-full` 的资产，不能单独放。
