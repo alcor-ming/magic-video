@@ -33,7 +33,7 @@
 
 ## S01
 
-地图桌及图钉使用 `history-map/world@v1`，日期、地名等用 `history-map/plates@v1`。下文各镜沿用这两件资产。
+地图桌及图钉使用 `history-map/world@v1`，日期、地名等用 `history-map/plates@v2`。下文各镜沿用这两件资产。
 
 ## S02
 

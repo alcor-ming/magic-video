@@ -1,6 +1,14 @@
 # AGENTS.md
 
-本包是两张纸艺舞台视频设计卡（`stage-full`、`stage-light`）及其运行时。人类读者的总览见 [README.md](README.md)。
+本包是两张纸艺舞台视频设计卡（`stage-full`、`stage-light`）及其运行时，无示例和字体。人类读者的总览见 [README.md](README.md)。
+
+用任意 Coding Agent 和纯 `npx hyperframes` 快速做片时，从独立开源仓取得 `stage-light`、`history-map`、最小 `starter/` 与 `code-video` Skill。Skill 引导调研 → 文案配音 → 分镜 → 代码 → 渲染，无需部署 `./work`。[magic-video-stage-cards](https://github.com/SynLatent/magic-video-stage-cards)
+
+```bash
+npx skills add https://github.com/SynLatent/magic-video-stage-cards --skill code-video
+```
+
+卡片与 starter 随仓提供，使用前克隆仓库。
 
 ## 先读什么
 

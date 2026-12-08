@@ -8,6 +8,7 @@
 
 ## 用户卡仓与隔离夹具
 
+- `magic-video` 维护完整工具链和三张公共卡真源，`magic-video-stage-cards` 分发独立卡、starter 与简易制作引导。[公开入口](../README.md#开源设计卡与简易流程)
 - 三仓分工（仓库所有者自用部署）。公开仓管理工具和三张公共卡（`stage-full`、`stage-light`、`history-map`）。私有工具来源管理自用工具及部署锁，`release-sources.json` 的 `cards` 锁定私有卡仓的完整 commit 和卡片 ID。私有卡仓是私人卡的唯一真源。personal 包从锁定 commit 的 Git 对象把卡装进 `.studio/designs/<id>/` 作为受管理文件，部署后仍在卡仓修改。公共包使用者可在自己的 `design_root` 直接创作用户卡。
 - 公共卡仅保留脱敏标准版，排除具体 Work、生产历史、运行环境、模型和账号约定。所有者的定制写入私有卡仓的 `<公共卡 ID>-my` 个人卡，通过 `references` 和公共阶段文档复用公共卡，仅记录差异。
 - 开发时在临时工具根的 `.studio/.runtime/assets.json` 设置 `design_root`，指向工具根之外的卡仓 clone 或其副本。将 `HYPERFRAMES_AI_ASSET_CONFIG` 指向该文件，清空 `HYPERFRAMES_AI_CONFIG`、`HYPERFRAMES_AI_RESOLVED_CONFIG` 与 `HYPERFRAMES_AI_HOME`，设 `HYPERFRAMES_AI_REVIEW=0`，并清除继承的 `HYPERFRAMES_AI_WORK_ROOT`。通过 `work.main(["--json", "design", ...], root=临时工具根)` 绑定夹具。先用 `design root` 和 `design list` 确认范围，再以 `design validate <id>` 检查 `ok`，用 `design compare <id> --since <rev>` 核对卡片改动和版本。已配置锁定宿主且有可运行示例时，用 `design preview <id>` 检查预览。[隔离夹具回归](../tests/test_design_cli.py) · [命令入口](work.py)
@@ -67,6 +68,7 @@ Work 管一期内容，Variant 管独立制作版本，生命周期通过 Work C
 
 ## 舞台卡分享包导出
 
+- 本仓导出纸艺舞台资产包，`magic-video-stage-cards` 分发独立制作卡、starter 与 `code-video` 引导。[公开入口](../README.md#开源设计卡与简易流程)
 - `python3 export-stage-cards [--output DIR] [--zip] [--force]` 默认输出 `dist/magic-video-stage-cards`。按 Git 跟踪清单复制工作树中的 `stage-full` 和 `stage-light`，裁掉 `example/` 与 `example-manifest.json`，不带字体。附 `runtime/motion.js`、`runtime/scene-binding.js`、`spec/visual-design.md`、`spec/hyperframes.md` 和 `LICENSE`。README 与 AGENTS 取自 `share/stage-cards/`，README 的 `@@<卡 ID>@@` 替换为卡片版本。导出脚本和分享模板仅供开发仓使用。[导出实现](../export-stage-cards)
 - `rewrites.json` 的每条 `old` 必须在指定文件恰好命中一次。改动卡文档后如有失配，更新精确规则。暂存包扫描 Markdown、JSON 和 JS/MJS 中的已知本机路径、Work 编号、模型与生图服务标记，以及悬空示例引用。`CHANGELOG.md` 仅豁免历史示例引用。任何扫描命中均使导出失败。[重写规则](../share/stage-cards/rewrites.json)
 - 已有输出目录仅在指定 `--force` 且 README、AGENTS、`designs/stage-full/design.json` 齐备时替换。`--zip` 生成同名 ZIP，覆盖已有 ZIP 也需 `--force`。归档使用固定文件顺序、时间戳与权限，以相同包名和相同内容重跑得到相同字节。[导出回归](../tests/test_export_stage_cards.py)

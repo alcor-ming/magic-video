@@ -45,6 +45,8 @@ class ExportStageCardsTest(unittest.TestCase):
         self.assertEqual(14, versions["stage-full"], "v14 judges determinism within tolerance")
         readme = (output / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"`stage-full` v{versions['stage-full']}、`stage-light` v{versions['stage-light']}", readme)
+        self.assertIn("https://github.com/SynLatent/magic-video-stage-cards", readme)
+        self.assertIn("--skill code-video", readme)
         self.assertNotIn("可运行示例", (output / "designs/stage-full/GUIDE.md").read_text(encoding="utf-8"))
         first = (self.root / "pkg.zip").read_bytes()
         self.assertEqual(0, self.run_export("--output", str(output), "--zip", "--force")[0])
