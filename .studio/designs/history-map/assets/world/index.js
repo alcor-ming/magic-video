@@ -55,7 +55,6 @@ export async function createWorld({ canvas: cv, quality = 'medium' }) {
   const post = createPost(renderer, { quality });
   const environment = envTexture(renderer);
   const env = environment.texture;
-  const batches = createCardBatches(THREE, scene);
   const resources = { textures: new Set(), cards: new WeakMap() };
   let disposed = false;
 
@@ -96,6 +95,7 @@ export async function createWorld({ canvas: cv, quality = 'medium' }) {
   const table = makeTable(woodTex); scene.add(table);
   table.material.envMap = env;
   const glossy = [table.material];
+  const batches = createCardBatches(THREE, scene, { resources, env, glossy });
   const edgeMat = reliefEdgeMaterial();
 
   const sheets = []; const reliefs = []; const paperTex = {};
@@ -107,12 +107,22 @@ export async function createWorld({ canvas: cv, quality = 'medium' }) {
     diecut, makeCard(dc, options = {}) {
       const c = makeCard(dc, { grainTex, ...options }, resources);
       scene.add(c.root);
-      return options.batch ? batches.add(c, options.solid === false) : c;
+      return options.batch ? batches.add(c) : c;
     },
     sheet(opts) { const s = makeSheet({ grain: grainTex, ...opts }); scene.add(s.group); sheets.push(s); return s; },
     relief(sheet, layers, step = 0.055) { const r = makeRelief(layers, { sheet, step, edgeMat }); scene.add(r.group); reliefs.push(r); return r; },
     candle() { const c = makeCandle(); scene.add(c.group); c.group.traverse(o => { if (o.material && o.material.metalness === 1) { o.material.envMap = env; glossy.push(o.material); } }); return c; },
-    pin(color, flag, o) { const p = makePin(color, flag, o, resources); scene.add(p); p.traverse(o => { if (o.material && (o.material.metalness === 1 || o.material.clearcoat)) { o.material.envMap = env; glossy.push(o.material); } }); return p; },
+    pin(color, flag, o = {}) {
+      // 首帧前登记进批次；首帧后调用退回独立图钉，保持原接口。
+      const g = new THREE.Group();
+      const height = o.height || 0.46;
+      g.userData.headY = height;
+      if (batches.addPin(g, { height, color, flagColor: flag })) { scene.add(g); return g; }
+      const p = makePin(color, flag, o, resources);
+      scene.add(p);
+      p.traverse(node => { if (node.material && (node.material.metalness === 1 || node.material.clearcoat)) { node.material.envMap = env; glossy.push(node.material); } });
+      return p;
+    },
     ribbon(path, o) { const r = makeRibbon(path, { groundY: world.groundSmooth, ...o }); scene.add(r.root); return r; },
     fogSheet(o) { const f = makeFogSheet(fogTex, o); scene.add(f.mesh); return f; },
     // 纸烟团：tone 'white'（枪炮烟）或 'grey'（焚烧的烟）
@@ -154,9 +164,19 @@ export async function createWorld({ canvas: cv, quality = 'medium' }) {
       scene.fog.color.setRGB(...lp.fogC); scene.fog.density = lp.fogD;
       scene.background.setRGB(...lp.bg);
       for (const m of glossy) m.envMapIntensity = lp.env;
+      batches.setEnvIntensity(lp.env);
     },
     render(p) {
-      batches.update(camera);
+      // 先刷新活跃阴影相机的矩阵，随机 seek 时阴影视锥必须是当前帧而不是上一帧。
+      const shadowCams = [];
+      for (const light of [L.sun, L.candle]) {
+        if (!light.visible || !light.castShadow) continue;
+        light.updateMatrixWorld();
+        light.target.updateMatrixWorld();
+        light.shadow.updateMatrices(light);
+        shadowCams.push(light.shadow.camera);
+      }
+      batches.update(camera, shadowCams);
       post.render(scene, camera, p);
     },
     dispose() {

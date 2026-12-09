@@ -1,8 +1,8 @@
 // 示范片：三皇会战 · 拿破仑视角，18 秒五个镜头。地图 → 小景 → 地图。
 // 画面是 t 的纯函数：位置、出场、烟、闪光都由 t 和固定种子算出，不读 RAF/Date/Math.random。
-import { createWorld, LIGHTS, mixLight, chaikin, sprites } from './vendor/components/history-map/world/v2/index.js';
-import { clamp, lerp, smooth, ease, stepT, spline, rng, noise1 } from './vendor/components/history-map/world/v2/util.js';
-import { battleParticles } from './vendor/components/history-map/world/v2/index.js';
+import { createWorld, LIGHTS, mixLight, chaikin, sprites } from './vendor/components/history-map/world/v3/index.js';
+import { clamp, lerp, smooth, ease, stepT, spline, rng, noise1 } from './vendor/components/history-map/world/v3/util.js';
+import { battleParticles } from './vendor/components/history-map/world/v3/index.js';
 
 export const meta = { id: 'napoleon', title: '三皇会战 · 拿破仑', dur: 18, surface: 'composite', textureFrame: 'none', safeZone: [120, 110, 1800, 800] };
 const MEDIA = new URL('./media/', import.meta.url);
@@ -214,6 +214,7 @@ export function create({ canvas, overlay, fontFamily, seed = 1, quality = 'mediu
     const fl = S.candle.set(t, on, world.camera);
     const L = world.lights;
     L.candle.intensity = 30 * on * lp.candle * fl; L.candle.visible = on > 0.01;
+    L.candle.castShadow = on > 0.01 && L.candle.intensity > 1.5;
     // 篝火的暖光：镜头 2 近景的营火、镜头 5 驿路边的篝火
     const fire5 = smooth(15.3, 15.9, t), fire2 = smooth(3.9, 4.5, t) * (1 - smooth(6.95, 7.3, t));
     const fireOn = fire5 > 0.01 ? fire5 : fire2, fireP = fire5 > 0.01 ? S.fireAt : S.fire2At;
@@ -392,8 +393,8 @@ async function build(world, S, quality, isDisposed) {
   };
   const FRP = [1.55, 0.13, 0.85], ALP = [1.95, 0.08, 0.8];
   const pinScale = t => lerp(1, PINS, smooth(1.0, 2.0, t));
-  frPins.forEach(([a, b], i) => { const g = world.pin(blue, '#3a62b8'); g.rotation.set(0.05 * Math.sin(i * 2.1), i * 0.9, 0.05 * Math.cos(i * 1.7)); S.pins.push({ apply(t) { const [x, z, dy] = pinMove(t, i, a, b, ...FRP); g.visible = t < 4.0; g.scale.setScalar(pinScale(t)); g.position.set(x, G0(x, z) + dy, z); } }); });
-  alPins.forEach(([a, b], i) => { const g = world.pin(green, i % 3 === 2 ? '#ece7da' : '#3f7a42'); g.rotation.set(0.05 * Math.cos(i * 1.3), i * 1.4, 0.05 * Math.sin(i * 2.3)); S.pins.push({ apply(t) { const [x, z, dy] = pinMove(t, i, a, b, ...ALP); g.visible = t < 4.0; g.scale.setScalar(pinScale(t)); g.position.set(x, G0(x, z) + dy, z); } }); });
+  frPins.forEach(([a, b], i) => { const g = world.pin(blue, '#3a62b8'); g.rotation.set(0.05 * Math.sin(i * 2.1), i * 0.9, 0.05 * Math.cos(i * 1.7)); S.pins.push({ apply(t) { const [x, z, dy] = pinMove(t, i, a, b, ...FRP); const s = pinScale(t); g.visible = t < 4.0 && dy + 0.52 * s > 0; g.scale.setScalar(s); g.position.set(x, G0(x, z) + dy, z); } }); });
+  alPins.forEach(([a, b], i) => { const g = world.pin(green, i % 3 === 2 ? '#ece7da' : '#3f7a42'); g.rotation.set(0.05 * Math.cos(i * 1.3), i * 1.4, 0.05 * Math.sin(i * 2.3)); S.pins.push({ apply(t) { const [x, z, dy] = pinMove(t, i, a, b, ...ALP); const s = pinScale(t); g.visible = t < 4.0 && dy + 0.52 * s > 0; g.scale.setScalar(s); g.position.set(x, G0(x, z) + dy, z); } }); });
   S.frPinEnd = frPins.reduce((s, [, b]) => [s[0] + b[0] / frPins.length, s[1] + b[1] / frPins.length], [0, 0]);
   S.frPinCenter = t => { let x = 0, z = 0; frPins.forEach(([a, b], i) => { const p = pinMove(t, i, a, b, ...FRP); x += p[0]; z += p[1]; }); return [x / frPins.length, z / frPins.length]; };
   // 夜雾：低低地贴着地图
@@ -808,7 +809,7 @@ async function build(world, S, quality, isDisposed) {
   {
     const red = 0xa3221a;
     const A = [6.42, 5.2], B = W5(-2.82, 0.15);
-    for (const [x, z] of [A, B]) { const g = world.pin(red, null); g.scale.setScalar(1.35); g.position.set(x, G0(x, z), z); }
+    for (const [x, z] of [A, B]) { const g = world.pin(red, null); g.scale.setScalar(1.35); g.position.set(x, G0(x, z), z); S.pins.push({ apply(t) { g.visible = t >= 13.5; } }); }
     const lerp2 = (u) => [lerp(A[0], B[0], u), lerp(A[1], B[1], u)];
     const pts = [[A[0], G0(...A) + 0.07, A[1]]];
     for (const u of [0.1, 0.22, 0.34, 0.48, 0.62, 0.76, 0.9]) { const [x, z] = lerp2(u); pts.push([x, G0(x, z) + 0.012, z]); }

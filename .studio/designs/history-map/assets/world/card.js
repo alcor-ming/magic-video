@@ -3,7 +3,7 @@
 import { canvas, clamp } from './util.js';
 
 const T = () => window.THREE;
-function blobTex(resources) {
+export function blobTex(resources) {
   if (resources.blob) return resources.blob;
   const c = canvas(128, 128), x = c.getContext('2d');
   const g = x.createRadialGradient(64, 64, 2, 64, 64, 63);
@@ -78,9 +78,10 @@ function paperSurface(shader) {
   paperFaceShader(shader);
   shader.uniforms.paperBack = { value: new THREE.Color(0xc9bfac) };
   shader.uniforms.paperEdge = { value: new THREE.Color(0xe6dfcf) };
+  // 背纸与纸芯在 instanceColor 之后覆盖，实例色只作用于正面。
   shader.fragmentShader = 'uniform vec3 paperBack, paperEdge;\n' + shader.fragmentShader
-    .replace('#include <map_fragment>', `
-      #include <map_fragment>
+    .replace('#include <color_fragment>', `
+      #include <color_fragment>
       if (vPaperFace > 0.5) diffuseColor = vec4(vPaperFace < 1.5 ? paperBack : paperEdge, 1.0);
     `)
     .replace('#include <roughnessmap_fragment>', `
@@ -150,7 +151,7 @@ export function makeCard(dc, opts, resources) {
   bl.position.set(((fu0 + fu1) / 2 - 0.5) * width, 0.003, 0); bl.renderOrder = 1;
   root.add(bl);
   const card = {
-    root, hinge, mesh, width, height, floorV: dc.floorV, front, tex, blob: bl, blobBase: 0.5 * blob,
+    root, hinge, mesh, width, height, floorV: dc.floorV, front, tex, blob: bl, blobBase: 0.5 * blob, dc, thick, solid,
     set({ x = 0, y = 0, z = 0, yaw = 0, rise = 1, lean = 0, tilt = 0, scale = 1, shadow = 1, flat = -1, pitch = 0, roll = 0 } = {}) {
       root.visible = rise > 0.001;
       if (!root.visible) return;
