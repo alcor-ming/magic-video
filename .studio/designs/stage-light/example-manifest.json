@@ -70,7 +70,7 @@
     {
       "source": ".studio/designs/stage-light/GUIDE.md",
       "target": "GUIDE.md",
-      "sha256": "11c6f960625f01be524d4b9c4a03987172ce1e2af892751f10a7285e03efa9ee",
+      "sha256": "4317c76c98e27814405ba4ef9210a548f1d0deeb19ec91d376006dc180009a2f",
       "origin": "Project authored source extraction guide",
       "version": "1",
       "license": "Apache-2.0",
@@ -83,7 +83,7 @@
     {
       "source": ".studio/designs/stage-light/MOTION.md",
       "target": "MOTION.md",
-      "sha256": "4bae3471bbe864543d06b044a9cc9c08c39e19f779db7dc83c72d767024fb47c",
+      "sha256": "cb61546c92ea698a463dc52c17a268cda7394f6ab6e0202e0aab993d90b69165",
       "origin": "Project authored card motion menu",
       "version": "1",
       "license": "Apache-2.0",

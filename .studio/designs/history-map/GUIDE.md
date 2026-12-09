@@ -29,6 +29,7 @@
 - 敌我分得清。对阵两军之间留出一段看得见的空地，弹道从中间飞过。
 - 统帅看得清。主角不要是远处的一个小人，可以骑马、带随员放在前景。
 - 素材备齐。一场仗至少备好：行进、齐射、冲锋、撤退四种步兵纸片，密集纵队、骑兵、炮组，以及爆炸、火光和硝烟带。人物、队伍和骑兵纸片不能水平翻转，翻了朝向和旗帜会错；爆炸、烟和火光可以翻转。
+- 水战与非陆战题材按实际地理和行动核对画面。水战可用船群、水寨和无字阵营色标交代分布，逐镜检查两岸距离、船只进路、火光烟雾的扩展与撤离方向。
 
 ## 4. 准备纸片
 
@@ -39,20 +40,31 @@
 - 检查输出图中的文字。地图地名优先使用 DOM 牌，素材中的可读字也要列入文字清单。
 - 确认素材出处、发布许可和文件摘要。参见 `ASSETS.md`。
 
+人物、军阵、舰船和旗帜等具象主体优先用透明底纸片图，通过 `world.diecut` 和 `makeCard` 呈现。分镜需要生成素材而当前环境缺少生图工具时，在分镜人工门交付完整提示词，等作者把获准素材放入 `media/` 再写代码。简单几何块可用于分镜占位。
+
 ## 5. 接线草稿
 
-在明确选择 `history-map` 的作品里备好 Plan。初次复用可以物化示例，再把同相对路径的工程源文件复制到自己的可编辑工程。保留工程已有的 `project-config.json` 声明，合并示例的 `snapshot_dependencies`，保留工程本地运行库与冻结外观。安装资产时用实际的 `--work`、`--variant` 与 Plan 中的 `history-map/world@v1`、`history-map/plates@v1`；按命令帮助提供 Binding 和 scene。独立练习可以用 `component install … --project <目录>`。同一素材的多张纸偶可共用一次 `diecut` 结果。
+在明确选择 `history-map` 的作品里备好 Plan。初次复用可以物化示例，再把同相对路径的工程源文件复制到自己的可编辑工程。保留工程已有的 `project-config.json` 声明，合并示例的 `snapshot_dependencies`，保留工程本地运行库与冻结外观。在 Plan 中登记 `history-map/world@v1`、`history-map/plates@v2`。安装时用实际的 `--work`、`--variant` 调用 `component install history-map/world` 和 `component install history-map/plates`，按命令帮助提供 Binding 和对应 Scene。独立练习可以用 `component install … --project <目录>`。同一素材的多张纸偶可共用一次 `diecut` 结果。
 
 | 资产 | 调用与数据 |
 |---|---|
 | `history-map/world` | `await createWorld({canvas, quality})` 建立地图桌。`sheet({data, center, rot, ppu})` 接大小、道路、溪流、鱼塘、丘陵和村落的数据。`diecut(img, options)` 制作轮廓。`makeCard(dc, {height, solid, batch})` 返回 `set(pose)`，薄纸批量提交仅用于同底图的普通纸片。`groundY(x,z)` 取地面高。`setCamera(camera)`, `setLight(preset, target, span)` 和 `render(post)` 接作品自己的镜头和光照表。`fogSheet`、`paperSmoke` 与 `battleParticles(world, items)` 接作品自己的画面效果时序。`medium` 对应示例，`high` 提高贴图与后期采样。 |
-| `history-map/plates` | `createPlates(overlay, {fontFamily, sides, mode})`，用 `load(spec)` 一次建好纸牌并等待 `ready`，然后 `apply(t)`。`date` 日期、`cards` 信息、`names` 人名、`labels` 地名、`pills` 对读、`banners` 横标、`tables` 比较、`counters` 计数、`quotes` 引文。常规牌记录 `id/from/to`，挂点牌加 `anchor`（屏幕点或以秒数返回点的函数）及 `place`。日期用 `at/year/date/sub`。用 `layoutAt(t)` 和 `texts()` 查布局和内容。 |
+| `history-map/plates` | `createPlates(overlay, {fontFamily, sides, mode})`，用 `load(spec)` 一次建好纸牌并等待 `ready`，然后 `apply(t)`。`date` 日期、`cards` 信息、`names` 人名、`labels` 地名、`pills` 对读、`banners` 横标、`tables` 比较、`counters` 计数、`quotes` 引文。常规牌记录 `id/from/to`，挂点牌加 `anchor`（屏幕点或以秒数返回点的函数）及 `place`。日期用 `at/year/date/sub`，可选 `to`。用 `layoutAt(t)` 和 `texts()` 查布局和内容。 |
+
+`fontFamily` 传单个字体名时附加 `"Source Han Sans CN", sans-serif`，含逗号或引号的完整 CSS 字体栈原样使用。日期牌从 `at` 生效，到 `to` 或下一张牌的 `at` 中较早的一刻结束，`texts().end` 也取这个时刻。`to` 早于或等于下一张牌的 `at` 时，结束前 0.5 秒淡出，并在 `to` 释放碰撞占位。末张牌有 `to` 时也在结束前淡出。下一张牌提前到来时沿用翻页交接。省略 `to` 时日期牌留到下一张接替，末张持续显示。
+
+让牌跟随地图对象时，把 `anchor` 写成按秒取位置的函数，用 `world.project(cam, [x, y, z])` 将对象的世界坐标投影为屏幕点。投影使用当前秒数的相机和对象位置。
 
 本卡片子模块接口为 `create({canvas, overlay, fontFamily, seed, quality, mode}) → {ready, apply(t), dispose}`。作品模块将地图、镜头、纸牌和动作各自写成表，如 `example/napoleon.js`。`seed` 可用于初始化可复算的程序图形，示例为贴合参考帧使用固定种子。`apply(t)` 取当前秒数，重算镜头、卡片、烟粒子和牌子。四个根层为 `background`、`stage`、`overlay`、`text`。画布挂 `stage`，中文牌挂 `text` 或 `overlay`。Canvas 或 WebGL 若新增地名或其他文字，用 `texts()` 完整列出，并把读表回调登记到 `window.__hfTextSources`，字段按宿主的嵌入文字合同填写。示例地图无画布文字，返回空清单。
 
 把宿主同一次安装中的 `gsap.min.js` 和同版本的 `MotionPathPlugin.min.js` 复制到工程的 `runtime/`，沿用工程已有的 `runtime/three.min.js`。在入口按示例顺序加载本地时间线脚本、路径插件和三维运行库，把三条路径加入 `snapshot_dependencies`。示例清单复用公开字体文件与字体许可。使用已冻结 Theme 时，先加载外观与字体，把可用字体名交给片子模块。等待 `film.ready` 后注册一条暂停的主时间线。在宿主 `hf-seek` 中按时刻定位并调用 `film.apply(t)`，通过 `waitUntil` 告知宿主何时可以取帧。动画以定位秒数为准。`dispose()` 释放实例的 DOM、资源和监听。示例 `scene.js` 包含完整接线。
 
 本卡跳过 TTS、cues 和 beats。可完全静音，或将自行准备并取得授权的音乐作为工程内本地音轨，以 `data-audio-role="stem"` 声明。
+
+### 旧 Work 从 `plates@v1` 升级
+
+1. 仅运行 `./work --work <id> --variant <id> variant design-update` 会更新冻结卡片并保留 `vendor/components/history-map/plates/v1/`。沿用旧导入路径和 `snapshot_dependencies`，即可通过 `component verify` 并继续按 `v1` 预览。用 `plan refresh` 同步 Plan 修订后，可用 `preview register --purpose plan` 登记闭合快照。
+2. 要采用 `plates@v2`，先用 `plan refresh` 同步 Plan 修订，再显式运行 `./work --work <id> --variant <id> component install history-map/plates --binding-file <binding.json> --purpose plan`。安装器会移除旧 `plates/v1/` 目录并保留工程源码。将作品模块的导入路径改为 `./vendor/components/history-map/plates/v2/plates.js`，把 `project-config.json` 中 `snapshot_dependencies` 的 `plates/v1/plates.css` 和 `plates/v1/plates.js` 路径一起改到 `plates/v2/`，并将 Plan 内的资产引用改为 `history-map/plates@v2`。执行 `component verify`、`preview open current` 和 `preview register --purpose plan`。登记 Draft 时按原流程确认 Plan。
 
 ## 6. 检查
 

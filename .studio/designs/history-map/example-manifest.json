@@ -5,7 +5,7 @@
     {
       "source": "example/ANIMATION_PLAN.md",
       "target": "ANIMATION_PLAN.md",
-      "sha256": "232ecb677c5ad87b3ab9b4b0651028bb4a44a984b398426e4267e16338417e34",
+      "sha256": "e2706e3bc3540cba3432ccae12de2987ca60dd34494669cf1721c7a60ee67ece",
       "origin": "历史地图桌",
       "version": "1",
       "license": "Apache-2.0",
@@ -616,7 +616,7 @@
     {
       "source": "example/napoleon.js",
       "target": "napoleon.js",
-      "sha256": "f56d3db0365d67f4687b0d4c6a2e29696b653f5ca562a2bd0d9561057f110880",
+      "sha256": "96d33123deecbc179ae6773f415e230945f193525dfd4a219d4d650691ecb8eb",
       "origin": "历史地图桌",
       "version": "1",
       "license": "Apache-2.0",
@@ -629,7 +629,7 @@
     {
       "source": "example/project-config.json",
       "target": "project-config.json",
-      "sha256": "cc188fddb30f2e420db8d203b1966af267921b81c1db04ef27e17aae1ed1fed4",
+      "sha256": "1fc01af4f033d7933a8c75af3eccf6dd275ca22c1dbfdae24bb79fb8b7ad7d44",
       "origin": "历史地图桌",
       "version": "1",
       "license": "Apache-2.0",
@@ -667,10 +667,10 @@
     },
     {
       "source": "assets/plates/asset.json",
-      "target": "vendor/components/history-map/plates/v1/asset.json",
-      "sha256": "8e21ea07f77b12711449d90055362cb4750d777417f26bad9b0db8761fc39802",
+      "target": "vendor/components/history-map/plates/v2/asset.json",
+      "sha256": "64689d65927168639d7077e6e34f55f71108ace14e712b6abc567908532eb14a",
       "origin": "历史地图桌",
-      "version": "1",
+      "version": "2",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -680,10 +680,10 @@
     },
     {
       "source": "assets/plates/plates.css",
-      "target": "vendor/components/history-map/plates/v1/plates.css",
+      "target": "vendor/components/history-map/plates/v2/plates.css",
       "sha256": "e1803795c702c9793b69168cf116dcc9e42e46568909945bb4fa2bdc1cc0893e",
       "origin": "历史地图桌",
-      "version": "1",
+      "version": "2",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -693,10 +693,10 @@
     },
     {
       "source": "assets/plates/plates.js",
-      "target": "vendor/components/history-map/plates/v1/plates.js",
-      "sha256": "351d3e2438ccff6579cbacad91938b14c87b59b33fdf2825acd701de18d5daa7",
+      "target": "vendor/components/history-map/plates/v2/plates.js",
+      "sha256": "bc7086b49d3af5c11e3dd36dd420abf97bf2ccb397d72d95d09dd15a9eb09c2d",
       "origin": "历史地图桌",
-      "version": "1",
+      "version": "2",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
