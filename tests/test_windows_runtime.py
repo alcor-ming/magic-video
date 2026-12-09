@@ -34,8 +34,10 @@ class WindowsRootTest(unittest.TestCase):
             ['component', 'trace', '--design', 'card', '--account', 'account', '--json'],
             ['component', 'trace', '--json'],
             *[bound + suffix for suffix in (['status', '--json'], ['workflow', 'show', '--json'],
-                ['workflow', 'stage', 'plan', '--json'], ['script', 'text'], ['plan', 'check', '--json'],
-                ['component', 'verify', '--json'])],
+                ['workflow', 'stage', 'plan', '--json'], ['workflow', 'stage', 'package', '--json'],
+                ['script', 'text'], ['plan', 'check', '--json'], ['component', 'verify', '--json'])],
+            *[['--work', 'test-work', 'workflow', 'stage', stage, '--json']
+              for stage in ('research', 'script', 'optimize', 'package')],
         ]
         rejected = [
             ['root', 'show'], ['--json', 'root', 'show'], ['doctor', '--json'], ['status', '--json', '--json'],
@@ -55,6 +57,11 @@ class WindowsRootTest(unittest.TestCase):
                 ['workflow', 'stage', 'plan', '--skill', 'custom.md', '--json'],
                 ['workflow', 'stage', 'unknown', '--json'], ['workflow', 'show', '--json', 'extra'],
                 ['component', 'verify', 'card/asset', '--json'], ['component', 'verify', '--project', 'project', '--json'])],
+            *[['--work', 'test-work', 'workflow', 'stage', stage, '--json']
+              for stage in ('plan', 'draft', 'export', 'unknown')],
+            ['--work', '-leading', 'workflow', 'stage', 'script', '--json'],
+            ['--work', 'test-work', 'workflow', 'stage', 'script'],
+            ['--work', 'test-work', 'workflow', 'stage', 'script', '--skill', 'a.md', '--json'],
             *[['--work', identity, '--variant', 'sample', 'status', '--json']
               for identity in ('', '-leading', 'a.b', 'a/b', 'x' * 129)],
             ['--variant', 'sample', '--work', 'test', 'status', '--json'],
