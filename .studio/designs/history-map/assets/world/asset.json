@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "world",
-  "version": 2,
+  "version": 3,
   "kind": "module",
   "entry": "index.js",
   "dependencies": [
