@@ -101,8 +101,10 @@ def runtime_manifest(identity, repo=REPO, config=None, runtime_root=None):
             raise ValueError('Host runtime does not provide: ' + name)
         entries.append(({"target": 'runtime/' + name, "sha256": sha256(source),
                          "package": 'gsap', "version": version}, source))
-    if runtime.get('three'):
-        entries.append(three_runtime(runtime['three'], repo, runtime_root))
+    specs = designs.effective_three_specs(card, root=repo, config=config)
+    if specs:
+        three = [three_runtime(spec, repo, runtime_root) for spec in specs]
+        entries.append(three[0])
     return entries
 
 

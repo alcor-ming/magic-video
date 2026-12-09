@@ -53,6 +53,21 @@ class PublicBoundaryTest(unittest.TestCase):
         self.assertIn('history-map', public)
         self.assertLessEqual(cards - {'shared'}, public)
 
+    def test_public_card_references_and_stages_stay_public(self):
+        public = set(json.loads((REPO / '.studio/package-scopes.json').read_text(encoding='utf-8'))['public_cards'])
+        for name in self.files:
+            parts = Path(name).parts
+            if len(parts) != 4 or parts[:2] != ('.studio', 'designs') or parts[2] not in public or parts[3] != 'design.json':
+                continue
+            card = json.loads((REPO / name).read_text(encoding='utf-8'))
+            for ref in card.get('references', []):
+                self.assertIn(ref.partition('/')[0], public, (name, ref))
+            for stages in card.get('stages', {}).values():
+                for stage in stages:
+                    target = Path(stage).parts
+                    if target[:2] == ('.studio', 'designs'):
+                        self.assertIn(target[2], public | {'shared'}, (name, stage))
+
     def test_no_personal_entries_or_new_trellis_material(self):
         self.assertEqual([], sorted(PERSONAL_ENTRIES & set(self.files)))
         self.assertEqual([], sorted(name for name in self.files

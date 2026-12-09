@@ -44,7 +44,9 @@
 
 ## 5. 接线草稿
 
-在明确选择 `history-map` 的作品里备好 Plan。初次复用可以物化示例，再把同相对路径的工程源文件复制到自己的可编辑工程。保留工程已有的 `project-config.json` 声明，合并示例的 `snapshot_dependencies`，保留工程本地运行库与冻结外观。在 Plan 中登记 `history-map/world@v1`、`history-map/plates@v2`。安装时用实际的 `--work`、`--variant` 调用 `component install history-map/world` 和 `component install history-map/plates`，按命令帮助提供 Binding 和对应 Scene。独立练习可以用 `component install … --project <目录>`。同一素材的多张纸偶可共用一次 `diecut` 结果。
+`history-map` v3 提供可直接挂载的 `history-map/map-page@v1`。宿主卡在 `references` 声明它，安装后用标准 `meta` 和 `create` 接入复合页。它带六秒默认示意、宿主字体支持和可选数据覆写。挂载、史实与转场规则见 [供页指南](assets/map-page/PAGE_GUIDE.md)。
+
+在明确选择 `history-map` 的作品里备好 Plan。初次复用可以物化示例，再把同相对路径的工程源文件复制到自己的可编辑工程。保留工程已有的 `project-config.json` 声明，合并示例的 `snapshot_dependencies`，保留工程本地运行库与冻结外观。在 Plan 中登记 `history-map/world@v2`、`history-map/plates@v3`。安装时用实际的 `--work`、`--variant` 调用 `component install history-map/world` 和 `component install history-map/plates`，按命令帮助提供 Binding 和对应 Scene。独立练习可以用 `component install … --project <目录>`。同一素材的多张纸偶可共用一次 `diecut` 结果。
 
 | 资产 | 调用与数据 |
 |---|---|
@@ -61,7 +63,11 @@
 
 本卡跳过 TTS、cues 和 beats。可完全静音，或将自行准备并取得授权的音乐作为工程内本地音轨，以 `data-audio-role="stem"` 声明。
 
-### 旧 Work 从 `plates@v1` 升级
+### v3 迁移
+
+先通过 `variant design-update` 采用新卡快照。旧工程可继续使用已安装的旧积木和对应导入。采用新积木时，显式重装所需资产，将工程导入、`snapshot_dependencies` 和 Plan 引用同时指向 `world@v2` 与 `plates@v3`。`world@v2` 声明宿主 Three.js 0.160.0，`plates@v3` 会推迟隐藏容器的布局测量，直至可见并取得有效尺寸。
+
+### 旧 Work 从 `plates@v1` 升级到 v2 的迁移记录
 
 1. 仅运行 `./work --work <id> --variant <id> variant design-update` 会更新冻结卡片并保留 `vendor/components/history-map/plates/v1/`。沿用旧导入路径和 `snapshot_dependencies`，即可通过 `component verify` 并继续按 `v1` 预览。用 `plan refresh` 同步 Plan 修订后，可用 `preview register --purpose plan` 登记闭合快照。
 2. 要采用 `plates@v2`，先用 `plan refresh` 同步 Plan 修订，再显式运行 `./work --work <id> --variant <id> component install history-map/plates --binding-file <binding.json> --purpose plan`。安装器会移除旧 `plates/v1/` 目录并保留工程源码。将作品模块的导入路径改为 `./vendor/components/history-map/plates/v2/plates.js`，把 `project-config.json` 中 `snapshot_dependencies` 的 `plates/v1/plates.css` 和 `plates/v1/plates.js` 路径一起改到 `plates/v2/`，并将 Plan 内的资产引用改为 `history-map/plates@v2`。执行 `component verify`、`preview open current` 和 `preview register --purpose plan`。登记 Draft 时按原流程确认 Plan。

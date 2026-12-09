@@ -116,6 +116,26 @@ shot.dispose();
 
 `runtime/broll.js` 的 `HarnessBroll.mount(metadata,options,build)` 可复用严格输入检查、Theme/冻结字体容量、stretch/hold-end 时间映射与运行时事件注册。build 返回 time-pure renderAt、带实际 target 的默认相对秒数 events、文字 labels 与 dispose。`moments()` 返回 `{key_moments:[全片秒数],sfx_cues:[{time,purpose}]}`；关键时刻来自实际注册事件，manifest 描述不直接计数。dispose 注销自身事件并释放节点；完整取用示例和 schema 见 [broll-assets.md](broll-assets.md)。
 
+## 跨卡供页
+
+声明 `asset.json.page` 的已安装入口直接导出 `meta` 和 `create`。宿主只需加载工程本地运行时，并传入标准挂载参数。`meta` 提供 `id`、`title`、`dur`、`surface`、`textureFrame` 与 `safeZone`，其中后三项和 manifest 的供页声明一致。入口自带确定性内容，`spec` 可选作数据覆写。作品也可在 `scenes/` 内组合已安装积木，导出相同接口。
+
+```js
+const module = await import('./vendor/components/history-map/map-page/v1/index.js');
+const instance = module.create({canvas, overlay, fontFamily, seed, quality});
+await instance.ready;
+instance.apply(t);
+instance.dispose();
+```
+
+创建参数为 `{canvas, overlay, el, fontFamily, seed, quality, mode, spec}`。实例 `ready` 是 `Promise<void>`，`apply(t, view?)` 同步定位且支持乱序 seek，`dispose()` 幂等释放资源。可选 `texts()` 完整列出非 DOM 文字，纯图形返回 `[]`。需逐页注销的清单回调用 `(window.__hfTextSources ??= new Set()).add(fn)` 登记，释放时 `.delete(fn)`。可选 `layoutAt(t)` 返回布局框供安全区检查。
+
+页面挂在 `stage` 内的 1920×1080 包装元素。每个实例同时声明非空 `data-hf-page` 和 `data-hf-page-asset`。安装模块使用 `<owner>/<asset>`，工程定制页显式写 `project`。`composite` 的包装内依次放同尺寸 `<canvas>` 与 `.hf-page-overlay`，宿主把它们传为 `canvas` 和 `overlay`。宿主外观内联样式跳过供页节点，适配器为各页审计本页字库或允许的宿主字库。
+
+宿主保留 `createOrchestrated`、`surfaces[pageRef]` 和 `page(id) = {element, render, textureFrame}` 编排接口。D2-A 的 `textureFrame: 'full'` 要求 `textureFrame(t, view?)` 返回未挂载的 1920×1080 canvas，内容和时间与实时画面一致。`textureFrame: 'none'` 的页面在纹理取帧时抛 `TypeError`。这类复合页使用平面 `via` 或整页上盘，借用活节点保留画布与 DOM 叠层，全程无需回读像素。
+
+Draft 使用逐页字体检查时登记 `module_texts_version = 3`。较早工具会拒绝这些 Draft，普通 Draft 仍使用版本 1 或 2。
+
 ## 详细接线
 
 Plan 分镜表只作索引。使用公开 Rolls 时，工程按以下方式手动接线：

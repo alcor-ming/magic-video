@@ -1,13 +1,13 @@
 // 示范片：三皇会战 · 拿破仑视角，18 秒五个镜头。地图 → 小景 → 地图。
 // 画面是 t 的纯函数：位置、出场、烟、闪光都由 t 和固定种子算出，不读 RAF/Date/Math.random。
-import { createWorld, LIGHTS, mixLight, chaikin, sprites } from './vendor/components/history-map/world/v1/index.js';
-import { clamp, lerp, smooth, ease, stepT, spline, rng, noise1 } from './vendor/components/history-map/world/v1/util.js';
-import { battleParticles } from './vendor/components/history-map/world/v1/index.js';
+import { createWorld, LIGHTS, mixLight, chaikin, sprites } from './vendor/components/history-map/world/v2/index.js';
+import { clamp, lerp, smooth, ease, stepT, spline, rng, noise1 } from './vendor/components/history-map/world/v2/util.js';
+import { battleParticles } from './vendor/components/history-map/world/v2/index.js';
 
-export const meta = { id: 'napoleon', title: '三皇会战 · 拿破仑', dur: 18 };
+export const meta = { id: 'napoleon', title: '三皇会战 · 拿破仑', dur: 18, surface: 'composite', textureFrame: 'none', safeZone: [120, 110, 1800, 800] };
 const MEDIA = new URL('./media/', import.meta.url);
 const PIXEL_MAP = {"gun": [19, 16, 1581, 951, 0.8855154965211891], "frCol": [65, 114, 1431, 859, 0.9783368273934312], "frFire": [10, 9, 2152, 715, 0.6505576208178439], "ruFire": [8, 47, 2161, 650, 0.6478482184173994], "auFire": [14, 12, 2075, 733, 0.6746987951807228]};
-import { createPlates } from './vendor/components/history-map/plates/v2/plates.js';
+import { createPlates } from './vendor/components/history-map/plates/v3/plates.js';
 const SIDES = { a: { name: '法军', color: '#2b4f8c' }, b: { name: '联军', color: '#3f6a46' } };
 
 // ───────────── 地理（经纬度 → 地图纸面坐标；x 向东，z 向南，1 单位 ≈ 1.35 km）─────────────
@@ -178,7 +178,8 @@ export function create({ canvas, overlay, fontFamily, seed = 1, quality = 'mediu
   mode = mode || 'page';
   let world = null, plates = null, live = false, disposed = false;
   const S = { cards: [], pins: [] };
-  const inst = { ready: null, apply, dispose, plates: null, world: null, spec: null, camAt };
+  const inst = { ready: null, apply, dispose, texts: () => world?.texts() || [],
+    layoutAt: t => plates?.layoutAt(t) || [], textureFrame() { throw new TypeError('Composite page requires a live node'); }, plates: null, world: null, spec: null, camAt };
 
   inst.ready = (async () => {
     try {

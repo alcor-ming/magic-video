@@ -16,9 +16,58 @@ catch (error) { if (error.code !== 'ENOENT') throw error; lock = {}; }
 if (!lock || typeof lock !== 'object' || Array.isArray(lock)) throw new Error('appearance-lock.json must be a JSON object');
 // Declared fonts (card fonts, even an empty list, or a Theme) forbid falling back to local font files.
 const declaredFonts = lock.card_fonts != null || lock.selection?.theme != null;
+const fontExtensions = ['.otf', '.ttf', '.woff', '.woff2'];
 let components;
 try { components = JSON.parse(await fs.readFile(path.join(directory,'COMPONENT_LOCK.json'),'utf8')).components; }
-catch (error) { if (error.code !== 'ENOENT') throw error; }
+catch (error) { if (error.code !== 'ENOENT') throw error; components = []; }
+if (!Array.isArray(components) || components.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
+  throw new Error('COMPONENT_LOCK.json requires a components array');
+}
+async function inside(base, relative) {
+  if (typeof relative !== 'string' || !relative || path.isAbsolute(relative)) throw new Error('Expected a local path');
+  const file = await fs.realpath(path.resolve(base, relative));
+  if (!file.startsWith(base + path.sep)) throw new Error('Source path escaped its closure: ' + relative);
+  return file;
+}
+const pageAssetsByRef = new Map(), pageAssetsById = new Map(), allModuleFontFiles = new Set();
+for (const component of components) {
+  if (component.asset_kind !== 'module') continue;
+  const vendor = await inside(directory, component.vendor_path);
+  for (const relative of component.install_files || []) {
+    if (!fontExtensions.includes(path.extname(relative).toLowerCase())) continue;
+    const file = await inside(directory, relative);
+    if (!file.startsWith(vendor + path.sep)) throw new Error('Module font escaped its vendor directory: ' + relative);
+    allModuleFontFiles.add(file);
+  }
+  const metadata = JSON.parse(await fs.readFile(await inside(vendor, 'asset.json'), 'utf8'));
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('Invalid module asset.json');
+  if (!('page' in metadata)) continue;
+  const page = metadata.page;
+  const ref = component.card_ref ?? component.component_ref?.replace(/@v[1-9]\d*$/, '');
+  if (!ref || !page || !['self-contained', 'host-font'].includes(page.appearance_isolation)) {
+    throw new Error('Invalid installed page declaration: ' + ref);
+  }
+  const fontFiles = new Set(), fonts = 'fonts' in page ? page.fonts : [];
+  if (!Array.isArray(fonts)) throw new Error('Invalid installed page fonts: ' + ref);
+  for (const font of fonts) {
+    if (typeof font?.path !== 'string' || !fontExtensions.includes(path.extname(font.path).toLowerCase())) {
+      throw new Error('Invalid installed page font path: ' + ref);
+    }
+    for (const relative of [font.path, font.license]) {
+      if (!Array.isArray(metadata.dependencies) || !metadata.dependencies.includes(relative)
+          || !(await fs.stat(await inside(vendor, relative))).isFile()) {
+        throw new Error('Missing declared page font or license: ' + ref);
+      }
+    }
+    const file = await inside(vendor, font.path);
+    fontFiles.add(file);
+    allModuleFontFiles.add(file);
+  }
+  if (pageAssetsByRef.has(ref)) throw new Error('Duplicate installed page asset: ' + ref);
+  const asset = {isolation: page.appearance_isolation, fontFiles};
+  pageAssetsByRef.set(ref, asset);
+  pageAssetsById.set(metadata.id, pageAssetsById.has(metadata.id) ? null : asset);
+}
 // HarnessFigures validates anchors against the original image dimensions.
 const characterDirectories = [...(lock.assets || []), ...(components || [])]
   .filter(asset => (asset.kind || asset.asset_kind) === 'character')
@@ -90,10 +139,9 @@ const mediaPlaceholder = Buffer.from([
   'PYD4//6jh4IAUYD4//6gkKGHggBlAPj//nWihADN/mA=',
 ].join(''), 'base64');
 const browser = await puppeteer.launch({executablePath: process.env.HYPERFRAMES_BROWSER_PATH || process.env.CHROME_PATH || '/usr/bin/google-chrome', headless: true, args: process.platform === 'linux' ? ['--no-sandbox'] : []});
-const errors = [], items = new Map(), domTexts = [];
+const errors = [], items = new Map(), domTexts = new Map(), pageDomTexts = new Map(), pageMissing = new Map();
 // Font files served from inside the closure, by request URL.
 const closureFontsByUrl = new Map();
-const fontExtensions = ['.otf', '.ttf', '.woff', '.woff2'];
 try {
   const page = await browser.newPage();
   await page.setViewport({width: input.width || 1920, height: input.height || 1080});
@@ -186,7 +234,8 @@ try {
     await document.fonts.ready;
   });
   await page.waitForNetworkIdle();
-  for (const scene of input.scenes) for (const time of [scene.start, scene.start + scene.duration / 2, scene.start + scene.duration - .001]) {
+  const times = input.scenes.flatMap(scene => [scene.start, scene.start + scene.duration / 2, scene.start + scene.duration - .001]);
+  for (const time of times.length ? times : [0]) {
     await page.evaluate(async time => {
       await window.__example?.ready;
       const pending = [];
@@ -194,13 +243,42 @@ try {
       window.dispatchEvent(new CustomEvent('hf-seek', {detail:{time, waitUntil: promise => pending.push(promise)}}));
       await Promise.all(pending); await document.fonts.ready;
     }, time);
-    domTexts.push(...await page.evaluate(() => {
-      const result=[], walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
-      while(walker.nextNode()) { const node=walker.currentNode, element=node.parentElement;
-        if(node.textContent.trim() && element?.closest('[data-hf-layer="text"], [data-hf-layer="captions"]'))
-          result.push({text:node.textContent, font_family:getComputedStyle(element).fontFamily});
-      } return result;
-    }));
+    const dom = await page.evaluate(() => {
+      const pages = new Map([...document.querySelectorAll('[data-hf-page]')].map(node => [node, {
+        page: node.dataset.hfPage, asset: node.dataset.hfPageAsset?.trim() || '',
+      }]));
+      const host = [], pageTexts = [];
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      while (walker.nextNode()) {
+        const node = walker.currentNode, element = node.parentElement;
+        if (!node.textContent.trim() || !element) continue;
+        const wrapper = element.closest('[data-hf-page]');
+        if (!wrapper && !element.closest('[data-hf-layer="text"], [data-hf-layer="captions"]')) continue;
+        const style = getComputedStyle(element);
+        const text = {text: node.textContent, family: style.fontFamily,
+          style: style.fontStyle, weight: style.fontWeight, stretch: style.fontStretch};
+        if (!wrapper) { host.push(text); continue; }
+        if (style.visibility === 'hidden' || style.visibility === 'collapse') continue;
+        range.selectNodeContents(node);
+        if (!range.getClientRects().length) continue;
+        let visible = true;
+        for (let parent = element; parent && visible; parent = parent.parentElement) {
+          const ancestor = getComputedStyle(parent);
+          visible = ancestor.display !== 'none' && Number(ancestor.opacity) > 0;
+        }
+        if (visible) pageTexts.push({...text, ...pages.get(wrapper)});
+      }
+      return {pages: [...pages.values()], host, pageTexts};
+    });
+    for (const row of dom.pages) {
+      if (row.asset === 'project' || pageAssetsByRef.has(row.asset)) continue;
+      pageMissing.set(JSON.stringify(row), {...row, reason: 'undeclared_page_asset'});
+    }
+    for (const row of dom.host) domTexts.set(JSON.stringify(row), row);
+    for (const row of dom.pageTexts) {
+      if (row.asset === 'project' || pageAssetsByRef.has(row.asset)) pageDomTexts.set(JSON.stringify(row), row);
+    }
     for (const frame of page.frames()) {
       const inventory = await frame.evaluate(() => {
         if((document.querySelector('canvas') || window.__hfCanvasUsed) && !window.__hfTextSources?.size) throw Error('Canvas module requires a registered texts() inventory, including an empty inventory for graphics only');
@@ -224,7 +302,8 @@ try {
       await Promise.all(pending);
     }, time);
   }
-  const probeCount = await page.evaluate(async values => {
+  const domValues = [...(lock.card_fonts ? domTexts.values() : []), ...pageDomTexts.values()];
+  const probeCount = await page.evaluate(async ({values, domValues}) => {
     const probes = values.flatMap((item,index) => item.embedded ? [{index,text:item.text,family:item.font_family}] : []);
     for (const draw of window.__hfCanvasTexts.values()) {
       if (!draw.text.trim()) continue;
@@ -232,6 +311,7 @@ try {
       if (!matches.length) throw Error('Canvas text missing from texts() inventory: ' + draw.text);
       for (const index of matches) probes.push({...draw,index});
     }
+    for (const [offset, row] of domValues.entries()) probes.push({...row, index: values.length + offset});
     window.__hfFontProbes = [];
     for (const probe of probes) for (const character of new Set(probe.text.normalize('NFC'))) {
       if (/[\p{Cc}\p{Cf}\p{Z}]/u.test(character)) continue;
@@ -239,7 +319,8 @@ try {
       node.dataset.hfFontProbe = String(window.__hfFontProbes.length); node.textContent = character;
       Object.assign(node.style, {position:'fixed', top:'0', left:'0', opacity:'0'});
       if (probe.font) node.style.font = probe.font;
-      else Object.assign(node.style,{fontSize:'32px',fontFamily:probe.family || ''});
+      else Object.assign(node.style,{fontSize:'32px',fontFamily:probe.family || '',
+        fontStyle:probe.style || 'normal', fontWeight:probe.weight || 'normal', fontStretch:probe.stretch || 'normal'});
       document.body.append(node);
       window.__hfFontProbes.push({index: probe.index, character, node});
     }
@@ -247,11 +328,11 @@ try {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     for (const probe of window.__hfFontProbes) probe.stack = getComputedStyle(probe.node).fontFamily;
     return window.__hfFontProbes.length;
-  }, values);
+  }, {values, domValues});
   const probes = await page.evaluate(() => window.__hfFontProbes.map(({index, character, stack}) => ({index, character, stack})));
   if (probes.length !== probeCount) throw new Error('Font probes changed while inspecting');
   // Every declared font face on the page: stylesheet @font-face rules and constructed FontFace objects.
-  const page_fonts = await page.evaluate(() => {
+  const fontSources = await page.evaluate(() => {
     const faces = [];
     let unreadable = false;
     const visit = group => {
@@ -286,18 +367,22 @@ try {
     const theme = JSON.parse(await fs.readFile(path.join(directory,asset.vendor_path,metadata.entry),'utf8'));
     fonts = (theme.fonts || []).map(font => ({...font,path:asset.vendor_path+'/'+font.path}));
   }
-  if (!declaredFonts && closureFontsByUrl.size) {
-    // The only local fallback: font files the page actually loaded from inside the closure.
-    fonts = [...new Set(closureFontsByUrl.values())].map(file => ({path: path.relative(directory, file)}));
-  }
-  const fontFiles = [];
-  for (const font of fonts || []) {
-    const file = await fs.realpath(path.join(directory,font.path));
-    if (!file.startsWith(directory+path.sep)) throw Error('Font escaped closure');
-    fontFiles.push(file);
-  }
-  // With declared fonts only those files count as the closure; otherwise any font file inside it.
-  const allowedClosureFiles = declaredFonts ? new Set(fontFiles) : null;
+  const hostFontFiles = new Set();
+  for (const font of fonts || []) hostFontFiles.add(await inside(directory, font.path));
+  const modulePrefix = path.join(directory, 'vendor/components') + path.sep;
+  const hostAllowedFiles = declaredFonts ? hostFontFiles : new Set([...closureFontsByUrl]
+    .filter(([url, file]) => !allModuleFontFiles.has(file) && !file.startsWith(modulePrefix)
+      && !decodeURIComponent(new URL(url).pathname).startsWith('/vendor/components/'))
+    .map(([, file]) => file));
+  const scopedFiles = new Map();
+  const filesFor = asset => {
+    if (!asset) return hostAllowedFiles;
+    if (!scopedFiles.has(asset)) scopedFiles.set(asset, asset.isolation === 'self-contained' ? asset.fontFiles
+      : new Set([...hostAllowedFiles, ...asset.fontFiles]));
+    return scopedFiles.get(asset);
+  };
+  const allowedFiles = [...values.map(item => filesFor(pageAssetsByRef.get(item.asset) || pageAssetsById.get(item.asset))),
+    ...domValues.map(row => row.page !== undefined ? filesFor(pageAssetsByRef.get(row.asset)) : hostFontFiles)];
   const fileNames = new Map(), fileCoverage = new Map();
   const namesOf = async file => {
     if (!fileNames.has(file)) {
@@ -309,7 +394,7 @@ try {
     return fileNames.get(file);
   };
   const taintedOpenTypeNames = new Set();
-  let hasUnverifiableNonClosureFont = page_fonts.unreadable;
+  let hasUnverifiableNonClosureFont = fontSources.unreadable;
   const taint = bytes => {
     try { for (const name of fontNameIdentifiers(bytes)) taintedOpenTypeNames.add(name.toLowerCase()); }
     catch { hasUnverifiableNonClosureFont = true; }
@@ -322,11 +407,7 @@ try {
       return file.startsWith(directory + path.sep) && (await fs.stat(file)).isFile() ? file : null;
     } catch { return null; }
   };
-  const fromFile = async file => {
-    if (file && (allowedClosureFiles ? allowedClosureFiles.has(file) : true)) return {closure: true, file};
-    if (file) for (const name of await namesOf(file)) taintedOpenTypeNames.add(name);
-    return {closure: false};
-  };
+  const fromFile = file => file ? {closure: true, file} : {closure: false};
   const classifyUrl = async href => {
     const url = new URL(href);
     if (url.protocol === 'data:') {
@@ -359,15 +440,15 @@ try {
     if (!declaredFacesByFamily.has(key)) declaredFacesByFamily.set(key, []);
     declaredFacesByFamily.get(key).push(source);
   };
-  for (const face of page_fonts.faces) for (const source of sourceList(face.src, face.base)) {
+  for (const face of fontSources.faces) for (const source of sourceList(face.src, face.base)) {
     if (source.local !== undefined) {
       if (source.local) taintedOpenTypeNames.add(source.local.toLowerCase());
       declare(face.family, {closure: false});
     } else declare(face.family, await classifyUrl(source.url));
   }
-  for (const [position, record] of page_fonts.constructed.entries()) {
+  for (const [position, record] of fontSources.constructed.entries()) {
     if (record.kind === 'string') {
-      for (const source of sourceList(record.source, page_fonts.base)) {
+      for (const source of sourceList(record.source, fontSources.base)) {
         if (source.local !== undefined) {
           if (source.local) taintedOpenTypeNames.add(source.local.toLowerCase());
           declare(record.family, {closure: false});
@@ -385,7 +466,7 @@ try {
     }, position), 'base64');
     // A buffer counts as its closure file only when its bytes are exactly that file's bytes.
     const file = record.url ? await closureFile(record.url) : null;
-    if (file && bytes.equals(await fs.readFile(file))) { declare(record.family, await fromFile(file)); continue; }
+    if (file && bytes.equals(await fs.readFile(file))) { declare(record.family, fromFile(file)); continue; }
     taint(bytes);
     declare(record.family, {closure: false});
   }
@@ -406,17 +487,31 @@ try {
     if (!missing.has(index)) missing.set(index, new Map());
     if (!missing.get(index).has(character)) missing.get(index).set(character, reason);
   };
+  const declaredFiles = new Set([...declaredFacesByFamily.values()].flat().map(face => face.file).filter(Boolean));
+  const taintByScope = new Map();
+  const taintedNamesFor = async allowed => {
+    if (!taintByScope.has(allowed)) {
+      const names = new Set(taintedOpenTypeNames);
+      for (const file of declaredFiles) if (!allowed.has(file)) {
+        for (const name of await namesOf(file)) names.add(name);
+      }
+      taintByScope.set(allowed, names);
+    }
+    return taintByScope.get(allowed);
+  };
   for (const [id, probe] of probes.entries()) {
     const used = platformFonts.get(id) || [];
     const faces = familyList(probe.stack).flatMap(family => declaredFacesByFamily.get(family) || []);
     if (!(used.length > 0 && used.every(font => font.isCustomFont && font.glyphCount > 0))) { miss(probe.index, probe.character, 'not_custom_font'); continue; }
-    if (faces.some(face => !face.closure)) { miss(probe.index, probe.character, 'ambiguous_non_closure_font_source'); continue; }
+    const allowed = allowedFiles[probe.index];
+    if (faces.some(face => !face.closure || !allowed.has(face.file))) { miss(probe.index, probe.character, 'ambiguous_non_closure_font_source'); continue; }
     if (hasUnverifiableNonClosureFont) { miss(probe.index, probe.character, 'ambiguous_font_provenance'); continue; }
     const candidates = [...new Set(faces.map(face => face.file))];
     let matched = [], tainted = false;
+    const taintedNames = await taintedNamesFor(allowed);
     for (const font of used) {
       const rendered = [font.familyName, font.postScriptName].filter(Boolean).map(name => name.toLowerCase());
-      if (rendered.some(name => taintedOpenTypeNames.has(name))) tainted = true;
+      if (rendered.some(name => taintedNames.has(name))) tainted = true;
       const hits = [];
       for (const file of candidates) { const names = await namesOf(file); if (rendered.some(name => names.has(name))) hits.push(file); }
       if (!hits.length) { matched = null; break; }
@@ -432,20 +527,41 @@ try {
     const cues=JSON.parse(await fs.readFile(path.join(directory,'runtime/cues.json'),'utf8'));
     const visit=value=>{ if(Array.isArray(value)) value.forEach(visit); else if(value && typeof value==='object') { if(typeof value.char==='string') captionText+=value.char; Object.values(value).forEach(visit); } }; visit(cues);
   } catch(error) { if(error.code!=='ENOENT') throw error; }
-  const domCharacters=actualCharacters(domTexts.map(item=>item.text).join('')+captionText);
-  const characters = actualCharacters(values.filter(item=>item.embedded).map(item=>item.text).join('')+(lock.card_fonts?[...domCharacters].join(''):''));
-  const covered = new Set();
-  for (const file of fontFiles) for (const char of coveredCharacters(await fs.readFile(file), characters)) covered.add(char);
+  const issues = index => [...(missing.get(index) || [])].map(([char, reason]) => ({char, codepoint: codepoint(char), reason}));
   for (const [index, item] of values.entries()) {
     if (!item.embedded) continue;
-    for (const char of actualCharacters(item.text)) if (!covered.has(char)) miss(index, char, 'cmap_missing');
-    item.missing_characters = [...(missing.get(index) || new Map())].map(([char, reason]) => ({char, codepoint: codepoint(char), reason}));
+    item.missing_characters = issues(index);
     item.font_coverage = item.missing_characters.length === 0;
   }
+  const domMissing = new Map();
+  for (const [offset, row] of domValues.entries()) {
+    const failures = issues(values.length + offset);
+    if (row.page !== undefined) {
+      for (const issue of failures) {
+        const failure = {page: row.page, asset: row.asset, ...issue};
+        pageMissing.set(JSON.stringify(failure), failure);
+      }
+    } else {
+      for (const issue of failures) domMissing.set(issue.char, issue);
+      if (!row.family.includes('HarnessFont_')) for (const char of actualCharacters(row.text)) {
+        if (!domMissing.has(char)) domMissing.set(char, {char, codepoint: codepoint(char), reason: 'not_host_font'});
+      }
+    }
+  }
+  if (lock.card_fonts) {
+    const captionCharacters = actualCharacters(captionText), covered = new Set();
+    for (const file of hostFontFiles) {
+      for (const char of coveredCharacters(await fs.readFile(file), captionCharacters)) covered.add(char);
+    }
+    for (const char of captionCharacters) if (!covered.has(char)) {
+      domMissing.set(char, {char, codepoint: codepoint(char), reason: 'cmap_missing'});
+    }
+  }
   if (errors.length) throw new Error(errors.join('; '));
-  const dom_fonts = lock.card_fonts ? {coverage:[...domCharacters].every(char=>covered.has(char)) && domTexts.every(item=>item.font_family.includes('HarnessFont_')),
-    missing:[...domCharacters].filter(char=>!covered.has(char)).map(char => ({char, codepoint: codepoint(char)}))} : null;
-  process.stdout.write(JSON.stringify({schema_version:1, complete:true, items:values, dom_fonts}));
+  const dom_fonts = lock.card_fonts ? {coverage: domMissing.size === 0, missing: [...domMissing.values()]} : null;
+  const page_fonts = pageDomTexts.size || pageMissing.size
+    ? {coverage: pageMissing.size === 0, missing: [...pageMissing.values()]} : null;
+  process.stdout.write(JSON.stringify({schema_version:1, complete:true, items:values, dom_fonts, page_fonts}));
 } catch (error) {
   // A refused request (escaped path, external source) often surfaces later as a page error; name it first.
   if (errors.length && error.message !== errors.join('; ')) throw new Error(errors.join('; ') + '; then: ' + error.message);

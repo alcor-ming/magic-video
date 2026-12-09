@@ -168,15 +168,16 @@
     for (const name of [...stage.style]) if (name.startsWith("--appearance-")) stage.style.removeProperty(name);
     for (const [name, value] of variables) stage.style.setProperty(name, value);
     if (color !== null) stage.style.backgroundColor = color;
+    const hostNodes = selector => [...stage.querySelectorAll(selector)].filter(node => !node.closest('[data-hf-page]'));
     if (lock.card_fonts?.fonts.length) {
       stage.style.fontFamily = appearance.fontFamily;
       stage.style.setProperty('--appearance-typography-body', appearance.fontFamily);
-      for (const node of stage.querySelectorAll('[data-hf-layer="text"], [data-hf-layer="captions"], [data-appearance-text]')) node.style.fontFamily = appearance.fontFamily;
+      for (const node of hostNodes('[data-hf-layer="text"], [data-hf-layer="captions"], [data-appearance-text]')) node.style.fontFamily = appearance.fontFamily;
     }
     // Explicit opt-in selectors prevent the adapter from redesigning a Scene.
     if (!appearance.theme) return appearance;
-    for (const element of stage.querySelectorAll("[data-appearance-text]")) element.style.color = "var(--appearance-colors-text)";
-    for (const element of stage.querySelectorAll("[data-appearance-card]")) element.style.backgroundColor = "var(--appearance-surface-color)";
+    for (const element of hostNodes("[data-appearance-text]")) element.style.color = "var(--appearance-colors-text)";
+    for (const element of hostNodes("[data-appearance-card]")) element.style.backgroundColor = "var(--appearance-surface-color)";
     return appearance;
   }
   function isElement(value) {
