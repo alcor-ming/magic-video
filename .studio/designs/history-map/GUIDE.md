@@ -44,9 +44,9 @@
 
 ## 5. 接线草稿
 
-`history-map` v3 提供可直接挂载的 `history-map/map-page@v1`。宿主卡在 `references` 声明它，安装后用标准 `meta` 和 `create` 接入复合页。它带六秒默认示意、宿主字体支持和可选数据覆写。挂载、史实与转场规则见 [供页指南](assets/map-page/PAGE_GUIDE.md)。
+`history-map` v4 提供可直接挂载的 `history-map/map-page@v1`。宿主卡在 `references` 声明它，安装后用标准 `meta` 和 `create` 接入复合页。它带六秒默认示意、宿主字体支持和可选数据覆写。挂载、史实与转场规则见 [供页指南](assets/map-page/PAGE_GUIDE.md)。
 
-在明确选择 `history-map` 的作品里备好 Plan。初次复用可以物化示例，再把同相对路径的工程源文件复制到自己的可编辑工程。保留工程已有的 `project-config.json` 声明，合并示例的 `snapshot_dependencies`，保留工程本地运行库与冻结外观。在 Plan 中登记 `history-map/world@v2`、`history-map/plates@v3`。安装时用实际的 `--work`、`--variant` 调用 `component install history-map/world` 和 `component install history-map/plates`，按命令帮助提供 Binding 和对应 Scene。独立练习可以用 `component install … --project <目录>`。同一素材的多张纸偶可共用一次 `diecut` 结果。
+在明确选择 `history-map` 的作品里备好 Plan。初次复用可以物化示例，再把同相对路径的工程源文件复制到自己的可编辑工程。保留工程已有的 `project-config.json` 声明，合并示例的 `snapshot_dependencies`，保留工程本地运行库与冻结外观。在 Plan 中登记 `history-map/world@v3`、`history-map/plates@v3`。安装时用实际的 `--work`、`--variant` 调用 `component install history-map/world` 和 `component install history-map/plates`，按命令帮助提供 Binding 和对应 Scene。独立练习可以用 `component install … --project <目录>`。同一素材的多张纸偶可共用一次 `diecut` 结果。
 
 | 资产 | 调用与数据 |
 |---|---|
@@ -66,6 +66,10 @@
 ### v3 迁移
 
 先通过 `variant design-update` 采用新卡快照。旧工程可继续使用已安装的旧积木和对应导入。采用新积木时，显式重装所需资产，将工程导入、`snapshot_dependencies` 和 Plan 引用同时指向 `world@v2` 与 `plates@v3`。`world@v2` 声明宿主 Three.js 0.160.0，`plates@v3` 会推迟隐藏容器的布局测量，直至可见并取得有效尺寸。
+
+### v4 迁移
+
+先通过 `variant design-update` 采用新卡快照，再显式重装 `history-map/world`。把工程导入、`snapshot_dependencies` 和 Plan 引用改到 `world/v3`（`world@v3`）；旧导入与已安装的 `world/v2` 保持可用。图钉、接触阴影与重复实体纸片按批次提交，画面不变。
 
 ### 旧 Work 从 `plates@v1` 升级到 v2 的迁移记录
 

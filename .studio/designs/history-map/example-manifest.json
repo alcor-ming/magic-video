@@ -1,11 +1,11 @@
 {
   "design": "history-map",
-  "version": 3,
+  "version": 4,
   "files": [
     {
       "source": "example/ANIMATION_PLAN.md",
       "target": "ANIMATION_PLAN.md",
-      "sha256": "a7997c6b63b2d220a3c913a4f067f968c4efb89b8d0697c788ea4b1e2255ade8",
+      "sha256": "4923c049fc534a86f8dfa230930e7e81513354a38b0877243f85cb19841166ed",
       "origin": "历史地图桌",
       "version": "3",
       "license": "Apache-2.0",
@@ -616,7 +616,7 @@
     {
       "source": "example/napoleon.js",
       "target": "napoleon.js",
-      "sha256": "19a14e7047c9b7e8467a1f14d72a010433242e8097ed75fa137751256d2cb928",
+      "sha256": "03d6b01a6fd251ff86d4c7c146458607e13eb60017143e4d941f6d1cad19ec2c",
       "origin": "历史地图桌",
       "version": "3",
       "license": "Apache-2.0",
@@ -629,7 +629,7 @@
     {
       "source": "example/project-config.json",
       "target": "project-config.json",
-      "sha256": "1ce8f12fcb53c8e071fb356f77a096c8845b9bf496c8ba550b0d92e110d7ab70",
+      "sha256": "63257571ee778b583eb0ab5b358e556d18280ed5c15c89016e4f81a8125b2a4f",
       "origin": "历史地图桌",
       "version": "3",
       "license": "Apache-2.0",
@@ -706,10 +706,10 @@
     },
     {
       "source": "assets/world/asset.json",
-      "target": "vendor/components/history-map/world/v2/asset.json",
-      "sha256": "a14567c0d8b4f776dbe6966edb82ac5fa38bf51bd8ba167e014e72a59e44ce92",
+      "target": "vendor/components/history-map/world/v3/asset.json",
+      "sha256": "1f39455dd0bb762f37106d0b8bd72272030379520e6cbb426e42926f0e13c824",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -719,10 +719,10 @@
     },
     {
       "source": "assets/world/atmo.js",
-      "target": "vendor/components/history-map/world/v2/atmo.js",
+      "target": "vendor/components/history-map/world/v3/atmo.js",
       "sha256": "cc982bef8fb524cd43ed95c5044a49626b2b578c047f2cc802fd4334715e8e4b",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -732,10 +732,10 @@
     },
     {
       "source": "assets/world/batches.js",
-      "target": "vendor/components/history-map/world/v2/batches.js",
-      "sha256": "0a97f59b65c1e1274cae32ecb3a0aa35f85349517385b79c25a90347f09b21c0",
+      "target": "vendor/components/history-map/world/v3/batches.js",
+      "sha256": "fd4bb8fc7459c2cc1c331c5fd5e53eedd5e9e825c72d905efc808417796bda0e",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -745,10 +745,10 @@
     },
     {
       "source": "assets/world/battle-particles.js",
-      "target": "vendor/components/history-map/world/v2/battle-particles.js",
+      "target": "vendor/components/history-map/world/v3/battle-particles.js",
       "sha256": "dd87825292646ae6287ecc3e5a2a3390ec89aad1087f6f207fdd341e4eddd5ea",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -758,10 +758,10 @@
     },
     {
       "source": "assets/world/card.js",
-      "target": "vendor/components/history-map/world/v2/card.js",
-      "sha256": "3ab666cfebae874fbcc1a2f3ec45a83bcd7934c898e698207b901b06e653dfb5",
+      "target": "vendor/components/history-map/world/v3/card.js",
+      "sha256": "9b27ddffadb7bc846a77cd915bd58a27a28909da7565675e084aac6e8199165f",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -771,10 +771,10 @@
     },
     {
       "source": "assets/world/diecut.js",
-      "target": "vendor/components/history-map/world/v2/diecut.js",
+      "target": "vendor/components/history-map/world/v3/diecut.js",
       "sha256": "0d73ad23797dff22a60047be832fcdd7ed82ffb62e71fcb8f3a57cd4dd9eca7d",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -784,10 +784,10 @@
     },
     {
       "source": "assets/world/index.js",
-      "target": "vendor/components/history-map/world/v2/index.js",
-      "sha256": "5d0d4090c0ffaee753fab2f0ab41c8b163325198014fc020464a2fa4654726e9",
+      "target": "vendor/components/history-map/world/v3/index.js",
+      "sha256": "33e166154464fc2ae8586a9be72942de197f5af19a56803b3ff8ccf8a0853727",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -797,10 +797,10 @@
     },
     {
       "source": "assets/world/mapdraw.js",
-      "target": "vendor/components/history-map/world/v2/mapdraw.js",
+      "target": "vendor/components/history-map/world/v3/mapdraw.js",
       "sha256": "cf2d8938b7075b046f7fb986c7e01c806ae752f4bc333e4f78adcd46a5a39eb7",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -810,10 +810,10 @@
     },
     {
       "source": "assets/world/post.js",
-      "target": "vendor/components/history-map/world/v2/post.js",
+      "target": "vendor/components/history-map/world/v3/post.js",
       "sha256": "ad6bbbac0aee2c0a03b55a6580043a7a593fe8c7213b6a023d5752a0a895187f",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -823,10 +823,10 @@
     },
     {
       "source": "assets/world/sprites.js",
-      "target": "vendor/components/history-map/world/v2/sprites.js",
+      "target": "vendor/components/history-map/world/v3/sprites.js",
       "sha256": "a0941dfbef601b6886d1feaaf2740865bd56d7fb831f0d5741a404e3792739eb",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -836,10 +836,10 @@
     },
     {
       "source": "assets/world/table.js",
-      "target": "vendor/components/history-map/world/v2/table.js",
+      "target": "vendor/components/history-map/world/v3/table.js",
       "sha256": "7d38baa1da0981505edb25d900e247ca9ca238e9dcfe45429ed60ef361807232",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -849,10 +849,10 @@
     },
     {
       "source": "assets/world/textures/fog.webp",
-      "target": "vendor/components/history-map/world/v2/textures/fog.webp",
+      "target": "vendor/components/history-map/world/v3/textures/fog.webp",
       "sha256": "c8199c4328dee39ca24ed913afb9e045f7ff6faa598a25b7cf43e3d8e1f29750",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -862,10 +862,10 @@
     },
     {
       "source": "assets/world/textures/paper-grain.webp",
-      "target": "vendor/components/history-map/world/v2/textures/paper-grain.webp",
+      "target": "vendor/components/history-map/world/v3/textures/paper-grain.webp",
       "sha256": "d9cf5815059a77dfba5bdbdc7e83c0f24d328f1dca03dc2a7ab7aeda66174d4e",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "CC0-1.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -875,10 +875,10 @@
     },
     {
       "source": "assets/world/textures/wood.webp",
-      "target": "vendor/components/history-map/world/v2/textures/wood.webp",
+      "target": "vendor/components/history-map/world/v3/textures/wood.webp",
       "sha256": "0fce7047f3787bc2043be81a0c32289b49a01b574bf0585911c79378fb0b99cf",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
@@ -888,10 +888,10 @@
     },
     {
       "source": "assets/world/util.js",
-      "target": "vendor/components/history-map/world/v2/util.js",
+      "target": "vendor/components/history-map/world/v3/util.js",
       "sha256": "9dc245b4a2c95d463d04aa7362a19f4957cb2c0cc2a98d08e93d5af79a5106b3",
       "origin": "历史地图桌",
-      "version": "2",
+      "version": "3",
       "license": "Apache-2.0",
       "purpose": "三皇会战示例资源",
       "packages": [
