@@ -1,0 +1,8 @@
+{
+  "schema": "magic-video-vnext/v1",
+  "line": "vnext",
+  "checkEntrypoint": "scripts/mh-check.sh",
+  "featureMap": "FEATURE_MAP.md",
+  "verifySkill": "skills/verify-magic-video/SKILL.md",
+  "lfsPolicy": "forbidden-in-public-tree"
+}

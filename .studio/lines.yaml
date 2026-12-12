@@ -1,4 +1,0 @@
-{
-  "version": 2,
-  "note": "Design cards under .studio/designs/<id>/design.json own identities and modifiable defaults; historical line ids are kept only in lines.py for locating old objects."
-}

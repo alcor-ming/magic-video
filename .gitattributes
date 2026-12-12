@@ -1,16 +1,19 @@
-# Package, lock and card hashes cover exact bytes: keep LF on every platform, including Windows checkouts.
 * text=auto eol=lf
 *.png binary
 *.jpg binary
 *.jpeg binary
-*.gif binary
 *.webp binary
-*.otf binary
-*.ttf binary
-*.woff binary
-*.woff2 binary
-*.mp3 binary
+*.gif binary
+*.avif binary
 *.wav binary
+*.mp3 binary
+*.flac binary
 *.mp4 binary
+*.mov binary
+*.webm binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
 *.zip binary
-*.whl binary
+*.glb binary
+*.wasm binary
