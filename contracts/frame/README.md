@@ -1,0 +1,30 @@
+# S0 帧与宿主契约
+
+从仓根用 Node 24 执行 `node tests/host/export.mjs <空产物目录>`，可追加 `--diagnostics`。每个目标帧使用新的合成页，输出六张 1920×1080 PNG 和 `gpu.json`，拒绝覆盖。标准套件为 `sh scripts/mh-check.sh --suite host`。
+
+开发侧 `web/build/bundle.mjs` 只打包锁定的 Three 与同包 RoundedBoxGeometry。`distribution/runtime/recipe.mjs` 使用 `MAGIC_VIDEO_R_NODE_MODULES` 指定的依赖目录或 `web/node_modules`，均须匹配锁定包名与版本。缺本地安装时在临时目录执行 `npm ci --offline`，由 npm 校验锁文件完整性。Mac 采用锁定的 Chrome for Testing 158.0.8127.88 和 ANGLE Metal。Windows D3D11 仅有启动配方，尚待 J15。
+
+## FrameState/v1
+
+Node 和浏览器共享 `web/stage3d-core/evaluate/frame.mjs`。`evaluateFrame(plan,n,cards)` 接收只读计划、整数帧和离线子卡句柄表。省略表可纯查世界与切段，合成时必须绑定子卡。右手米制，Y 向上，+Z 朝观众。键间用 smoothstep，端点外保持。先求动作与父子支点，再插值镜头和灯组权重。
+
+| 字段 | 语义 |
+|---|---|
+| `schema,n,primarySurface` | 唯一主表面 `Stage(stageId)` 或 `Page(instanceId,cardId,inFrame,sourceIn)`，以 `kind` 区分。 |
+| `localFrame,page,labels` | Stage 前两项为 null，只呈现舞台标题。Page 从 `sourceIn + (n - inFrame)` 调 `evaluate(localFrame,immutableInputs)`，返回 `pagePrimitives,labels,protectedRects`。页面无自有时钟、外部加载或第二画布。 |
+| `overlaySlot,caption,captionContext` | `null` 表示无头像，Portrait 有 `speakerId,assetHandle,safeSlot,identifiesSpeaker`。保护区为视口百分比 `[left,top,width,height]`。先保护字幕、脸、钩子、关键图文，再从右至左选槽，否则隐藏。`activeSpeakerId,speakerSide` 来自字幕映射。仅可见且可识别的同人头像令 `hideSpeakerPlate` 为真。 |
+| `camera,lighting,positions,anchors,actions` | 单相机 `eye,aim,fovY`，灯组为昼暮夜三权重，节点与支点均为世界坐标，动作按通道索引。 |
+
+合成顺序为不透明主表面、可选头像、当前页 L4、唯一根 L5。关闭字幕不创建 L5。讲述卡前 `[0,ceil(2p/q))` 检查可见主角、钩子、避让、安全区与溢出。示例第 210 帧 `localFrame=0`，`caption.id=explain`，`hideSpeakerPlate=true`。第 270 帧 `localFrame=null`、同句恢复名牌。非法例为第 210 帧局部时间 210，或请求第 360 帧。
+
+舞台扩展以 `register(context)` 获取唯一 `THREE`、受控 `rounded` 和一次性 `renderer()`。返回 `THREE,constructors,renderer,render,dispose`，三项构造器按 Mesh、BufferGeometry、WebGLRenderer 排列。宿主验证精确对象身份，负责预热、绘制顺序、栅栏与销毁。`render` 同步全量覆盖本帧，返回脸部投影和可见性，`dispose` 可重复。此入口属受审可信代码，无安全沙箱承诺。
+
+## GpuEvidence/v1
+
+必含 `schema,host,gl,system,hardware`。`host` 锁 OS、架构、浏览器进程、版本与启动意图。`gl` 记录实际舞台未掩码 vendor、renderer、WebGL2 版本、上下文属性、扩展和试绘。`system` 保留同进程 browser target 的设备、驱动、特性、辅助属性及 GPU 进程号。可放行例为双方 Apple M5 Metal，WebGL 和合成均 `enabled`，独立 GPU 进程稳定，`trial` 为 `{"pass":true,"format":"RGBA16F","samples":4,"color":[1,0.5,0.25,0.25],"depth":128}`。样本数须逐格式查询并经混合、深度采样和 resolve 读回。任一侧 SwiftShader、WARP、软件适配器、掩码、身份冲突或上下文丢失均不能记为硬件通过。
+
+## FrameSync/v1
+
+合法首请求如 `{"schema":"FrameSync/v1","job":"run-a","sequence":1,"n":210}`。每个根只注册一个同 ID 暂停时间线。`bridge.seek(n)` 生成单调序号，同步派发 `hf-seek` 并登记 `waitUntil`，`detail.time` 仅比对，不二次量化。超时或被取代的请求不得回写。相同 n 也使用新序号。序号 2 已提交后拿序号 1 确认即为非法。串行抓取由 `Page.captureScreenshot` 输出整页 PNG，抓后复核同一三元组。
+
+仅诊断模式启用 World、Page、L4、L5 帧码。横坐标起点依次为 0、340、680、1020，每格 6×10，白黑前导后接 n 的 53 位二进制。A 页无 Page 码，B 页无 World 码。`tests/host/host_j1_j3.test.mjs` 解码真实像素，同时检查可访问字幕、动态子卡、乱序重放和超时竞争。
