@@ -1,4 +1,5 @@
 """Public history example and a silent Work's actual registration path."""
+import atexit
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
@@ -8,11 +9,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_work_cli import REPO, WORK_CLI as cli
+if __package__:
+    from .test_work_cli import REPO, WORK_CLI as cli
+else:
+    from test_work_cli import REPO, WORK_CLI as cli
 import design_examples
 import designs
 import storage
@@ -42,9 +47,9 @@ class HistoryMapTest(unittest.TestCase):
             'HYPERFRAMES_AI_ASSET_CONFIG': '', 'HYPERFRAMES_AI_RESOLVED_CONFIG': '',
             'HYPERFRAMES_AI_HOME': '', 'HYPERFRAMES_AI_REVIEW': '0',
         }))
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        self.enterContext(patch.object(tempfile, 'tempdir', str(temp_root)))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copytree(REPO / '.studio/templates', self.root / '.studio/templates')
         self.three = fixture_host(self.root)
 
@@ -108,14 +113,7 @@ class HistoryMapTest(unittest.TestCase):
         self.assertEqual({p.relative_to(REPO).as_posix() for p in CARD.rglob('*') if p.is_file()},
                          {name for name in manifest['files'] if name.startswith('.studio/designs/history-map/')})
 
-    def test_plate_date_lifetimes_and_font_families(self):
-        node = shutil.which('node')
-        if node is None:
-            self.skipTest('Node is required to import the plates module')
-        script = r'''
-import assert from 'node:assert/strict';
-const { createPlates } = await import(process.argv[1]);
-
+    DOM = r'''
 class Element {
   constructor() {
     this.ownerDocument = document;
@@ -152,6 +150,15 @@ const document = globalThis.document = {
   createElementNS() { return new Element(); },
 };
 document.head = new Element();
+'''
+
+    def test_plate_date_lifetimes_and_font_families(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('Node is required to import the plates module')
+        script = self.DOM + r'''
+import assert from 'node:assert/strict';
+const { createPlates } = await import(process.argv[1]);
 
 for (const [fontFamily, expected] of [
   ['Inter', '"Inter", "Source Han Sans CN", sans-serif'],
@@ -397,16 +404,18 @@ plates.apply(1);
         self.assertEqual(legacy_entry, (old_snapshot / old_vendor / 'plates.js').read_bytes())
         design_snapshot.verify(variant / receipt['path'], receipt)
 
-    def test_world_batches_pins_cards_bounds_and_dispose(self):
-        node = shutil.which('node')
-        if node is None:
-            self.skipTest('Node is required to import the world batches module')
-        script = r'''
+    THREE_SANDBOX = r'''
 import assert from 'node:assert/strict';
 
+const live = { geometry: new Set(), material: new Set(), texture: new Set(), batch: new Set() };
+class Resource {
+  constructor(kind) { this.pool = live[kind]; this.pool.add(this); this.disposed = false; }
+  dispose() { this.pool.delete(this); this.disposed = true; }
+}
 class Vector3 {
   constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
   set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+  setScalar(value) { return this.set(value, value, value); }
   copy(v) { return this.set(v.x, v.y, v.z); }
   clone() { return new Vector3(this.x, this.y, this.z); }
   add(v) { this.x += v.x; this.y += v.y; this.z += v.z; return this; }
@@ -422,6 +431,7 @@ class Vector3 {
 }
 class Vector2 {
   constructor(x = 0, y = 0) { this.x = x; this.y = y; }
+  set(x, y) { this.x = x; this.y = y; return this; }
 }
 class Color {
   constructor(value = 0xffffff) {
@@ -430,6 +440,7 @@ class Color {
     else { this.r = this.g = this.b = 1; }
   }
   setScalar(v) { this.r = this.g = this.b = v; return this; }
+  setRGB(red, green, blue) { Object.assign(this, { r: red, g: green, b: blue }); }
   clone() { return new Color(this); }
 }
 class Matrix4 {
@@ -503,8 +514,8 @@ class InstancedBufferAttribute extends Float32BufferAttribute {
   constructor(array, itemSize) { super(array, itemSize); this.isInstancedBufferAttribute = true; }
   setX(index, value) { this.array[index] = value; return this; }
 }
-class BufferGeometry {
-  constructor() { this.kind = 'BufferGeometry'; this.attributes = {}; this.boundingSphere = null; this.disposed = false; }
+class BufferGeometry extends Resource {
+  constructor() { super('geometry'); this.kind = 'BufferGeometry'; this.attributes = {}; this.boundingSphere = null; }
   setAttribute(name, attribute) { this.attributes[name] = attribute; return this; }
   setIndex(index) { this.index = index; return this; }
   computeBoundingSphere() {
@@ -521,7 +532,6 @@ class BufferGeometry {
     for (let i = 0; i < p.length; i += 3) radius = Math.max(radius, Math.hypot(p[i] - center.x, p[i + 1] - center.y, p[i + 2] - center.z));
     this.boundingSphere = new Sphere(center, radius);
   }
-  dispose() { this.disposed = true; }
 }
 class PlaneGeometry extends BufferGeometry {
   constructor(w = 1, h = 1) {
@@ -529,6 +539,13 @@ class PlaneGeometry extends BufferGeometry {
     const hw = w / 2, hh = h / 2;
     this.attributes.position = { array: [-hw, -hh, 0, hw, -hh, 0, hw, hh, 0, -hw, hh, 0] };
     this.computeBoundingSphere();
+  }
+  translate(x, y, z) {
+    const points = this.attributes.position.array;
+    for (let index = 0; index < points.length; index += 3) {
+      points[index] += x; points[index + 1] += y; points[index + 2] += z;
+    }
+    return this;
   }
 }
 class CylinderGeometry extends BufferGeometry {
@@ -540,8 +557,9 @@ class SphereGeometry extends BufferGeometry {
 class BoxGeometry extends BufferGeometry {
   constructor(w = 1, h = 1, d = 1) { super(); this.kind = 'Box'; this.boundingSphere = new Sphere(new Vector3(), Math.hypot(w, h, d) / 2); }
 }
-class InstancedMesh {
+class InstancedMesh extends Resource {
   constructor(geometry, material, count) {
+    super('batch');
     this.geometry = geometry; this.material = material; this.capacity = count; this.count = count;
     this.visible = true; this.frustumCulled = false; this.boundingSphere = null; this.instanceColor = null;
     this.castShadow = false; this.receiveShadow = false; this.renderOrder = 0; this.disposed = false;
@@ -556,15 +574,14 @@ class InstancedMesh {
     this.instanceColor.array[index * 3 + 1] = color.g;
     this.instanceColor.array[index * 3 + 2] = color.b;
   }
-  dispose() { this.disposed = true; }
 }
 let materialId = 0;
-class Material {
+class Material extends Resource {
   constructor(params = {}) {
+    super('material');
     Object.assign(this, params);
     this.id = ++materialId;
     this.color = params.color instanceof Color ? params.color : new Color(params.color);
-    this.disposed = false;
     this.onBeforeCompile = undefined;
   }
   clone() {
@@ -574,7 +591,6 @@ class Material {
     return m;
   }
   customProgramCacheKey() { return this.onBeforeCompile ? this.onBeforeCompile.toString() : ''; }
-  dispose() { this.disposed = true; }
 }
 class MeshStandardMaterial extends Material {}
 class MeshPhysicalMaterial extends Material {}
@@ -582,9 +598,12 @@ class MeshBasicMaterial extends Material {}
 class MeshDepthMaterial extends Material {}
 class MeshDistanceMaterial extends Material {}
 let textureId = 0;
-class CanvasTexture {
-  constructor(image) { this.image = image; this.id = ++textureId; this.colorSpace = ''; this.disposed = false; }
-  dispose() { this.disposed = true; }
+class CanvasTexture extends Resource {
+  constructor(image) {
+    super('texture');
+    this.isTexture = true; this.image = image; this.id = ++textureId; this.colorSpace = ''; this.repeat = new Vector2();
+  }
+  clone() { return new CanvasTexture(this.image); }
 }
 class Canvas {
   constructor() { this.width = 0; this.height = 0; }
@@ -594,6 +613,8 @@ class Canvas {
       createRadialGradient() { return { addColorStop() {} }; },
       createLinearGradient() { return { addColorStop() {} }; },
       fillRect() {}, strokeRect() {},
+      drawImage() {}, beginPath() {}, moveTo() {}, bezierCurveTo() {}, fill() {},
+      getImageData() { return { data: new Uint8ClampedArray(4) }; },
     };
   }
 }
@@ -611,6 +632,13 @@ const THREE = {
 };
 globalThis.THREE = THREE;
 globalThis.window = globalThis;
+'''
+
+    def test_world_batches_pins_cards_bounds_and_dispose(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('Node is required to import the world batches module')
+        script = self.THREE_SANDBOX + r'''
 globalThis.document = { createElement: () => new Canvas() };
 const { createCardBatches } = await import(process.argv[1]);
 
@@ -797,6 +825,213 @@ const near = (a, b) => Math.abs(a - b) < 1e-6;
                                  (CARD / 'assets/world/batches.js').as_uri()],
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def probe_world_apply(self, *modes):
+        """Run the example's create/apply/dispose with a fixed scene and an all-in-view renderer."""
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('Node is required to run the history-map example')
+        entry = (CARD / 'example/napoleon.js').read_text(encoding='utf-8')
+        timeline, marker, _ = entry.partition('async function build(')
+        self.assertTrue(marker)
+        for asset in ('world', 'plates'):
+            timeline = timeline.replace(f'./vendor/components/history-map/{asset}/v3/',
+                                        (CARD / 'assets' / asset).as_uri() + '/')
+        fixture = self.root / 'fixed.mjs'
+        fixture.write_text(timeline + r'''
+function platesSpec() { return { date: [{ at: 0, year: 1805, date: '12月1日' }] }; }
+function build(world, state) {
+  const { count, split } = world.renderer.canvas;
+  const paper = { canvas: {}, aspect: 1, floorV: 0, polys: [[[0, 0], [1, 0], [1, 1], [0, 1]]] };
+  state.candle = world.candle();
+  world.S = state;
+  state.fireAt = state.fire2At = [0, 0, 0];
+  const fog = world.fogSheet();
+  state.updaters = [time => fog.set(time, time < 4.1 ? 0.4 : 0)];
+  for (let index = 0; index < count; index++) {
+    const x = (index % 8) * 0.15, z = Math.floor(index / 8) * 0.15;
+    const pin = world.pin(0x2b4f8c, '#3a62b8');
+    state.pins.push({ apply() { pin.position.set(x, 0, z); } });
+    for (const solid of [true, false]) {
+      const card = world.makeCard(paper, { solid, batch: !split, height: 0.1 });
+      state.cards.push({ apply() { card.set({ x, z: z + (solid ? 0.05 : 0.1) }); } });
+    }
+  }
+}
+''', encoding='utf-8')
+        script = self.DOM + self.THREE_SANDBOX + r'''
+const makeElement = document.createElement;
+document.createElement = tag => tag === 'canvas' ? new Canvas() : makeElement(tag);
+globalThis.Image = class {
+  set src(url) { this.width = this.height = 1; this.onload(); }
+};
+class Group {
+  children = [];
+  visible = true;
+  userData = {};
+  position = new Vector3();
+  rotation = new Vector3();
+  scale = new Vector3(1, 1, 1);
+  quaternion = { copy() {} };
+  matrixWorld = new Matrix4();
+  add(child) { child.parent = this; this.children.push(child); }
+  remove(child) { this.children.splice(this.children.indexOf(child), 1); child.parent = null; }
+  clear() { this.children.length = 0; }
+  traverse(visit) {
+    visit(this);
+    for (const child of this.children) child.traverse ? child.traverse(visit) : visit(child);
+  }
+  updateMatrixWorld() {
+    const { x, y, z } = this.position;
+    this.matrixWorld.setPosition(x, y, z);
+    if (this.parent) this.matrixWorld.multiplyMatrices(this.parent.matrixWorld, this.matrixWorld);
+    for (const child of this.children) child.updateMatrixWorld?.();
+  }
+}
+class Mesh extends Group {
+  constructor(geometry, material) { super(); this.geometry = geometry; this.material = material; }
+}
+class Camera extends Group {
+  projectionMatrix = new Matrix4();
+  matrixWorldInverse = new Matrix4();
+  up = new Vector3();
+  clone() { return new Camera(); }
+  lookAt() {}
+  updateProjectionMatrix() {}
+}
+class Light extends Group {
+  color = new Color();
+  groundColor = new Color();
+  target = new Group();
+  shadow = { mapSize: new Vector2(), camera: new Camera(), updateMatrices() {}, dispose() {} };
+}
+class Target {
+  texture = new CanvasTexture();
+  constructor(width, height, options) { this.depth = options?.depthTexture; }
+  dispose() { this.texture.dispose(); this.depth?.dispose(); }
+}
+class Renderer {
+  shadowMap = {};
+  constructor({ canvas }) { this.canvas = canvas; }
+  setPixelRatio() {}
+  setSize() {}
+  setRenderTarget(target) { this.target = target; }
+  render(scene, camera) {
+    const frame = this.frame;
+    frame.renders++;
+    const main = scene === this.world.scene;
+    if (!main) frame.post++;
+    const shadows = main && this.shadowMap.enabled
+      ? Object.values(this.world.lights).filter(light => light.visible && light.castShadow).length : 0;
+    function submit(object) {
+      if (!object.visible) return;
+      if (object.geometry) {
+        const instances = object instanceof InstancedMesh ? object.count : 1;
+        if (!instances) return;
+        const groups = Array.isArray(object.material) ? object.geometry.groups.length : 1;
+        const draws = groups * (1 + (object.castShadow ? shadows : 0));
+        frame.draws += draws;
+        if (object instanceof InstancedMesh) frame.batches += draws;
+        if (main) frame.visible += instances;
+        else frame.postDraws += draws;
+      }
+      object.children?.forEach(submit);
+    }
+    submit(scene);
+  }
+  dispose() { this.disposed = true; }
+  forceContextLoss() { this.lost = true; }
+}
+Object.assign(THREE, {
+  REVISION: '160', Group, Scene: Group, Mesh, PerspectiveCamera: Camera, OrthographicCamera: Camera,
+  HemisphereLight: Light, DirectionalLight: Light, SpotLight: Light, PointLight: Light,
+  FogExp2: class { color = new Color(); }, LatheGeometry: BufferGeometry, CapsuleGeometry: BufferGeometry,
+  ShaderMaterial: Material, Texture: CanvasTexture, DepthTexture: CanvasTexture,
+  WebGLRenderer: Renderer, WebGLRenderTarget: Target,
+  PMREMGenerator: class { fromEquirectangular() { return new Target(); } dispose() {} },
+});
+const { create } = await import(process.argv[1]);
+const resources = () => Object.fromEntries(Object.entries(live).map(([name, pool]) => [name, pool.size]));
+const results = {};
+for (const mode of process.argv.slice(2)) {
+  const count = mode === 'small' ? 2 : 64;
+  const film = create({ canvas: { count, split: mode === 'split' }, overlay: new Element(), quality: 'medium', seed: 1 });
+  await film.ready;
+  const { renderer, lights, S, scene } = film.world;
+  renderer.world = film.world;
+  if (mode === 'repeat') {
+    const render = renderer.render.bind(renderer);
+    renderer.render = (...args) => {
+      render(...args);
+      if (renderer.target === null) render(...args);
+    };
+  }
+  const frames = [];
+  for (const time of [2, 3.8, 4, 4.2, 4, 3.8, 2, 4.2, 2, 4, 3.8, 4.2, 4, 2]) {
+    const frame = renderer.frame = { time, renders: 0, post: 0, postDraws: 0, draws: 0, batches: 0, visible: 0 };
+    film.apply(time);
+    frame.live = resources();
+    frame.candle = [lights.candle.visible, lights.candle.castShadow, S.candle.flame.visible, S.candle.halo.visible];
+    frames.push(frame);
+  }
+  film.dispose();
+  film.dispose();
+  assert.ok(renderer.disposed && renderer.lost);
+  assert.equal(scene.children.length, 0);
+  results[mode] = { frames, remaining: resources() };
+}
+console.log(JSON.stringify(results));
+'''
+        result = subprocess.run([node, '--input-type=module', '-e', script, fixture.as_uri(), *modes],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return json.loads(result.stdout)
+
+    def check_world_budget(self, mode, frame, reference=None):
+        # Table, candle, fog and six batches. Each shadow adds seven draws, including five batches.
+        scene_draws = 14 if frame['time'] == 4.2 else 17
+        shadows = 2 if frame['time'] == 3.8 else 1
+        limits = {'renders': 12, 'post': 11, 'postDraws': 11, 'draws': scene_draws + 7 * shadows + 11,
+                  'batches': 6 + 5 * shadows}
+        for key, limit in limits.items():
+            if reference:
+                limit = min(limit, reference[key])
+            if frame[key] > limit:
+                self.fail(f"[PERF-BUDGET] history-map/medium/{mode}@{frame['time']} "
+                          f"{key}={frame[key]} limit={limit}")
+
+    def test_world_apply_budget_and_seek_lifetime(self):
+        results = self.probe_world_apply('small', 'large')
+        for mode, count in (('small', 2), ('large', 64)):
+            frames = results[mode]['frames']
+            baseline = frames[0]['live']
+            self.assertTrue(all(baseline.values()), baseline)
+            for frame, small in zip(frames, results['small']['frames'], strict=True):
+                try:
+                    self.check_world_budget(mode, frame, small)
+                except AssertionError as error:
+                    # unittest's footer alone fills the five lines retained by mh.
+                    atexit.register(print, str(error), file=sys.stderr)
+                    raise
+                self.assertEqual((12, 11, 11), (frame['renders'], frame['post'], frame['postDraws']))
+                self.assertGreater(frame['batches'], 0)
+                time = frame['time']
+                self.assertEqual(8 * count + (8 if time == 4.2 else 11), frame['visible'])
+                self.assertEqual([time < 4.1, time < 4, time < 4.1, time < 4.1], frame['candle'])
+                self.assertEqual(baseline, frame['live'], f'{mode}@{time}')
+            self.assertEqual(dict.fromkeys(baseline, 0), results[mode]['remaining'])
+
+    def test_world_apply_budget_rejects_unbatched_cards_and_repeated_post(self):
+        results = self.probe_world_apply('large', 'split', 'repeat')
+        normal = results['large']['frames'][0]
+        self.check_world_budget('large', normal)
+        for mode, metric in (('split', 'draws'), ('repeat', 'renders')):
+            frame = results[mode]['frames'][0]
+            self.assertEqual(normal['visible'], frame['visible'])
+            self.assertEqual(normal['candle'], frame['candle'])
+            with self.assertRaisesRegex(AssertionError, rf'^\[PERF-BUDGET\] history-map/medium/{mode}@2 '
+                                                       rf'{metric}=\d+ limit=\d+$'):
+                self.check_world_budget(mode, frame)
 
     def test_no_voice_plan_and_executable_snapshot(self):
         work_id = self.new()
