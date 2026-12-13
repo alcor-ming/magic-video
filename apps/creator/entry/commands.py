@@ -1,13 +1,15 @@
 import argparse
 from fractions import Fraction
 
-from apps.creator.workflow.creator import execute
+from apps.creator.delivery import options
+from apps.creator.delivery.dispatch import execute
 from contracts.generation.canonical import ContractError
 
 
 CORE = ("new", "variant", "show", "catalog", "import", "align", "plan", "preview", "check", "adopt", "doctor")
 DELIVERY = ("voice", "prepare", "cover", "accept", "render", "archive")
-BUILTINS = {}
+BUILTINS = dict(voice=options.voice, prepare=options.prepare, cover=options.cover,
+                accept=options.accept, render=options.render, archive=options.archive)
 
 
 class Parser(argparse.ArgumentParser):
@@ -56,12 +58,15 @@ def commands():
             p.add_argument("--reference", action="store_true")
         elif verb == "align":
             p.add_argument("--file")
+            options.provider(p, required=False)
+            p.add_argument("--capability", choices=("speech.align", "speech.transcribe"))
         elif verb == "preview":
             p.add_argument("--dev", action="store_true")
             p.add_argument("--dev-root")
             p.add_argument("--watch", action="store_true")
             p.add_argument("--frames", type=int, nargs="+", default=[0])
         elif verb == "check":
+            p.add_argument("--final", action="store_true")
             p.set_defaults(frames=[])
         elif verb == "adopt":
             mode = p.add_mutually_exclusive_group()
@@ -69,6 +74,5 @@ def commands():
             mode.add_argument("--apply", action="store_true")
             p.add_argument("--to", required=True)
     for verb in DELIVERY:
-        if verb in BUILTINS:
-            BUILTINS[verb](group.add_parser(verb, allow_abbrev=False))
+        options.register(group.add_parser(verb, allow_abbrev=False), verb, BUILTINS[verb])
     return parser
