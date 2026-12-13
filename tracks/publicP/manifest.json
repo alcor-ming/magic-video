@@ -1,0 +1,111 @@
+{
+  "pack": "public-lantern",
+  "rules": {},
+  "records": [
+    {
+      "path": "terrace.json",
+      "uri": "asset://public/stage/terrace",
+      "domain": "public",
+      "pack_id": "public-lantern",
+      "version": "1",
+      "sha256": "9afbe5cdd2070e7f31a2bd7ab70c020f9d0d0df1fdfa68aae1d6427fe1b758a9",
+      "size": 423,
+      "kind": "json",
+      "source": "synthetic polygons",
+      "author": "Magic Video contributors",
+      "license": "Apache-2.0",
+      "owner": "Magic Video contributors",
+      "allowedPurposes": [
+        "preview",
+        "final-render",
+        "public-pack-distribute"
+      ]
+    },
+    {
+      "path": "show.yaml",
+      "uri": "asset://public/sample/show",
+      "domain": "public",
+      "pack_id": "public-lantern",
+      "version": "1",
+      "sha256": "c8a2535de60cdb6828ead5ba8f4c97ba13304bd29bff15a4211cd3af704b6665",
+      "size": 2173,
+      "kind": "sample",
+      "source": "packs/public/examples/lantern-slice/show.yaml",
+      "author": "Magic Video contributors",
+      "license": "Apache-2.0",
+      "owner": "Magic Video contributors",
+      "allowedPurposes": [
+        "preview",
+        "final-render",
+        "public-pack-distribute"
+      ]
+    },
+    {
+      "path": "alignment.yaml",
+      "uri": "asset://public/sample/alignment",
+      "domain": "public",
+      "pack_id": "public-lantern",
+      "version": "1",
+      "sha256": "6b67a3aec8bc1bdf2e49fb59f6aa2b96f8d1db87a9d8d4dc52d3b0c9b0166d7f",
+      "size": 353,
+      "kind": "sample",
+      "source": "packs/public/examples/lantern-slice/alignment.yaml",
+      "author": "Magic Video contributors",
+      "license": "Apache-2.0",
+      "owner": "Magic Video contributors",
+      "allowedPurposes": [
+        "preview",
+        "final-render",
+        "public-pack-distribute"
+      ]
+    }
+  ],
+  "approvals": [
+    {
+      "path": "terrace.json",
+      "sha256": "9afbe5cdd2070e7f31a2bd7ab70c020f9d0d0df1fdfa68aae1d6427fe1b758a9",
+      "preview_sha256": "07b080acade318fa781ceeb43e5808c2f337ee5053d10e56132d5d193d00fb78",
+      "reviewer": "Codex synthetic sample review",
+      "timestamp": "2026-12-13T16:48:25+00:00",
+      "status": "APPROVED",
+      "owner": "Magic Video contributors",
+      "no_private": true
+    },
+    {
+      "path": "show.yaml",
+      "sha256": "c8a2535de60cdb6828ead5ba8f4c97ba13304bd29bff15a4211cd3af704b6665",
+      "preview_sha256": "1d654925d9b95fd4d45d2d8ed2bdf09f10a8a300b06abfae812b7262fe776ba0",
+      "reviewer": "Codex synthetic sample review",
+      "timestamp": "2026-12-13T16:48:25+00:00",
+      "status": "APPROVED",
+      "owner": "Magic Video contributors",
+      "no_private": true
+    },
+    {
+      "path": "alignment.yaml",
+      "sha256": "6b67a3aec8bc1bdf2e49fb59f6aa2b96f8d1db87a9d8d4dc52d3b0c9b0166d7f",
+      "preview_sha256": "4cd2863b7899ab0032ba1a896ba771715c62b5cdbbdf9128a7fc0fb7f6686aeb",
+      "reviewer": "Codex synthetic sample review",
+      "timestamp": "2026-12-13T16:48:25+00:00",
+      "status": "APPROVED",
+      "owner": "Magic Video contributors",
+      "no_private": true
+    }
+  ],
+  "requires": {
+    "protocol": "magic/v1",
+    "show": "Show/v1",
+    "stage": "FrameState/v1",
+    "three": "0.187.0",
+    "capabilities": [
+      "stage",
+      "page",
+      "portrait"
+    ]
+  },
+  "sample": {
+    "audioId": "lantern-48k",
+    "show": "asset://public/sample/show",
+    "alignment": "asset://public/sample/alignment"
+  }
+}

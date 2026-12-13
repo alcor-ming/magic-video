@@ -1,0 +1,8 @@
+{
+  "three": "0.187.0",
+  "esbuild": "0.28.2",
+  "@esbuild/darwin-arm64": "0.28.2",
+  "@esbuild/win32-x64": "0.28.2",
+  "browser": "158.0.8127.88",
+  "hostSha256": "cc24e70e12bbf4765d3ac6aeb49d77ce5087dfb41b29398337ffde23718c74d3"
+}

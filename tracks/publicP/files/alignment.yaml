@@ -1,0 +1,8 @@
+audioId: lantern-48k
+sampleRate: 48000
+samples: 576000
+cues:
+  - {id: intro, start: 0, end: 144000, speaker: mei, text: lineOne}
+  - {id: lift, start: 144000, end: 312000, speaker: mei, text: lineTwo}
+  - {id: explain, start: 312000, end: 456000, speaker: mei, text: lineThree}
+  - {id: reveal, start: 456000, end: 576000, speaker: mei, text: lineFour}

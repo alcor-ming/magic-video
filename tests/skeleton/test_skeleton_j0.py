@@ -30,7 +30,7 @@ class Skeleton(unittest.TestCase):
                           (ROOT / "FEATURE_MAP.md").read_text(), re.MULTILINE)
         self.assertEqual([row[0] for row in rows], [f"J{number}" for number in range(17)])
         self.assertEqual([row[3] for row in rows],
-                         ["IMPLEMENTED"] + ["PLANNED"] * 14 + ["DEFERRED_WINDOWS"] * 2)
+                         ["IMPLEMENTED"] * 15 + ["DEFERRED_WINDOWS"] * 2)
         for journey, owner, suites, _, result in rows:
             self.assertRegex(owner, r"S\w+/b-0(?:69|7[0-5])", journey)
             self.assertRegex(suites, r"`tests/\w+/`", journey)
