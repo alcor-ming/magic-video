@@ -1,0 +1,22 @@
+{
+  "boundaries": [
+    {"id": "distribution", "allow": ["public"], "deny": ["overlay", "work"]},
+    {"id": "delivery.manual", "required": true}
+  ],
+  "defaults": [
+    {"id": "language", "type": "str", "value": "zh", "enum": ["zh", "en"], "overridable": true},
+    {"id": "preview.scale", "type": "int", "value": 100, "min": 25, "max": 100, "overridable": true},
+    {"id": "offline", "type": "bool", "value": true, "overridable": false}
+  ],
+  "slots": [
+    {
+      "id": "set.backdrop", "interface": "backdrop", "majors": [1, 1],
+      "open": true, "requires": ["stage"],
+      "binding": {"id": "standard", "interface": "backdrop", "major": 1, "provides": ["stage"],
+                  "asset": "asset://public/stage/terrace"}
+    }
+  ],
+  "sections": [
+    {"id": "review", "scene": "delivery", "text": "正式交付前由人工核准。"}
+  ]
+}
