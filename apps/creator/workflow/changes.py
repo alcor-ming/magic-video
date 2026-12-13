@@ -1,0 +1,124 @@
+from importlib import import_module
+
+from contracts.assets.model import ResolvedAsset, domain_of
+from contracts.generation.canonical import named, plain, require, strict_json
+from contracts.generation.view import WorkPin
+from contracts.work.model import encode
+from core.domain.work.impact import invalidate
+from core.domain.work.plan import context, dependencies, references
+from core.store.catalog.resolver import resolve
+
+inputs = import_module("core.media.import.inputs")
+
+
+def create(store, args, view):
+    fps = args.fps
+    require(args.width > 0 and args.height > 0 and fps > 0 and named(args.theme), "invalid-canvas")
+    canvas = dict(width=args.width, height=args.height, fps=[fps.numerator, fps.denominator])
+    pin = WorkPin.bind(store.work, args.variant, view)
+    variant = dict(pin=plain(pin), canvas=canvas, theme=args.theme, inputs={"script": store.put(b"# Script\n")},
+                   slots=args.slot or ["set.backdrop"], references=[], media={}, accepted={}, derived={},
+                   invalid=[], deliveries=[])
+    return store.commit(0, {args.variant: variant})
+
+
+def fork(store, args, variants, view):
+    require(args.variant not in variants, "variant-exists")
+    _, _, previous = store.load(args.from_rev)
+    require(args.source in previous, "unknown-variant")
+    variant = previous[args.source]
+    WorkPin(**variant["pin"]).validate(view, store.work, args.source)
+    variant["pin"] = plain(WorkPin.bind(store.work, args.variant, view))
+    if args.width is not None or args.height is not None:
+        require(args.width and args.height and min(args.width, args.height) > 0, "invalid-canvas")
+        variant["canvas"].update(width=args.width, height=args.height)
+    invalid = dict.fromkeys([*variant["invalid"], "plan", "preview", "check", "cover", "final"])
+    variant.update(accepted={}, deliveries=[], invalid=list(invalid))
+    variant["derived"] = {k: v for k, v in variant["derived"].items() if k == "alignment"}
+    variants[args.variant] = variant
+
+
+def import_input(store, variant, generation, args):
+    kind = args.kind
+    old, changes, detail = variant["inputs"], set(), {}
+    if kind == "public":
+        require(domain_of(args.uri) == "public" and not args.file, "invalid-public")
+        asset = resolve(args.uri, generation.catalog, "preview")
+        store.put(generation.catalog.content[asset.uri])
+        detail["asset"] = plain(asset)
+    elif kind == "alignment":
+        require("master" in variant, "missing-audio")
+        table, ambiguous = inputs.alignment(args.file, variant["master"])
+        detail["ambiguities"] = ambiguous
+        key = store.put(encode(table))
+        if old.get("table") != key:
+            changes.add("alignment")
+        old["table"] = key
+        variant["ambiguities"] = ambiguous
+    else:
+        require(args.file, "missing-file")
+        data, info = inputs.load(kind, args.file)
+        if kind == "media":
+            uri = args.uri
+            require(domain_of(uri) == "work", "domain-mismatch")
+            key = store.put(data)
+            asset = ResolvedAsset(uri, "work", store.work, "1", key, len(data), source="import",
+                                  author="creator", owner=store.work, license="private",
+                                  allowedPurposes=("preview", "final-render"), **info)
+            if (uri in references(generation.view, variant)
+                    and variant["media"].get(uri, {}).get("sha256") != key):
+                changes.add("resources")
+            variant["media"][uri] = detail["asset"] = plain(asset)
+        else:
+            key = store.put(data)
+            if old.get(kind) != key:
+                changes.add(kind)
+            old[kind] = key
+            if kind == "audio":
+                variant["master"] = detail["master"] = info
+    if args.reference:
+        require(kind in ("public", "media"), "invalid-reference")
+        if args.uri not in variant["references"]:
+            variant["references"].append(args.uri)
+            changes.add("resources")
+    return {**detail, **invalidate(variant, changes)}
+
+
+def align(store, variant, correction):
+    require("master" in variant, "missing-audio")
+    if correction:
+        table, ambiguous = inputs.alignment(correction, variant["master"])
+    else:
+        require("table" in variant["inputs"], "missing-table")
+        table = strict_json(store.get(variant["inputs"]["table"]))
+        ambiguous = variant["ambiguities"]
+    require(table["audioId"] == variant["master"]["audioId"], "realign-required")
+    if ambiguous:
+        return dict(ambiguities=ambiguous)
+    key = store.put(encode(table))
+    changes = invalidate(variant, ["alignment"] if variant["derived"].get("alignment") != key else [])
+    variant["inputs"]["table"] = variant["derived"]["alignment"] = key
+    variant["ambiguities"] = []
+    variant["invalid"] = sorted(set(variant["invalid"]) - {"alignment"})
+    return dict(audio_id=table["audioId"], intervals=table["cues"], lines=table.get("lines", {}),
+                granularity="sentence", wordHighlight=False, ambiguities=[], **changes)
+
+
+def adopt(store, variant, name, current, target):
+    old, new = current.view, target.view
+    require(old.profile == new.profile, "profile-mismatch")
+    before = dependencies(old, variant, context(store, variant, current.catalog))
+    after = dependencies(new, variant, context(store, variant, target.catalog))
+    delta = sorted(uri for uri in before.keys() | after.keys() if old.assets.get(uri) != new.assets.get(uri))
+    changes = set()
+    if delta:
+        changes.add("resources")
+    if old.runtime_id != new.runtime_id:
+        changes.add("runtime")
+    if old.rules != new.rules or old.policy_version != new.policy_version:
+        changes.add("rules")
+    variant["pin"] = plain(WorkPin.bind(store.work, name, new))
+    packs = sorted(k for k in old.pack_pins.keys() | new.pack_pins.keys()
+                   if old.pack_pins.get(k) != new.pack_pins.get(k))
+    return dict(previous=old.generation_id, generation=new.generation_id, changed=sorted(changes),
+                previousView=old.digest, view=new.digest, packs=packs, assets=delta, **invalidate(variant, changes))
