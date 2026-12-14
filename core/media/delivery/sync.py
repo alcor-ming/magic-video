@@ -1,4 +1,4 @@
-"""Lossless PNG sequence + one PCM WAV. PTS are integer ticks, never wall-clock times."""
+"""Frame evidence and PCM master timing use integer ticks and sample indexes."""
 import io
 import struct
 import wave

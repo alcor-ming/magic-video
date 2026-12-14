@@ -1,4 +1,7 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { withBrowser } from '../../../web/host/cdp.mjs'
 import { browserRecipe } from '../../../distribution/runtime/recipe.mjs'
@@ -264,14 +267,26 @@ async function verifyPage(page, evaluate) {
   return root
 }
 
-async function render({ page, evaluate, initial, evidence }, plan, out, lock) {
+function screenshot(data, plan) {
+  const png = Buffer.from(data, 'base64')
+  if (png.length < 33 || png.length > 32_000_000 || png.readBigUInt64BE(0) !== 0x89504e470d0a1a0an ||
+      png.readUInt32BE(8) !== 13 || png.readUInt32BE(12) !== 0x49484452 ||
+      png.readUInt32BE(16) !== plan.width || png.readUInt32BE(20) !== plan.height) throw Error('invalid frame PNG')
+  return png
+}
+
+function* allFrames(count) {
+  for (let n = 0; n < count; n++) yield n
+}
+
+async function render({ page, evaluate, initial, evidence }, plan, lock, indices, write) {
   const { host, gl, system } = evidence
   if (initial.dpr !== 1 || initial.identity.revision !== lock.three.split('.')[1] ||
       (initial.profile && initial.profile.scale !== 1)) throw Error('final path mismatch')
   await page('DOM.enable')
   await page('CSS.enable')
   const frames = []
-  for (let n = 0; n < plan.frames; n++) {
+  for (const n of indices) {
     // The shared capture helper confirms immediately. Check the presented tree before either step.
     const { state, sync } = await evaluate(`bridge.seek(${n})`)
     await verifyPage(page, evaluate)
@@ -287,8 +302,10 @@ async function render({ page, evaluate, initial, evidence }, plan, out, lock) {
     })()`)
     if (sync.n !== n || state.n !== n || !verified) throw Error('unverified page or frame')
     const root = await verifyPage(page, evaluate)
-    writeFileSync(join(out, n + '.png'), data, { flag: 'wx', encoding: 'base64' })
-    frames.push({ n: sync.n, pts: sync.n * plan.fps.q, fonts: await fonts(page, root) })
+    const png = screenshot(data, plan)
+    const sha256 = createHash('sha256').update(png).digest('hex')
+    frames.push({ n: sync.n, pts: sync.n * plan.fps.q, sha256, fonts: await fonts(page, root) })
+    await write?.(png, n)
   }
   return { frames, gpu: { schema: evidence.schema, hardware: evidence.hardware, renderer: gl.renderer,
     vendor: gl.vendor, version: gl.version, trial: gl.trial, device: system.devices[0].deviceString,
@@ -296,12 +313,73 @@ async function render({ page, evaluate, initial, evidence }, plan, out, lock) {
     pageAudioMuted: host.flags.includes('--mute-audio'), color: 'sRGB', dpr: initial.dpr }
 }
 
+async function encodeVideo({ ffmpeg, videoOut, audioPath, plan, master }, capture) {
+  const { p, q } = plan.fps
+  const fps = `${p}/${q}`
+  const endSamples = (BigInt(plan.frames) * BigInt(q) * BigInt(master.sampleRate) + BigInt(p) - 1n) / BigInt(p)
+  // Input EOF caps the video at plan.frames. -frames:v can cut the AAC stream short.
+  const proc = spawn(ffmpeg, ['-y', '-loglevel', 'error',
+    '-f', 'image2pipe', '-vcodec', 'png', '-framerate', fps, '-i', 'pipe:0', '-i', audioPath,
+    '-map', '0:v:0', '-map', '1:a:0', '-vf', 'setsar=1',
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', fps,
+    '-af', `apad,atrim=end_sample=${endSamples}`, '-c:a', 'aac', '-b:a', '192k',
+    '-ar', String(master.sampleRate), '-ac', String(master.channels), '-movflags', '+faststart', videoOut
+  ], { stdio: ['pipe', 'ignore', 'pipe'] })
+  let stderr = '', failure
+  const stop = new AbortController()
+  function failed(error) {
+    failure ??= error
+    stop.abort(error)
+  }
+  proc.on('error', failed)
+  proc.stdin.on('error', failed)
+  proc.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4000) })
+  const closed = new Promise(resolve => proc.once('close', (code, signal) => {
+    stop.abort(Error(`ffmpeg exited ${code ?? signal}`))
+    resolve(code)
+  }))
+  try {
+    const result = await capture(async png => {
+      stop.signal.throwIfAborted()
+      if (!proc.stdin.write(png)) await once(proc.stdin, 'drain', { signal: stop.signal })
+    })
+    stop.signal.throwIfAborted()
+    proc.stdin.end()
+    const code = await closed
+    if (failure || code !== 0) throw failure ?? stop.signal.reason
+    return result
+  } catch (error) {
+    proc.kill('SIGKILL')
+    await closed
+    if (stop.signal.aborted && (error === stop.signal.reason || error.cause === stop.signal.reason ||
+        error === failure)) throw Error(`ffmpeg: ${error.cause ?? error} ${stderr.trim()}`)
+    throw error
+  }
+}
+
 if (import.meta.main) {
-  const { code, plan, out, lock, bundle } = JSON.parse(readFileSync(0, 'utf8'))
+  const request = JSON.parse(readFileSync(0, 'utf8'))
+  const { code, plan, out, lock, bundle, frames, videoOut } = request
   const recipe = browserRecipe()
   recipe.flags.push('--mute-audio', '--force-color-profile=srgb')
   if (lock.browser !== recipe.version) throw Error('browser lock mismatch')
-  const result = await withBrowser(open => open(guard + code, plan, { mode: 'final', opening: true, bundle },
-    ctx => render(ctx, plan, out, lock)), recipe)
-  console.log(JSON.stringify(result))
+  let indices = allFrames(plan.frames)
+  if (!videoOut && frames !== undefined) {
+    if (!Array.isArray(frames) || frames.some(n => !Number.isSafeInteger(n) || n < 0 || n >= plan.frames))
+      throw Error('invalid frame indices')
+    indices = [...new Set(frames)].sort((a, b) => a - b)
+  }
+  try {
+    const result = await withBrowser(open => open(guard + code, plan, { mode: 'final', opening: true, bundle },
+      ctx => {
+        const capture = write => render(ctx, plan, lock, indices, write)
+        if (videoOut) return encodeVideo(request, capture)
+        if (frames !== undefined) return capture()
+        return capture((png, n) => writeFileSync(join(out, n + '.png'), png, { flag: 'wx' }))
+      }), recipe)
+    console.log(JSON.stringify(result))
+  } catch (error) {
+    if (videoOut) rmSync(videoOut, { force: true })
+    throw error
+  }
 }

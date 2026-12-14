@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 from contracts.work.model import encode
+from core.ports.creation.runtime import ffmpeg
 from .fixture import Managed
 
 
@@ -61,6 +62,13 @@ console.log(JSON.stringify(results))
 """
 
 
+FAIL_ON_FRAME_ONE = """
+;window.addEventListener('hf-seek', ({detail}) => {
+  if (detail.sync.n === 1) document.createElement('video')
+})
+"""
+
+
 class Capture(Managed):
     def setUp(self):
         super().setUp()
@@ -87,6 +95,30 @@ class Capture(Managed):
         self.assertNotEqual(proc.returncode, 0, action)
         self.assertIn("Error: page media prohibited", proc.stderr.decode(errors="replace"))
         self.assertEqual(sorted(out.glob("*.png")), [out / f"{n}.png" for n in range(frame)])
+
+    def test_marker_capture_seeks_only_requested_frames(self):
+        code = self.code.decode() + FAIL_ON_FRAME_ONE
+        proc = subprocess.run(["node", Path("core/media/delivery/capture.mjs")], env=self.env,
+                              input=encode(dict(code=code, plan=self.plan, lock=self.lock,
+                                                frames=[7, 4, 0, 4, 6], out=str(self.base))),
+                              capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
+        rows = json.loads(proc.stdout)["frames"]
+        self.assertEqual([row["n"] for row in rows], [0, 4, 6, 7])
+        self.assertTrue(all(len(row["sha256"]) == 64 and row["fonts"] for row in rows))
+        self.assertEqual(list(self.base.glob("*.png")), [])
+
+    def test_encoder_cleanup_after_page_failure(self):
+        code = self.code.decode() + FAIL_ON_FRAME_ONE
+        video = self.base / "failed.mp4"
+        proc = subprocess.run(["node", Path("core/media/delivery/capture.mjs")], env=self.env,
+                              input=encode(dict(code=code, plan=self.plan, lock=self.lock, ffmpeg=ffmpeg(),
+                                                audioPath=str(self.wav), videoOut=str(video), master=self.master)),
+                              capture_output=True, timeout=60)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b"Error: page media prohibited", proc.stderr)
+        self.assertFalse(video.exists())
+        self.assertEqual(list(self.base.glob("*.png")), [])
 
     def test_media_apis(self):
         for action in (

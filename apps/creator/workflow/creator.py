@@ -4,7 +4,7 @@ from contracts.generation.canonical import plain, require
 from contracts.generation.view import WorkPin
 from contracts.work.model import handle
 from core.domain.work.plan import formal, stage_bundle
-from core.ports.creation.runtime import offline, preview_dev
+from core.ports.creation.runtime import media_tools, offline, preview_dev
 from core.store.works.files import directory
 from core.store.works.store import WorkStore
 from .changes import adopt, align, create, fork, import_input
@@ -19,7 +19,7 @@ def doctor(root, generation):
     require(not missing, "missing-slot", ",".join(missing))
     receipt = generation.runtime
     require(isinstance(receipt, dict) and receipt, "missing-runtime", "offline receipt")
-    return dict(generation=view.generation_id, view=view.digest, R=offline(doctor=receipt),
+    return dict(generation=view.generation_id, view=view.digest, R=offline(doctor=receipt), media=media_tools(),
                 P=dict(packs=plain(view.pack_pins), assets=len(view.assets), slots=sorted(view.rules.slots)))
 
 

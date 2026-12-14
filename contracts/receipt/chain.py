@@ -26,10 +26,24 @@ def validate_display(display, plan):
                 and isinstance(row["fonts"], list), "invalid-frame", str(n))
 
 
+def validate_video_meta(meta, plan, master):
+    fixed = dict(schema="VideoMeta/v1", container="mp4", videoCodec="h264", pixFmt="yuv420p", audioCodec="aac")
+    sizes = dict(width=plan["width"], height=plan["height"], frames=plan["frames"],
+                 sampleRate=master["sampleRate"], channels=master["channels"])
+    require(isinstance(meta, dict) and meta.keys() == fixed.keys() | sizes.keys() | {"bytes"}
+            and all(meta[key] == value for key, value in fixed.items())
+            and all(type(meta[key]) is int and meta[key] == value and value > 0 for key, value in sizes.items())
+            and meta["width"] % 2 == meta["height"] % 2 == 0
+            and type(meta["bytes"]) is int and meta["bytes"] > 0, "invalid-video-meta")
+
+
 def validate_review(review, formal, cover, master):
-    require(review.keys() == {"schema", "formal", "cover", "master", "display"}
+    require(isinstance(review, dict) and
+            review.keys() == {"schema", "formal", "cover", "master", "video", "videoMeta", "display"}
             and review["schema"] == "FinalReview/v1" and review["formal"] == ref(formal)
-            and review["cover"] == ref(cover) and review["master"] == master, "invalid-review")
+            and review["cover"] == ref(cover) and review["master"] == master
+            and is_digest(review["video"]), "invalid-review")
+    validate_video_meta(review["videoMeta"], formal["plan"], master)
     validate_display(review["display"], formal["plan"])
 
 
@@ -55,6 +69,7 @@ def check_chain(docs):
             and delivery["formal"] == ref(formal) and delivery["pin"] == ref(pin)
             and delivery["rules"] == ref(rules) and delivery["gpu"] == display["gpu"]
             and delivery["frames"] == [row["sha256"] for row in display["frames"]]
+            and delivery.get("video") == review["video"] and delivery.get("videoMeta") == review["videoMeta"]
             and is_digest(delivery["audio"]) and delivery["thirdPartySkills"] == 0, "invalid-delivery")
 
 

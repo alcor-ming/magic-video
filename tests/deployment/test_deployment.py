@@ -5,8 +5,14 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
+from apps.creator.delivery import final
+from apps.creator.entry.commands import commands
+from contracts.receipt.chain import DOCUMENTS
+from core.media.delivery.display import probe_video
 from core.media.delivery.sync import pulse
+from core.ports.creation import runtime
 from tests.delivery.fixture import Managed
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -138,6 +144,11 @@ class Deployment(Managed):
         self.assertFalse(self.command(*setup)["installed"])
         self.assertTrue(os.path.samestat(before, host.stat()))
         self.assertTrue(self.cli("doctor")["R"]["prebuilt"])
+        doctor = commands().parse_args(["doctor", "--root", str(self.root), "--generation", str(self.gen)])
+        with patch.object(runtime, "_media_executable", return_value=None):
+            report = doctor.run(doctor)
+        self.assertEqual(report.keys(), {"generation", "view", "R", "P", "media"})
+        self.assertEqual(report["media"], dict(ffmpeg=None, ffprobe=None, available=False))
 
         self.ready()
         plan = self.cli("plan")["formal"]["plan"]
@@ -148,14 +159,25 @@ class Deployment(Managed):
         self.assertFalse(self.cli("preview")["deliveryEligible"])
         self.assertEqual(self.cli("check")["opening"], 4)
         self.accept_cover()
-        frames = self.approve()["evidence"]["display"]["frames"]
-        receipt = self.cli("render")["receipt"]
+        review = self.approve()
+        frames = review["evidence"]["display"]["frames"]
+        self.assertEqual(probe_video(Path(review["videoPath"])), review["videoMeta"])
+        options = commands().parse_args(["render", "--root", str(self.root), "--generation", str(self.gen),
+                                         "--work", self.work, "--variant", "wide", "--expected-rev", str(self.rev)])
+        with patch.object(final, "capture") as full, patch.object(final, "capture_markers") as markers:
+            receipt = options.run(options)["receipt"]
+        full.assert_not_called()
+        markers.assert_not_called()
         self.assertEqual(len(frames), 8)
         self.assertEqual(receipt["frames"], [frame["sha256"] for frame in frames])
         self.assertEqual([point["n"] for point in receipt["sync"]["points"]], [0, 4, 6, 7])
         self.assertTrue(receipt["gpu"]["hardware"])
         archive = self.cli("archive", "--out", self.out)
         self.assertEqual((self.out / "master.wav").read_bytes(), signal)
+        self.assertEqual(receipt["video"], review["video"])
+        self.assertEqual(probe_video(self.out / "master.mp4"), review["videoMeta"])
+        self.assertEqual({path.name for path in self.out.iterdir()},
+                         {*DOCUMENTS, "manifest.json", "master.mp4", "master.wav", "cover.png"})
 
         # A tag changes the source receipt while preserving the approved sample bytes.
         second = self.command(*sync, "--p", repo, "--p-ref", "sample")["pointer"]

@@ -37,9 +37,13 @@ class StageDelivery(Managed):
         self.assertIn("brand", [b["id"] for b in report["dom"]])
         self.cli("check", "--final", error="cover-required")
         self.accept_cover()
-        evidence = self.approve()["evidence"]["display"]
+        review = self.approve()
+        evidence = review["evidence"]["display"]
+        self.assertFalse(any((self.store.objects / frame["sha256"]).exists() for frame in evidence["frames"]))
         result = self.cli("render")["receipt"]
         self.assertEqual(result["frames"], [row["sha256"] for row in evidence["frames"]])
         self.assertEqual(len(result["frames"]), 8)
+        self.assertEqual(result["video"], review["video"])
+        self.assertEqual(result["videoMeta"], review["videoMeta"])
         archived = self.cli("archive", "--out", self.out)
         self.assertEqual(self.verify()["result"], archived)

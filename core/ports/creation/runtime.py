@@ -1,3 +1,5 @@
+import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +19,61 @@ def node():
     executable = shutil.which("node")
     require(executable, "missing-runtime", "node")
     return executable
+
+
+def _executable(candidate):
+    if not candidate:
+        return None
+    try:
+        path = Path(candidate).absolute()
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    except OSError:
+        pass
+    return None
+
+
+def _media_executable(name):
+    windows = sys.platform == "win32"
+    exe = name + ".exe" if windows else name
+    configured = os.environ.get("MAGIC_VIDEO_" + name.upper())
+    executable = _executable(configured)
+    if executable:
+        return executable
+    encoder = os.environ.get("MAGIC_VIDEO_FFMPEG")
+    if name == "ffprobe" and not configured and encoder:
+        for sibling in (exe, "ffprobe" if windows else "ffprobe.exe"):
+            executable = _executable(Path(encoder).parent / sibling)
+            if executable:
+                return executable
+    machine = platform.machine().lower()
+    target = {"darwin": {"arm64": "mac-arm64"}, "win32": {"amd64": "win64", "x86_64": "win64"}}
+    folder = target.get(sys.platform, {}).get(machine)
+    if folder:
+        try:
+            executable = _executable(Path.home() / ".t3/tools/ffmpeg" / folder / "bin" / exe)
+        except RuntimeError:
+            executable = None
+        if executable:
+            return executable
+    return _executable(shutil.which(name))
+
+
+def ffmpeg():
+    executable = _media_executable("ffmpeg")
+    require(executable, "missing-runtime", "ffmpeg")
+    return executable
+
+
+def ffprobe():
+    executable = _media_executable("ffprobe")
+    require(executable, "missing-runtime", "ffprobe")
+    return executable
+
+
+def media_tools():
+    encoder, probe = _media_executable("ffmpeg"), _media_executable("ffprobe")
+    return dict(ffmpeg=encoder, ffprobe=probe, available=bool(encoder and probe))
 
 
 def offline(**request):

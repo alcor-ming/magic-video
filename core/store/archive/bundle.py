@@ -4,18 +4,18 @@ from pathlib import Path
 from contracts.generation.canonical import ContractError, is_digest, require, strict_json
 from contracts.receipt.chain import DOCUMENTS, check_chain, ref
 from contracts.work.model import digest, encode
+from core.media.delivery.display import probe_video
 from core.media.delivery.sync import inputs, pulse, verify_sync
 from core.store.catalog.files import register_path
 from core.store.generations.native import seal
-from core.store.works.files import child, directory, lineage, read
+from core.store.works.files import MEDIA_LIMIT, child, directory, lineage, read, stream_digest
 from distribution.admission.media import inspect_media
 
 MANIFEST = "manifest.json"
 
 
 def artifacts(delivery):
-    frames = {"frame-%08d.png" % n: key for n, key in enumerate(delivery["frames"])}
-    return dict(frames, **{"master.wav": delivery["audio"], "cover.png": delivery["cover"]})
+    return {"master.mp4": delivery["video"], "master.wav": delivery["audio"], "cover.png": delivery["cover"]}
 
 
 def physical(path):
@@ -45,7 +45,11 @@ def export(store, item, args):
     directory(path)
     manifest = dict(schema="ArchiveManifest/v1", files=files, delivery=refs["delivery.json"])
     for name, key in files.items():
-        write(child(path, name), store.get(key))
+        dest = child(path, name)
+        if name == "master.mp4":
+            store.export_object(key, dest, seal_dest=True)
+        else:
+            write(dest, store.get(key))
     write(path / MANIFEST, encode(dict(manifest, checksum=ref(manifest))))
     seal(path)
     return verify_archive(path)
@@ -93,14 +97,18 @@ def verify_archive(path):
     expected = artifacts(delivery)
     require(files.keys() == set(DOCUMENTS) | expected.keys() and
             all(files[name] == key for name, key in expected.items()), "invalid-manifest", MANIFEST)
-    for name, key in expected.items():
-        body = checked(root / name, key)
-        if name == "master.wav":
-            require(inputs.audio(body) == delivery["master"], "audio-mismatch", name)
-        else:
-            dimensions = inspect_media(name, body, 32_000_000)
-            require(name == "cover.png" or dimensions == (plan["width"], plan["height"]), "frame-size", name)
     master = delivery["master"]
+    video = root / "master.mp4"
+    try:
+        actual, size = stream_digest(video, limit=MEDIA_LIMIT)
+        require(actual == delivery["video"] and size == delivery["videoMeta"]["bytes"], "digest-mismatch")
+        meta = probe_video(video)
+        require(meta == delivery["videoMeta"], "video-mismatch")
+    except (OSError, ContractError) as exc:
+        raise ContractError("archive-file", video.name) from exc
+    require(inputs.audio(checked(root / "master.wav", expected["master.wav"])) == master,
+            "audio-mismatch", "master.wav")
+    inspect_media("cover.png", checked(root / "cover.png", expected["cover.png"]), 32_000_000)
     signal = pulse(plan, master["sampleRate"], master["channels"])
     report = verify_sync(plan, review["display"], master, delivery["sync"]["transport"], signal)
     require(report == delivery["sync"], "invalid-sync")

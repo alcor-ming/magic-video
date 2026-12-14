@@ -4,7 +4,8 @@ from contextlib import contextmanager
 from contracts.generation.canonical import ContractError, is_digest, require, strict_json
 from contracts.work.model import digest, encode, handle
 from core.store.catalog.files import regular
-from .files import child, directory, publish, read, read_index, replace, staged
+from .files import (MEDIA_LIMIT, child, copy_file, directory, publish, read, read_index,
+                    replace, staged, staged_writer, stream_digest)
 
 
 @contextmanager
@@ -58,6 +59,32 @@ class WorkStore:
                         return key
         self.get(key)
         return key
+
+    def put_file(self, src_path):
+        key, size = stream_digest(src_path)
+        path = child(directory(self.objects), key)
+        if not os.path.lexists(path):
+            def write(stream):
+                require(stream_digest(src_path, size, stream) == (key, size), "changed-file")
+
+            with staged_writer(path, write) as temp:
+                with exclusive(child(self.path, "writer.lock")):
+                    if not os.path.lexists(path):
+                        publish(temp, path)
+                        return key
+        self.verify_object(key)
+        return key
+
+    def verify_object(self, key, limit=MEDIA_LIMIT):
+        require(is_digest(key), "invalid-object")
+        path = child(self.objects, key)
+        actual, size = stream_digest(path, limit)
+        require(actual == key, "digest-mismatch", key)
+        return path, size
+
+    def export_object(self, key, dest_path, *, seal_dest=False):
+        path, _ = self.verify_object(key)
+        copy_file(path, dest_path, seal_dest=seal_dest)
 
     def load(self, rev=None):
         index = self.index()

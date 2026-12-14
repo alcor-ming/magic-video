@@ -12,10 +12,12 @@ R 的 lock.json 固定 three、esbuild、目标平台的 @esbuild 包、browser 
 
 1. new 后 import script、audio、show、metadata（含 title），用 align --file 提交人工校正。plan、preview、check 可反复运行。普通 check 和降档预览都不能用作 final 证据。
 2. `cover --expected-rev N` 离线绘制 1920×1080 标题图，标题最多 96 字符。输入摘要绑定标题元数据、文稿、规则和运行时。取 WORKS/ID/candidates 下 outputs 对应摘要的 PNG 审看，用 `accept --target cover --candidate "$C" --expected-rev N` 提交。可选服务走 [Provider 协议](providers.md)。
-3. `check --final` 按实际画布逐帧取证，不推进修订。按 evidence.display.frames 中的 sha256 顺序查看 objects 路径下的 PNG，配合已校正的唯一 WAV 审听。确认后用 `accept --target final --review "$REVIEW" --expected-rev N`。REVIEW 必须取自本次回执的 review 字段。接受和渲染均重解析 FormalSnapshot/v1 并在同一 final 实现上逐帧复核，检查计划、镜头、字体和字形计数、资源、规则、WorkPin、主轨、封面、宿主、渲染器、GPU、sRGB 与像素尺寸。人工决定由显式命令记录，不证明操作者身份。
-4. `render --expected-rev N` 核验当前修订的接受状态并提交 DeliveryReceipt/v1。收据以对象摘要引用无损 PNG 序列、原始主轨 WAV 和正式封面 PNG。接受本身会推进修订，所以同时保留审片修订和交付输入修订。改灯保留对齐，换音须重新对齐，改标题需重做封面，换代须重新审片。旧交付保留历史。
-5. `archive --out "$NEW"` 从当前版最近一次已提交交付导出到新的独立目录，拒绝覆盖。包含逐帧 PNG、master.wav、cover.png、正式快照、审片和接受收据、交付收据、规则、WorkPin 与 ArchiveManifest/v1。封存后自动复读。单独运行 `magic archive --verify "$NEW" --json` 无需原 Work、安装根、浏览器或网络。失败字段定位文件，成功返回 manifest 和 delivery 摘要。P0 防误改，不能抵御同账户重写整条链。
+3. `check --final` 渲染一次正式画面，把每帧截图直接送入 FFmpeg，生成一份含 H.264 视频和 AAC 主音轨的 MP4。命令不推进修订。打开回执的 `videoPath`（`WORKS/ID/reviews/<review>.mp4`）人工审片，也可把同一文件交给 Gemini 原生多模态能力审查画面和声音。`evidence.display.frames` 保留每帧的时间戳、截图摘要和字体证据。确认后用 `accept --target final --review "$REVIEW" --expected-rev N`，其中 REVIEW 取自本次回执的 `review`。accept 核对 MP4 摘要和音视频元信息，复拍首帧、各切点和末帧，核对像素摘要、字体及渲染环境。接受由显式命令记录。
+4. `render --expected-rev N` 核验接受状态、正式快照和同一 MP4 后签发 DeliveryReceipt/v1，全程零重渲染。收据引用 MP4、原始主轨 WAV 和正式封面 PNG。接受会推进修订，收据同时保留审片修订和交付输入修订。改灯保留对齐，换音须重新对齐，改标题需重做封面，换代须重新审片。旧交付保留历史。
+5. `archive --out "$NEW"` 将当前版最近一次交付导出到新的独立目录并自动复读。目录共 11 个文件，包含 master.mp4、master.wav、cover.png、7 份收据和 manifest.json，无逐帧 PNG。单独运行 `magic archive --verify "$NEW" --json` 需要本机 ffprobe，可离线使用，无需原 Work、安装根或浏览器。失败字段定位文件，成功返回 manifest 和 delivery 摘要。P0 防误改，不能抵御同账户重写整条链。
 
-封装格式为带整数时间戳清单的帧序列和一条 PCM WAV。视频以 fps.p 为时基，每帧增加 fps.q，音频从样本 0 起，零编码前摇和延迟，主轨提前结束时清单标明尾部静默。独立短脉冲信号在起点、各切点和末帧比对实际帧号、时间戳与样本位置，不叠加到成品。页面强制静音，只放行确定性图解，当前不支持视频子卡。没有 ffmpeg、混音或压缩视频导出步骤。
+正式画面使用 yuv420p、sRGB 和计划的有理帧率。收据以 fps.p 为时基，每帧增加 fps.q。MP4 的 AAC 主轨从样本 0 起，按计划结束样本补足静默，原 WAV 随档保留。独立短脉冲证据核对起点、各切点和末帧的帧号、时间戳与样本位置。页面强制静音，只放行确定性图解，当前不支持视频子卡。
+
+`doctor` 在 `media` 中报告 ffmpeg、ffprobe 路径及 `available`。优先查询 `MAGIC_VIDEO_FFMPEG` 和 `MAGIC_VIDEO_FFPROBE`，只指定前者时也检查其同目录的 ffprobe（或 ffprobe.exe）。随后查询用户主目录下 `.t3/tools/ffmpeg/<target>/bin`（macOS arm64 为 `mac-arm64`，Windows x64 为 `win64`），最后从 PATH 查找。工具由操作者预先提供。
 
 离线验证用 `sh scripts/mh-check.sh --suite delivery`。
