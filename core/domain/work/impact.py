@@ -1,6 +1,7 @@
 EDGES = {
     "script": ("alignment", "cover"),
-    "audio": ("alignment",),
+    "voice": ("alignment",),
+    "envelope": ("plan",),
     "alignment": ("plan",),
     "show": ("plan",),
     "resources": ("plan",),
@@ -19,7 +20,10 @@ def invalidate(variant, changes):
         name = pending.pop()
         if name not in seen:
             seen.add(name)
-            pending.extend(EDGES.get(name, ()))
+            if name == "audio":
+                pending.extend(("preview", "check", "final") if "voice" in variant["inputs"] else ("alignment",))
+            else:
+                pending.extend(EDGES.get(name, ()))
     affected = seen & RESULTS
     removed = sorted(affected.intersection(variant["accepted"]))
     for name in affected:

@@ -1,5 +1,4 @@
 import base64
-import json
 from dataclasses import fields
 from importlib import import_module
 from types import MappingProxyType
@@ -7,17 +6,9 @@ from types import MappingProxyType
 from contracts.assets.model import ResolvedAsset
 from contracts.generation.canonical import plain, require, strict_json
 from contracts.generation.view import WorkPin
-from contracts.work.model import FormalSnapshot, encode
+from contracts.work.model import FormalSnapshot, alignment_track, encode, envelope
 from core.domain.timeline.compiler import compile_show
 from core.store.catalog.resolver import Catalog, resolve_closure
-
-
-def alignment_yaml(table):
-    cues = []
-    for row in table["cues"]:
-        fields = ", ".join(key + ": " + json.dumps(value) for key, value in row.items())
-        cues.append("  - {" + fields + "}")
-    return "\n".join([f"{key}: {table[key]}" for key in ("audioId", "sampleRate", "samples")] + ["cues:"] + cues)
 
 
 def context(store, variant, catalog):
@@ -68,12 +59,14 @@ def check_bindings(spec, plan):
 
 def load_resources(store, variant, catalog, plan=None):
     spec = strict_json(store.get(variant["inputs"]["resources"]))
-    uris = import_module("core.media.import.inputs").resources(spec)
+    media = import_module("core.media.import.inputs")
+    uris = media.resources(spec)
     if plan is not None:
         check_bindings(spec, plan)
     if catalog is not None:
         for uri, path in uris.items():
             require(uri in catalog.assets, "missing-asset", path)
+        media.validate_fonts(spec, catalog)
     for speaker in spec.get("speakers", {}).values():
         speaker.pop("voiceProfile", None)
     return spec, uris
@@ -117,13 +110,20 @@ def compile_revision(store, variant, view, catalog, purpose="preview"):
     require("audio" in inputs and "show" in inputs, "missing-input")
     require("alignment" in variant["derived"], "realign-required")
     table = strict_json(store.get(variant["derived"]["alignment"]))
-    master = import_module("core.media.import.inputs").audio(store.get(inputs["audio"]))
-    require(master == variant["master"] and all(table[k] == master[k] for k in ("audioId", "samples", "sampleRate")), "realign-required")
+    media = import_module("core.media.import.inputs")
+    master = media.audio(store.get(inputs["audio"]))
+    track = media.audio(store.get(inputs["voice"])) if "voice" in inputs else master
+    require(master == variant["master"] and track == alignment_track(variant)
+            and all(table[k] == track[k] for k in ("audioId", "samples", "sampleRate")), "realign-required")
+    require(all(master[k] == track[k] for k in ("sampleRate", "samples")), "voice-master-mismatch")
     for name, key in inputs.items():
-        if name not in ("audio", "show", "resources"):
+        if name not in ("audio", "voice", "show", "resources", "envelope"):
             store.get(key)
-    plan, report = compile_show(store.get(inputs["show"]).decode("utf-8-sig"),
-                                alignment_yaml(table), master["audioId"])
+    plan, report = compile_show(store.get(inputs["show"]).decode("utf-8-sig"), table, track["audioId"])
+    if "envelope" in inputs:
+        values = envelope(store.get(inputs["envelope"]), track)
+        plan = dict(plan, voiceEnvelope=dict(sampleRate=track["sampleRate"], stepSamples=values["stepSamples"],
+                                             rms=values["rms"]))
     canvas = variant["canvas"]
     fps = plan["fps"]
     require(all(plan[k] == canvas[k] for k in ("width", "height")) and

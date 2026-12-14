@@ -12,6 +12,10 @@ class Source:
     def __init__(self, text, name):
         self.name = name
         self.lines = {"$": 1}
+        if isinstance(text, dict):
+            # Already parsed Work input. Keep nested character and word records intact.
+            self.data = text
+            return
         records = []
         for line, raw in enumerate(text.splitlines(), 1):
             body = raw.lstrip(" ")

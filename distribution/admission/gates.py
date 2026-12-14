@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
 
-from contracts.assets.model import DISTRIBUTE, ResolvedAsset, known
+from contracts.assets.model import DISTRIBUTE, FONT_HEADERS, ResolvedAsset, known
 from contracts.generation.canonical import ContractError, named, plain, require
 from core.store.catalog.resolver import install, resolve
 from .archive import Budget, Limits
@@ -17,6 +17,8 @@ from .static import TEXT, decode, scan_file, scan_text, suffix
 
 def matches_kind(kind, extension):
     kind, extension = kind.strip().casefold(), extension.strip().casefold()
+    if extension in FONT_HEADERS:
+        return kind == "font"
     if kind == extension:
         return True
     if extension in TEXT and extension != "svg":
@@ -97,7 +99,11 @@ def binary_gate(entries, *, limits=Limits(), urls=(), local_fingerprints=()):
 
 def preview(path, data):
     extension = suffix(path)
-    if extension in ("png", "jpg", "jpeg", "svg", "wav"):
+    if extension in FONT_HEADERS:
+        payload = base64.b64encode(data).decode("ascii")
+        body = (f"<style>@font-face{{font-family:sample;src:url(data:font/{extension};base64,{payload})}}"
+                "p{font:48px sample}</style><p>ABC abc 0123 字幕，。！？</p>")
+    elif extension in ("png", "jpg", "jpeg", "svg", "wav"):
         mime = {"jpg": "jpeg", "svg": "svg+xml"}.get(extension, extension)
         payload = base64.b64encode(data).decode("ascii")
         if extension == "wav":
@@ -125,7 +131,7 @@ def approval_gate(expanded, approvals):
     for path, entry in expanded.items():
         extension = unicodedata.normalize("NFKC", suffix(path)).casefold()
         kind = unicodedata.normalize("NFKC", entry.asset.kind).strip().casefold()
-        required = (extension in ("png", "jpg", "jpeg", "svg", "wav", "atlas", "json")
+        required = (extension in FONT_HEADERS or extension in ("png", "jpg", "jpeg", "svg", "wav", "atlas", "json")
                     or kind in ("example", "sample", "atlas")
                     or "examples" in (unicodedata.normalize("NFKC", part).casefold() for part in path.split("/")))
         if required or path in records:

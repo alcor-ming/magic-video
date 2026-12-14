@@ -65,6 +65,16 @@ async function system(send) {
   return { devices: gpu.devices, featureStatus: gpu.featureStatus, auxAttributes: gpu.auxAttributes, pid }
 }
 
+async function verifyFonts(page) {
+  const { root } = await page('DOM.getDocument')
+  const { nodeIds } = await page('DOM.querySelectorAll', { nodeId: root.nodeId, selector: 'main div, main span' })
+  for (const nodeId of nodeIds) {
+    const { fonts } = await page('CSS.getPlatformFontsForNode', { nodeId })
+    const fallback = fonts.find(face => face.glyphCount && !face.isCustomFont)
+    if (fallback) throw Error(`offline font missing glyphs: system fallback ${fallback.familyName}`)
+  }
+}
+
 export async function withBrowser(run, recipe = browserRecipe()) {
   checkBrowser(recipe)
   const profile = mkdtempSync(join(tmpdir(), 'magic-chrome-'))
@@ -82,7 +92,15 @@ export async function withBrowser(run, recipe = browserRecipe()) {
       const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
       try {
         const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
-        const page = (method, params) => send(method, params, sessionId)
+        const command = (method, params) => send(method, params, sessionId)
+        let page = command
+        if (Object.keys(options.bundle?.resources?.fonts ?? {}).length) {
+          await command('DOM.enable')
+          await command('CSS.enable')
+          // Preview and delivery share this capture boundary.
+          page = (method, params) => method === 'Page.captureScreenshot'
+            ? verifyFonts(command).then(() => command(method, params)) : command(method, params)
+        }
         const evaluate = async expression => {
           const reply = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
           if (reply.exceptionDetails) throw Error(reply.result.description || reply.exceptionDetails.text)

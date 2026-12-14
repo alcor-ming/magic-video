@@ -7,6 +7,8 @@ from contracts.generation.canonical import Canonical, is_digest, named, require
 
 SEGMENT = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 URI = re.compile(rf"asset://(public|overlay|work)(?:/{SEGMENT})+")
+FONT_LIMIT = 32 * 1024 * 1024
+FONT_HEADERS = {"otf": b"OTTO", "ttf": b"\x00\x01\x00\x00", "woff2": b"wOF2"}
 DISTRIBUTE = "public-pack-distribute"
 
 
@@ -56,6 +58,8 @@ class ResolvedAsset(Canonical):
             domain = domain_of(target)
             require(domain in ("public", self.domain) or self.domain == "work", "cross-domain")
         require(isinstance(self.dimensions, tuple) and isinstance(self.color, str), "invalid-media")
+        if self.kind == "font":
+            require(0 < self.size <= FONT_LIMIT and not self.dimensions and not self.color, "invalid-font")
         if self.dimensions or self.kind.strip().casefold() in (
                 "png", "jpg", "jpeg", "image", "image/png", "image/jpg", "image/jpeg"):
             require(len(self.dimensions) == 2 and all(type(axis) is int and axis > 0 for axis in self.dimensions)

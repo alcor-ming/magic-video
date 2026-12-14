@@ -3,7 +3,7 @@ from importlib import import_module
 from contracts.assets.model import ResolvedAsset, domain_of
 from contracts.generation.canonical import named, plain, require, strict_json
 from contracts.generation.view import WorkPin
-from contracts.work.model import encode
+from contracts.work.model import alignment_track, encode, envelope
 from core.domain.work.impact import invalidate
 from core.domain.work.plan import context, dependencies, references
 from core.store.catalog.resolver import resolve
@@ -47,8 +47,7 @@ def import_input(store, variant, generation, args):
         store.put(generation.catalog.content[asset.uri])
         detail["asset"] = plain(asset)
     elif kind == "alignment":
-        require("master" in variant, "missing-audio")
-        table, ambiguous = inputs.alignment(args.file, variant["master"])
+        table, ambiguous = inputs.alignment(args.file, alignment_track(variant))
         detail["ambiguities"] = ambiguous
         key = store.put(encode(table))
         if old.get("table") != key:
@@ -58,6 +57,9 @@ def import_input(store, variant, generation, args):
     else:
         require(args.file, "missing-file")
         data, info = inputs.load(kind, args.file)
+        if kind == "envelope":
+            require("voice" in old, "missing-voice")
+            envelope(data, variant["voice"])
         if kind == "media":
             uri = args.uri
             require(domain_of(uri) == "work", "domain-mismatch")
@@ -74,7 +76,11 @@ def import_input(store, variant, generation, args):
             if old.get(kind) != key:
                 changes.add(kind)
             old[kind] = key
-            if kind == "audio":
+            if kind == "voice":
+                if kind in changes:
+                    old.pop("envelope", None)
+                variant["voice"] = detail["voice"] = info
+            elif kind == "audio":
                 variant["master"] = detail["master"] = info
     if args.reference:
         require(kind in ("public", "overlay", "media"), "invalid-reference")
@@ -85,14 +91,14 @@ def import_input(store, variant, generation, args):
 
 
 def align(store, variant, correction):
-    require("master" in variant, "missing-audio")
+    track = alignment_track(variant)
     if correction:
-        table, ambiguous = inputs.alignment(correction, variant["master"])
+        table, ambiguous = inputs.alignment(correction, track)
     else:
         require("table" in variant["inputs"], "missing-table")
         table = strict_json(store.get(variant["inputs"]["table"]))
         ambiguous = variant["ambiguities"]
-    require(table["audioId"] == variant["master"]["audioId"], "realign-required")
+    require(table["audioId"] == track["audioId"], "realign-required")
     if ambiguous:
         return dict(ambiguities=ambiguous)
     key = store.put(encode(table))
@@ -100,8 +106,9 @@ def align(store, variant, correction):
     variant["inputs"]["table"] = variant["derived"]["alignment"] = key
     variant["ambiguities"] = []
     variant["invalid"] = sorted(set(variant["invalid"]) - {"alignment"})
+    detailed = any("chars" in cue for cue in table["cues"])
     return dict(audio_id=table["audioId"], intervals=table["cues"], lines=table.get("lines", {}),
-                granularity="sentence", wordHighlight=False, ambiguities=[], **changes)
+                granularity="character" if detailed else "sentence", wordHighlight=detailed, ambiguities=[], **changes)
 
 
 def adopt(store, variant, name, current, target):

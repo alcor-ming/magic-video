@@ -1,11 +1,13 @@
 from fractions import Fraction
 from math import ceil, floor
 import re
+import unicodedata
 
 
 LIMIT = 2**53 - 1
 ID = r"[A-Za-z][A-Za-z0-9_-]{0,63}"
-REFERENCE = re.compile(rf"@cue:({ID})\.(start|end)(?: *([+-]) *(?:([0-9]+)f|([0-9]+(?:\.[0-9]+)?)s))?")
+REFERENCE = re.compile(
+    rf"(?:@cue:({ID})|@word:({ID})\.({ID}))\.(start|end)(?: *([+-]) *(?:([0-9]+)f|([0-9]+(?:\.[0-9]+)?)s))?")
 
 
 def playback_frame(seconds, fps):
@@ -46,18 +48,71 @@ def rows(source, path, items, required, optional=""):
         yield here, item
 
 
+def alignment_detail(source, path, cue, lines):
+    if "chars" not in cue:
+        if "words" in cue:
+            source.fail(path + ".words", "word alignment requires chars")
+        return {}
+    cursor = cue["start"]
+    chars = cue["chars"]
+    text = []
+    for at, item in rows(source, path + ".chars", chars, "aligned", "c char start end"):
+        if ("c" in item) == ("char" in item):
+            source.fail(at + ".c", "expected exactly one of c or char")
+        key = "c" if "c" in item else "char"
+        c = item[key]
+        if not isinstance(c, str) or len(c) != 1 or unicodedata.category(c) == "Cs":
+            source.fail(at + "." + key, "expected one Unicode character")
+        text.append(c)
+        if type(item["aligned"]) is not bool:
+            source.fail(at + ".aligned", "expected boolean")
+        if not item["aligned"]:
+            if not (c.isspace() or unicodedata.category(c).startswith("P")):
+                source.fail(at + ".aligned", "only punctuation or whitespace may be unaligned")
+            if "start" in item or "end" in item:
+                source.fail(at, "unaligned character must have no times")
+            continue
+        start = integer(source, at + ".start", item.get("start"))
+        if not cursor <= start < cue["end"]:
+            source.fail(at + ".start", "non-monotonic or outside cue")
+        cursor = integer(source, at + ".end", item.get("end"), start + 1)
+        if cursor > cue["end"]:
+            source.fail(at + ".end", "outside cue")
+    if cursor == cue["start"]:
+        source.fail(path + ".chars", "no aligned characters")
+    if cue["text"] in lines and "".join(text) != lines[cue["text"]]:
+        source.fail(path + ".chars", "alignment text mismatch")
+    words = {}
+    previous = 0
+    for at, word in rows(source, path + ".words", cue.get("words", []), "id range"):
+        key = identifier(source, at + ".id", word["id"])
+        if key in words:
+            source.fail(at + ".id", "duplicate word ID")
+        pair = word["range"]
+        if not (isinstance(pair, list) and len(pair) == 2 and all(type(x) is int for x in pair)
+                and previous <= pair[0] < pair[1] <= len(chars)):
+            source.fail(at + ".range", "invalid or overlapping word range")
+        previous = pair[1]
+        timed = [x for x in chars[pair[0]:pair[1]] if x["aligned"]]
+        words[key] = dict(start=timed[0]["start"], end=timed[-1]["end"]) if timed else None
+    return words
+
+
 class Clock:
     def __init__(self, show, voice, audio_id):
         self.show, self.voice = show, voice
         canvas, audio = show.data["canvas"], voice.data
         fields(show, "$.canvas", canvas, "width height fps", "frames end")
-        fields(voice, "$", audio, "audioId sampleRate samples cues")
+        fields(voice, "$", audio, "audioId sampleRate samples cues", "lines")
+        if not isinstance(audio.get("lines", {}), dict):
+            voice.fail("$.lines", "expected text mapping")
+        self.words = {}
         if identifier(voice, "$.audioId", audio["audioId"]) != audio_id:
             voice.fail("$.audioId", "audio changed, re-align before compiling")
         self.rate = integer(voice, "$.sampleRate", audio["sampleRate"], 1)
         samples = integer(voice, "$.samples", audio["samples"], 1)
         self.cues, self.dependencies, self.cache, self.positions = {}, {}, {}, {}
-        for path, cue in rows(voice, "$.cues", audio["cues"], "id start end speaker text"):
+        for path, cue in rows(voice, "$.cues", audio["cues"], "id start end speaker text", "chars words"):
             name = identifier(voice, path + ".id", cue["id"])
             if name in self.cues:
                 voice.fail(path + ".id", "duplicate cue")
@@ -68,7 +123,14 @@ class Clock:
                 voice.fail(path + ".start", "outside master")
             if integer(voice, path + ".end", cue["end"], start + 1) > samples:
                 voice.fail(path + ".end", "outside master")
+            self.words[name] = alignment_detail(voice, path, cue, audio.get("lines", {}))
             self.cues[name] = (cue, path)
+        if any("chars" in cue for cue, _ in self.cues.values()):
+            previous = 0
+            for cue, path in self.cues.values():
+                if cue["start"] < previous:
+                    voice.fail(path + ".start", "non-monotonic or simultaneous captions unsupported")
+                previous = cue["end"]
         fps = canvas["fps"]
         if not (type(fps) is int or isinstance(fps, str) and re.fullmatch(r"[1-9][0-9]{0,15}/[1-9][0-9]{0,15}", fps)):
             show.fail("$.canvas.fps", "expected integer or p/q")
@@ -94,19 +156,29 @@ class Clock:
         if type(ref) is int:
             integer(self.show, path, ref)
             return Fraction(ref), ref
-        if not isinstance(ref, str) or len(ref) > 128:
+        if not isinstance(ref, str) or len(ref) > 224:
             self.show.fail(path, "expected integer frame or quoted TimeRef")
-        if ref.startswith("@word:"):
-            self.show.fail(path, "word alignment required")
         match = REFERENCE.fullmatch(ref)
         if not match:
-            self.show.fail(path, "invalid TimeRef")
-        name, side, op, frames, seconds = match.groups()
+            self.show.fail(path, "word alignment requires @word:cue.word.start or end" if ref.startswith("@word:")
+                           else "invalid TimeRef")
+        cue, group, word, side, op, frames, seconds = match.groups()
+        name = cue or group
         if name not in self.cues:
             self.show.fail(path, f"unknown cue {name}")
+        timing = self.cues[name][0]
+        if word:
+            if not self.words[name]:
+                self.show.fail(path, f"word alignment required for {name}")
+            if word not in self.words[name]:
+                self.show.fail(path, f"unknown word {name}.{word}")
+            timing = self.words[name][word]
+            if not timing:
+                self.show.fail(path, f"word {name}.{word} has no aligned time")
+            name += "." + word
         self.dependencies.setdefault(f"{name}.{side}", []).append(path)
         sign = -1 if op == "-" else 1
-        sample = self.cues[name][0][side]
+        sample = timing[side]
         value = (Fraction(sample, self.rate) + sign * Fraction(seconds or 0)) * self.fps + sign * int(frames or 0)
         if value not in self.cache:
             self.cache[value] = ceil(value)

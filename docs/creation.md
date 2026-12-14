@@ -12,17 +12,23 @@ S2B1 用 [固定假代夹具](../tests/work/fixture.py) 模拟安装端。GEN �
 | variant | --source ID --from-rev N 从指定历史版本分出目标版，复用输入和有效对齐，清空接受、计划和交付。可同时改宽高，随后导入匹配的 show。 |
 | show | 查修订、输入变化、失效项、接受、交付及固定代。--rules 可加 --explain preview.scale 追溯各层理由。--check 即时复查。 |
 | catalog | 按固定代显示槽位、绑定卡、能力、许可和 allowedPurposes。--slot ID 限定槽位。 |
-| import | --kind source/script 接收 UTF-8 txt/md，audio 接收标准 PCM WAV，alignment 接收 YAML/JSON/SRT，show 接收 Show/v1 YAML，resources 接收 ShowResources/v1 JSON，metadata 接收有 title 的 JSON。以上均用 --file。media 加 --file 和 --uri asset://work/name 导入 PNG/JPEG/WAV，public、overlay 只用 --uri 指向同域资产，overlay 仅限个人代。三者可加 --reference 主动引用。 |
-| align | 使用已导入表，或 --file 提交人工修正。按主轨样本坐标列出重叠与重名，歧义未消除时保留原修订。SRT 映射为 cue1、line1、speaker 等句级句柄，回执保留原文。对接其他资源句柄用修正表。无词级高亮。 |
+| import | --kind source/script 接收 UTF-8 txt/md，audio 和 voice 接收标准 PCM WAV，envelope 接收干声包络 JSON，alignment 接收 YAML/JSON/SRT，show 接收 Show/v1 YAML，resources 接收 ShowResources/v1 JSON，metadata 接收有 title 的 JSON。以上均用 --file。media 加 --file 和 --uri asset://work/name 导入 PNG/JPEG/WAV/TTF/OTF/WOFF2，public、overlay 只用 --uri 指向同域资产，overlay 仅限个人代。三者可加 --reference 主动引用。 |
+| align | 使用已导入表，或 --file 提交人工修正。按对齐轨样本坐标列出重叠与重名，歧义未消除时保留原修订。SRT 映射为 cue1、line1、speaker 等句级句柄，回执保留原文。对接其他资源句柄用修正表。逐字校正表启用高亮和词锚。 |
 | plan | 从已提交的 show、主轨和对齐重跑 S0，返回正式快照、分镜、闭包、CompileReport 和失效项。 |
 | preview | --frames 0 210 0 顺序返回可回拖的 PNG（Base64）及审阅信息，默认第 0 帧。审阅结果不能直接交付。 |
 | check | 只读校验依赖、规则、内容、母带长度和补静默时长，逐帧检查黄金两秒，回报切点、首尾帧图像摘要及布局。 |
 | adopt | --to GEN2 默认或 --dry-run 只比较依赖与失效范围，--apply 提交新绑定，保留历史，禁止跨 profile。 |
 | doctor | 检查目录隔离和权限、代与槽位、R 轨浏览器及预构建包版本回执、P 轨包与资产。已有本地模块时额外用 recipe 核验，不安装或联网。 |
 
-variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 new、import script、import audio、import alignment、align、import show、plan、preview、check。每次写入使用上次回执的 rev。音轨 ID 取完整 SHA-256 的 Base32 编码并加字母前缀。对齐表如声明 audioId、sampleRate、samples，必须与主轨相同，缺省时绑定本次主轨。示例 show 和 cues 参见 [S0 契约](../contracts/show/README.md)。
+variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 new、import script、import audio、import alignment、align、import show、plan、preview、check。每次写入使用上次回执的 rev。音轨 ID 取完整 SHA-256 的 Base32 编码并加字母前缀。对齐表如声明 audioId、sampleRate、samples，必须与对齐轨相同，缺省时绑定本次对齐轨。示例 show 和 cues 参见 [S0 契约](../contracts/show/README.md)。
 
 [commands.py](../apps/creator/entry/commands.py) 的 BUILTINS 由 S2B2 静态导入并绑定 voice、prepare、cover、accept、render、archive 的解析器注册函数。禁止扫描脚本。可选对齐端口见 [AlignmentService](../core/ports/creation/alignment.py)。
+
+## 干声、母带和包络
+
+使用 `import --kind voice --file voice.wav` 绑定干声，`import --kind audio --file mix.wav` 绑定播放和交付母带。两者可分别修订，规划要求样本数、采样率一致。对齐使用 voice 回执的 audioId，未导入 voice 时使用 audio。对齐表的 chars、words 及词锚示例见[字词对齐](../contracts/show/README.md#字词对齐)。
+
+可用 `import --kind envelope --file envelope.json` 导入独立干声的定点包络。JSON 含 `voiceId`（干声 audioId）、`stepSamples`（正整数步长，48 kHz 下 480 对应 10 ms）和 `rms`（0 至 32767 的整数数组，长度为样本数除以步长向上取整）。计划 voiceEnvelope 给出 sampleRate、stepSamples 和 rms。更换干声会解除旧包络绑定。
 
 ## 离线舞台
 
@@ -45,7 +51,9 @@ variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 
 }
 ```
 
-`texts/speakers/stages/actors/props/pages` 均为可选对象。清单中的资产自动进入闭包，无需逐项加 `--reference`。预览和正式交付分别按 preview、final-render 校验传递依赖。图层深度、偏移和纸边厚度用舞台单位，anchorY 从底边向上归一化，faceBox 从原图左上角按比例量取。姿态 states 采用左闭右开帧区间，卡片 enterFrame 使用页内帧。完整合成示例见 [舞台测试](../tests/host/layered_stage.test.mjs)。
+字体先用 `import --kind media --file bold.ttf --uri asset://work/bold` 导入，再在清单中加入 `"fonts":{"bold":{"uri":"asset://work/bold","family":"Paper","weight":700}}`。每份上限 32 MiB。请提供有授权并覆盖所有实际文案的字形，声明字体后截图禁止系统回退。TTF、OTF 静态字重如显式声明，须与 OS/2 表一致。
+
+`texts/speakers/stages/actors/props/pages/fonts` 均为可选对象。清单中的资产自动进入闭包，无需逐项加 `--reference`。预览和正式交付分别按 preview、final-render 校验传递依赖。图层深度、偏移和纸边厚度用舞台单位，anchorY 从底边向上归一化，faceBox 从原图左上角按比例量取。姿态 states 采用左闭右开帧区间，卡片 enterFrame 使用页内帧。完整合成示例见 [舞台测试](../tests/host/layered_stage.test.mjs)。
 
 品牌牌在舞台和页面共用左上角位置与双点色。声明 brand 后不再显示卡片 badge。公开显示名优先用 displayName，旧 name 仍可用。voiceProfile 仅供创作侧选择声线，切勿把声线代号写入公开名或文案。
 
@@ -55,7 +63,7 @@ variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 
 
 每件作品的 objects 保存输入和不可变修订，按 SHA-256 读回核验。同目录暂存、fsync、原子替换。work.json 只记录 rev 和修订摘要历史。全作品共享短写锁，锁内比较 expected_rev，冲突报 cas-conflict，长作业可通过 commit 的 candidate 参数留到独立 candidates 目录。横竖版共享字节，分版后的选择独立。读取或检查不自动接受。
 
-- 文稿或主轨变化使对齐和下游失效，文稿也影响封面。换音后旧表报 realign-required。
+- 文稿或对齐轨变化使对齐和下游失效，文稿也影响封面。换干声后旧表报 realign-required。已绑定独立干声时只换母带，保留对齐摘要和画面计划，重新审阅、检查及接受成片。
 - show 灯光和引用资源变化只影响 plan、preview、check、final。未引用资源不影响接受。
 - 标题元数据影响 cover、final。规则或运行时变化影响计划和封面两支。
 - 调用 validate_formal_snapshot 和 assert_delivery_eligible 时始终从当前已提交修订重取输入，验证 WorkPin 和 final-render 闭包，重新编译并逐字段核对完整快照。草稿标记、替换计划、过期修订或任意计划路径均不能代替正式来源。此门验证来源，后续交付端另验人工接受。

@@ -1,5 +1,7 @@
+from fractions import Fraction
 from types import MappingProxyType
 
+from .captions import compile_captions
 from .source import Source
 from .timebase import Clock, LIMIT, fields, identifier, integer, rows
 
@@ -37,11 +39,16 @@ class Compiler:
             elif "frames" in item:
                 show.fail(path + ".frames", "only page resources have frames")
             self.assets[name] = item
-        self.speakers = {}
-        for path, item in rows(show, "$.speakers", self.data["speakers"], "id side"):
+        self.speakers, self.holds = {}, {}
+        for path, item in rows(show, "$.speakers", self.data["speakers"], "id side", "hold"):
             name = self.unique(path, item, self.speakers)
             if item["side"] not in ("left", "right"):
                 show.fail(path + ".side", "unknown speaker side")
+            if "hold" in item:
+                hold = item["hold"]
+                if type(hold) not in (int, float) or not 2.5 <= hold <= LIMIT:
+                    show.fail(path + ".hold", "hold must be at least 2.5 seconds")
+                self.holds[name] = Fraction(str(hold))
             self.speakers[name] = item["side"]
 
     def unique(self, path, item, table):
@@ -193,12 +200,14 @@ class Compiler:
         result = []
         for _, source, caption in intervals:
             start, end = caption["span"]
-            if start >= end:
+            if start >= end and "chars" not in self.clock.cues[caption["id"]][0]:
                 self.clock.voice.fail(source + ".end", f"{caption['id']} collides, merge adjacent cues")
             if result and result[-1]["span"][1] > start:
                 self.clock.voice.fail(source + ".start", "simultaneous captions unsupported")
             result.append(caption)
-        return result
+        if self.holds or any("chars" in self.clock.cues[name][0] for name in names):
+            return compile_captions(self.clock, {c["id"]: c for c in result}, self.holds)
+        return result, None
 
     def compile(self):
         canvas, clock = self.data["canvas"], self.clock
@@ -207,7 +216,10 @@ class Compiler:
                     assets=self.assets, speakers=self.speakers, stage=self.stage(),
                     camera=self.keys("$.camera", self.data["camera"], "eye aim fovY"),
                     lighting=self.keys("$.lighting", self.data["lighting"], "preset"),
-                    edit=self.edit(), captions=self.captions(), titles=[])
+                    edit=self.edit(), titles=[])
+        plan["captions"], plates = self.captions()
+        if plates:
+            plan["speakerPlates"] = plates
         for key in ("width", "height"):
             plan[key] = integer(self.show, "$.canvas." + key, canvas[key], 1)
         for path, item in rows(self.show, "$.titles", self.data["titles"], "span text role"):

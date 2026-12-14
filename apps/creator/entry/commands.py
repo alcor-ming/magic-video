@@ -51,7 +51,8 @@ def commands():
         elif verb == "catalog":
             p.add_argument("--slot")
         elif verb == "import":
-            p.add_argument("--kind", required=True, choices=("source", "script", "audio", "alignment",
+            p.add_argument("--kind", required=True, choices=("source", "script", "audio", "voice", "envelope",
+                                                            "alignment",
                                                             "media", "public", "overlay", "resources",
                                                             "show", "metadata"))
             p.add_argument("--file")

@@ -32,7 +32,7 @@ function fence(gl) {
   })
 }
 
-const sections = { text: 'texts', portrait: 'speakers', actor: 'actors', prop: 'props', stage: 'stages', page: 'pages' }
+const sections = { font: 'fonts', text: 'texts', portrait: 'speakers', actor: 'actors', prop: 'props', stage: 'stages', page: 'pages' }
 
 function handle(id, section) {
   if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id) || id === 'prototype' || Object.hasOwn(Object.prototype, id)) {
@@ -113,6 +113,27 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons) {
   }
 }
 
+async function preloadFonts(root, fonts, assets) {
+  const loaded = []
+  for (const [id, { uri, family, weight = 400, style = 'normal' }] of Object.entries(fonts)) {
+    const asset = assets[uri]
+    if (asset?.kind !== 'font' || typeof family !== 'string' || !/^[\p{L}\p{N}_ -]{1,128}$/u.test(family)) {
+      throw Error(`invalid font $.fonts.${id}`)
+    }
+    const bytes = Uint8Array.fromBase64(asset.base64)
+    const face = new FontFace(family, bytes, { weight: String(weight), style })
+    await face.load()
+    document.fonts.add(face)
+    loaded.push(face)
+  }
+  if (loaded.length) {
+    root.style.fontFamily = [...new Set(loaded.map(face => JSON.stringify(face.family)))].join(', ')
+    root.style.fontSynthesis = 'none'
+    await document.fonts.ready
+  }
+  return loaded
+}
+
 window.mount = async function mount(plan, { diagnostics = false, reserved = [], opening = true, bundle } = {}) {
   const root = document.querySelector('main')
   if (root.dataset.compositionId) throw Error('composition already mounted')
@@ -133,6 +154,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     const speaker = bindings.speakers[id]
     if (!(speaker?.displayName ?? speaker?.name)) throw Error(`missing $.speakers.${id}.displayName`)
   }
+  const fonts = await preloadFonts(root, bindings.fonts, bundle?.assets)
   freeze(bindings)
   root.dataset.compositionId = plan.id
   const { canvas, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
@@ -184,6 +206,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     for (const bitmap of bitmaps.values()) bitmap.close()
     bitmaps.clear()
     icons.clear()
+    for (const face of fonts) document.fonts.delete(face)
   })
   return { gpu, identity, width: innerWidth, height: innerHeight, dpr: devicePixelRatio }
 }

@@ -3,6 +3,7 @@ import struct
 import xml.etree.ElementTree as XML
 import zlib
 
+from contracts.assets.model import FONT_HEADERS, FONT_LIMIT
 from contracts.generation.canonical import ContractError, require, strict_json
 from core.store.catalog.files import register_path
 from .static import SVG_TAG, TEXT, URL_CONTROLS, decode, normalize, suffix
@@ -157,8 +158,35 @@ def atlas(value):
                 and all(type(axis) is int and axis >= 0 for axis in bounds) and min(bounds[2:]) > 0, "atlas-frame")
 
 
+def font(data, extension=None, weight=None):
+    require(12 <= len(data) <= FONT_LIMIT, "font-size")
+    signature = data[:4]
+    require(signature in FONT_HEADERS.values(), "font-header")
+    require(extension is None or signature == FONT_HEADERS.get(extension), "magic-mismatch")
+    if signature == b"wOF2":
+        require(len(data) > 48, "font-header")
+        flavor, length, count, reserved, expanded, compressed = struct.unpack_from(">4sIHHII", data, 4)
+        require(flavor in (FONT_HEADERS["otf"], FONT_HEADERS["ttf"]) and length == len(data)
+                and 0 < count <= 4095 and not reserved and 12 + 16 * count < expanded <= FONT_LIMIT
+                and 0 < compressed <= length - 48, "font-header")
+        return
+    count = int.from_bytes(data[4:6], "big")
+    directory = 12 + count * 16
+    require(0 < count <= 4095 and directory < len(data), "font-header")
+    tables = {}
+    for tag, offset, length in struct.iter_unpack(">4s4xII", data[12:directory]):
+        require(tag not in tables and directory <= offset <= offset + length <= len(data), "font-table")
+        tables[tag] = memoryview(data)[offset:offset+length]
+    require({b"head", b"cmap", b"name", b"maxp", b"OS/2"} <= tables.keys()
+            and len(tables[b"OS/2"]) >= 6 and tables[b"head"][12:16] == b"\x5f\x0f\x3c\xf5", "font-header")
+    if weight is not None and b"fvar" not in tables:
+        require(int.from_bytes(tables[b"OS/2"][4:6], "big") == int(weight), "font-weight")
+
+
 def inspect_media(path, data, pixels):
     extension = suffix(path)
+    if extension in FONT_HEADERS or data[:4] in FONT_HEADERS.values():
+        return font(data, extension)
     for signature, extensions, check in (
         (PNG, ("png",), png), (JPEG, ("jpg", "jpeg"), jpeg), (b"RIFF", ("wav",), wave), (ZIP, ("zip",), None)
     ):

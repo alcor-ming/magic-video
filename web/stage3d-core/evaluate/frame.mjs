@@ -45,6 +45,19 @@ export function intersects([left, top, width, height], [otherLeft, otherTop, oth
 export const slots = { right: [78, 6, 16, 19], left: [6, 6, 16, 19] }
 export const subtitleRect = [6, 81, 88, 14]
 
+function plateAt(plan, frame) {
+  const event = plan.speakerPlates?.find(item => item.on <= frame && frame < item.off)
+  if (!event) return null
+  let start = event.on
+  for (const [from, to] of event.gaps) {
+    if (frame < from) break
+    if (frame < to) return null
+    start = to
+  }
+  const progress = Math.min(1, (frame - start) * 5 * plan.fps.q / plan.fps.p)
+  return { speakerId: event.speakerId, progress, opacity: progress }
+}
+
 export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= plan.frames) throw RangeError(`invalid frame ${frame}`)
   const entry = plan.edit.find(item => active(item, frame))
@@ -53,7 +66,10 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   const view = sample(plan.camera, frame, key => [...key.eye, ...world.anchors[key.aim], key.fovY])
   const camera = { eye: view.slice(0, 3), aim: view.slice(3, 6), fovY: view[6] }
   const lighting = sample(plan.lighting, frame, key => ['day', 'dusk', 'night'].map(name => Number(key.preset === name)))
-  const caption = plan.captions.find(item => active(item, frame)) ?? null
+  const line = plan.captions.find(item => active(item, frame)) ?? null
+  const caption = line?.runs ? { ...line, runs: line.runs.map(run =>
+    ({ ...run, highlighted: frame >= run.highlightFrame })) } : line
+  const plate = plateAt(plan, frame)
   const activeSpeakerId = caption?.speakerId ?? null
   const speakerSide = activeSpeakerId ? plan.speakers[activeSpeakerId] : null
   let localFrame = null
@@ -68,9 +84,10 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
     const safeSlot = Object.keys(slots).find(slot => blocked.every(rect => !intersects(rect, slots[slot])))
     if (portrait && safeSlot) overlaySlot = { kind: 'Portrait', ...portrait, safeSlot }
   }
-  const hideSpeakerPlate = Boolean(overlaySlot?.identifiesSpeaker && overlaySlot.speakerId === activeSpeakerId)
+  const hideSpeakerPlate = Boolean(overlaySlot?.identifiesSpeaker && overlaySlot.speakerId === (plate?.speakerId ?? activeSpeakerId))
   const labels = primarySurface.kind === 'Stage' ? plan.titles.filter(item => active(item, frame)) : page?.labels ?? []
   return { schema: 'FrameState/v1', n: frame, primarySurface, overlaySlot, localFrame, page, labels, caption,
+    speakerPlate: hideSpeakerPlate ? null : plate,
     captionContext: { activeSpeakerId, speakerSide, hideSpeakerPlate }, camera, lighting, ...world }
 }
 

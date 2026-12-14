@@ -5,13 +5,13 @@ import struct
 from fractions import Fraction
 from pathlib import Path
 
-from contracts.assets.model import URI
+from contracts.assets.model import FONT_HEADERS, URI
 from contracts.generation.canonical import named, require, strict_json
 from contracts.work.model import digest
 from core.domain.timeline.source import Source
-from core.domain.timeline.timebase import ID, LIMIT
+from core.domain.timeline.timebase import ID, LIMIT, alignment_detail
 from core.store.works.files import read
-from distribution.admission.media import inspect_media
+from distribution.admission.media import font, inspect_media
 
 
 def imported(path):
@@ -58,12 +58,14 @@ def alignment(path, master):
     value = text(imported(path))
     suffix = Path(path).suffix.lower()
     require(suffix in (".srt", ".json", ".yaml", ".yml"), "unknown-format")
+    source = None
     if suffix == ".srt":
         table = srt(value, master)
     elif suffix == ".json":
         table = strict_json(value)
     else:
-        table = Source(value, "alignment.yaml").data
+        source = Source(value, "alignment.yaml")
+        table = source.data
     require(isinstance(table, dict) and table.keys() <= {"audioId", "sampleRate", "samples", "cues", "lines"}
             and isinstance(table.get("cues"), list) and table["cues"], "invalid-alignment")
     for key in ("audioId", "sampleRate", "samples"):
@@ -71,12 +73,15 @@ def alignment(path, master):
                 type(table[key]) is type(master[key]), "audio-mismatch", key)
     lines = table.get("lines", {})
     require(isinstance(lines, dict) and all(map(named, lines.values())), "invalid-lines")
+    source = source or Source(table, "alignment.json")
     ambiguous, seen, cursor = [], set(), 0
     for i, cue in enumerate(table["cues"]):
-        require(isinstance(cue, dict) and cue.keys() == {"id", "speaker", "text", "start", "end"}
+        require(isinstance(cue, dict) and {"id", "speaker", "text", "start", "end"} <= cue.keys()
+                and cue.keys() <= {"id", "speaker", "text", "start", "end", "chars", "words"}
                 and all(named(cue[k]) and re.fullmatch(ID, cue[k]) for k in ("id", "speaker", "text"))
                 and type(cue["start"]) is type(cue["end"]) is int
                 and 0 <= cue["start"] < cue["end"] <= master["samples"], "invalid-cue", str(i))
+        alignment_detail(source, f"$.cues[{i}]", cue, lines)
         if cue["id"] in seen or cue["start"] < cursor:
             ambiguous.append(dict(index=i, id=cue["id"], reason="duplicate-or-overlap"))
         seen.add(cue["id"])
@@ -84,7 +89,7 @@ def alignment(path, master):
     return table, ambiguous
 
 
-SECTIONS = {"texts", "speakers", "stages", "actors", "props", "pages"}
+SECTIONS = {"fonts", "texts", "speakers", "stages", "actors", "props", "pages"}
 RESERVED = {"__proto__", "constructor", "prototype", "toString", "toLocaleString", "valueOf",
             "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "__defineGetter__",
             "__defineSetter__", "__lookupGetter__", "__lookupSetter__"}
@@ -180,9 +185,17 @@ def artwork(item, path):
         valid(type(item["flipX"]) is bool, path + ".flipX")
 
 
+def validate_fonts(spec, catalog):
+    for key, face in spec.get("fonts", {}).items():
+        uri = face["uri"]
+        require(catalog.assets[uri].kind == "font", "kind-mismatch", f"$.fonts.{key}.uri")
+        font(catalog.content[uri], weight=face.get("weight"))
+
+
 def resources(value):
     valid(isinstance(value, dict) and value.get("schema") == "ShowResources/v1", "$.schema")
     uris = {}
+    faces = set()
     for section, entries in value.items():
         root = "$." + section
         if section in ("schema", "brand", "allowedOcclusions"):
@@ -196,7 +209,18 @@ def resources(value):
                 valid(named(item), path)
                 continue
             valid(isinstance(item, dict), path)
-            if section == "speakers":
+            if section == "fonts":
+                valid({"uri", "family"} <= item.keys() <= {"uri", "family", "weight", "style"}, path)
+                family, style = item["family"], item.get("style", "normal")
+                valid(named(family) and re.fullmatch(r"[\w -]{1,128}", family), path + ".family")
+                valid(style in ("normal", "italic", "oblique"), path + ".style")
+                weight = item.get("weight", 400)
+                valid(type(weight) in (int, str) and re.fullmatch(r"[1-9][0-9]{0,2}|1000", str(weight)),
+                      path + ".weight")
+                face = family.casefold(), int(weight), style
+                valid(face not in faces, path)
+                faces.add(face)
+            elif section == "speakers":
                 for field in ("displayName", "name", "voiceProfile"):
                     if field in item:
                         valid(named(item[field]), path + "." + field)
@@ -268,18 +292,22 @@ def resources(value):
 def load(kind, path):
     data = imported(path)
     suffix = Path(path).suffix.lower()
-    if kind == "audio":
+    if kind in ("audio", "voice"):
         require(suffix == ".wav", "unknown-format")
         return data, audio(data)
     if kind == "media":
-        require(suffix in (".png", ".jpg", ".jpeg", ".wav"), "unknown-format")
+        require(suffix in (".png", ".jpg", ".jpeg", ".wav") or suffix[1:] in FONT_HEADERS, "unknown-format")
         size = inspect_media(Path(path).name, data, 8_000_000)
+        if suffix[1:] in FONT_HEADERS:
+            return data, dict(kind="font")
         return data, dict(kind=suffix[1:], dimensions=size or (), color="sRGB" if size else "")
     value = text(data)
     if kind == "show":
         require(suffix in (".yaml", ".yml"), "unknown-format")
         show = Source(value, "show.yaml").data
         require(show.get("schema") == "Show/v1" and isinstance(show.get("canvas"), dict), "invalid-show")
+    elif kind == "envelope":
+        require(suffix == ".json", "unknown-format")
     elif kind == "resources":
         require(suffix == ".json", "unknown-format")
         resources(strict_json(value))
