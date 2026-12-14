@@ -196,6 +196,25 @@ class ExportGate(unittest.TestCase):
         self.assertIn("node_ok", output)
         self.assertNotIn("tests/both", self.check(0, "shell_ok", "--suite", "alpha"))
 
+    def test_full_check_runs_performance_first_and_keeps_every_suite(self):
+        names = {
+            path.parent.name
+            for pattern in ("run.sh", "test_*.py", "*.test.mjs")
+            for path in (ROOT / "tests").glob(f"*/{pattern}")
+            if path.is_file() and not path.parent.name.startswith(".")
+            and path.parent.name not in ("fixtures", "__pycache__")
+        }
+        self.assertTrue({"performance", "delivery", "draft", "host"} <= names)
+        for name in sorted(names, reverse=True):
+            self.write(f"tests/{name}/run.sh", 'echo "executed $0"\n')
+
+        order = ["performance", *sorted(names - {"performance"})]
+        summary = f"mh-check: PASS ({len(names)} suites)"
+        expected = []
+        for name in order:
+            expected.extend([f"mh-check: tests/{name}", f"executed tests/{name}/run.sh"])
+        self.assertEqual(self.check(0, summary).splitlines(), [*expected, summary])
+
     def test_child_failures_propagate(self):
         self.write("tests/bad/__init__.py", "")
         for name, content, command, failure in [

@@ -96,7 +96,7 @@ def run_suites(selected):
     if not tests.is_dir() or tests.is_symlink():
         fail("missing tests directory")
     count = 0
-    for suite in sorted(tests.iterdir()):
+    for suite in sorted(tests.iterdir(), key=lambda p: (0 if p.name == "performance" else 1, p.name)):
         if suite.name.startswith(".") or suite.name in ("fixtures", "__pycache__"):
             continue
         if not suite.is_dir() or selected not in (None, suite.name):
