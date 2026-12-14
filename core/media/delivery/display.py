@@ -25,11 +25,13 @@ def cover(title, seed, lock):
         return read(folder / "cover.png")
 
 
-def capture(store, generation, plan):
+def capture(store, generation, plan, *, bundle=None):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp).resolve()
-        result = strict_json(run("capture.mjs", folder, code=generation.code.decode(),
-                                 plan=plan, lock=generation.runtime))
+        request = dict(code=generation.code.decode(), plan=plan, lock=generation.runtime)
+        if bundle is not None:
+            request["bundle"] = bundle
+        result = strict_json(run("capture.mjs", folder, **request))
         for row in result["frames"]:
             data = read(folder / (str(row["n"]) + ".png"))
             require(inspect_media("frame.png", data, 32_000_000) == (plan["width"], plan["height"]),

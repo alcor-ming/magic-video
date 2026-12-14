@@ -2,7 +2,7 @@ from contracts.generation.canonical import is_digest, plain, require, strict_jso
 from contracts.receipt.chain import DOCUMENTS, check_chain, ref, validate_review
 from contracts.work.model import encode
 from core.domain.acceptance.candidates import cover_receipt
-from core.domain.work.plan import assert_delivery_eligible, formal
+from core.domain.work.plan import assert_delivery_eligible, formal, stage_bundle
 from core.media.delivery.display import capture
 from core.media.delivery.sync import pulse, timeline, verify_sync
 from core.ports.providers.verify import verify
@@ -18,9 +18,13 @@ def snapshot(store, args, gen, item, rev, action):
     return plain(snap), cover
 
 
+def capture_final(store, gen, item, snap):
+    return capture(store, gen, snap["plan"], bundle=stage_bundle(store, item, gen, "final-render"))
+
+
 def inspect_final(store, args, gen, item, rev):
     snap, cover = snapshot(store, args, gen, item, rev, None)
-    display = capture(store, gen, snap["plan"])
+    display = capture_final(store, gen, item, snap)
     review = dict(schema="FinalReview/v1", formal=store.put(encode(snap)), cover=ref(cover),
                   master=item["master"], display=display)
     validate_review(review, snap, cover, item["master"])
@@ -31,7 +35,7 @@ def replay(store, gen, item, review_key, snap, cover):
     require(is_digest(review_key), "review-required")
     review = strict_json(store.get(review_key))
     validate_review(review, snap, cover, item["master"])
-    require(encode(capture(store, gen, snap["plan"])) == encode(review["display"]), "display-mismatch")
+    require(encode(capture_final(store, gen, item, snap)) == encode(review["display"]), "display-mismatch")
     return review
 
 

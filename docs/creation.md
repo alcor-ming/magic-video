@@ -4,7 +4,7 @@
 
 ## 固定代和命令
 
-S2B1 用 [固定假代夹具](../tests/work/fixture.py) 模拟安装端。GEN 提供 `generation.json`（FixtureGeneration/v1）、与 runtime_id 摘要一致的离线 `host.mjs`、public 目录和个人代的 overlay 目录。清单包含代 ID、策略版本、包锁、profile、四层规则原文、安装记录和 runtime 版本回执。由受信任的安装侧提供，按 [准入契约](admission.md) 重建 Catalog 和 GenerationView。正式预览只运行该代的预构建包。当前示例宿主提供纸灯资源句柄，外部资产只经显式槽位或引用进入闭包。真实激活、交付和人工接受归后续集成。
+S2B1 用 [固定假代夹具](../tests/work/fixture.py) 模拟安装端。GEN 提供 `generation.json`（FixtureGeneration/v1）、与 runtime_id 摘要一致的离线 `host.mjs`、public 目录和个人代的 overlay 目录。清单包含代 ID、策略版本、包锁、profile、四层规则原文、安装记录和 runtime 版本回执。由受信任的安装侧提供，按 [准入契约](admission.md) 重建 Catalog 和 GenerationView。正式预览只运行该代的预构建包。示例宿主默认提供纸灯资源句柄，也可通过资源清单绑定离线舞台。真实激活、交付和人工接受归后续集成。
 
 | 动词 | 主要参数和结果 |
 |---|---|
@@ -12,7 +12,7 @@ S2B1 用 [固定假代夹具](../tests/work/fixture.py) 模拟安装端。GEN �
 | variant | --source ID --from-rev N 从指定历史版本分出目标版，复用输入和有效对齐，清空接受、计划和交付。可同时改宽高，随后导入匹配的 show。 |
 | show | 查修订、输入变化、失效项、接受、交付及固定代。--rules 可加 --explain preview.scale 追溯各层理由。--check 即时复查。 |
 | catalog | 按固定代显示槽位、绑定卡、能力、许可和 allowedPurposes。--slot ID 限定槽位。 |
-| import | --kind source/script 接收 UTF-8 txt/md，audio 接收标准 PCM WAV，alignment 接收 YAML/JSON/SRT，show 接收 Show/v1 YAML，metadata 接收有 title 的 JSON。以上均用 --file。media 加 --file 和 --uri asset://work/name 导入 PNG/JPEG/WAV，public 用 --uri 指向已核准的公开资产。加 --reference 才主动引用。 |
+| import | --kind source/script 接收 UTF-8 txt/md，audio 接收标准 PCM WAV，alignment 接收 YAML/JSON/SRT，show 接收 Show/v1 YAML，resources 接收 ShowResources/v1 JSON，metadata 接收有 title 的 JSON。以上均用 --file。media 加 --file 和 --uri asset://work/name 导入 PNG/JPEG/WAV，public、overlay 只用 --uri 指向同域资产，overlay 仅限个人代。三者可加 --reference 主动引用。 |
 | align | 使用已导入表，或 --file 提交人工修正。按主轨样本坐标列出重叠与重名，歧义未消除时保留原修订。SRT 映射为 cue1、line1、speaker 等句级句柄，回执保留原文。对接其他资源句柄用修正表。无词级高亮。 |
 | plan | 从已提交的 show、主轨和对齐重跑 S0，返回正式快照、分镜、闭包、CompileReport 和失效项。 |
 | preview | --frames 0 210 0 顺序返回可回拖的 PNG（Base64）及审阅信息，默认第 0 帧。审阅结果不能直接交付。 |
@@ -23,6 +23,27 @@ S2B1 用 [固定假代夹具](../tests/work/fixture.py) 模拟安装端。GEN �
 variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 new、import script、import audio、import alignment、align、import show、plan、preview、check。每次写入使用上次回执的 rev。音轨 ID 取完整 SHA-256 的 Base32 编码并加字母前缀。对齐表如声明 audioId、sampleRate、samples，必须与主轨相同，缺省时绑定本次主轨。示例 show 和 cues 参见 [S0 契约](../contracts/show/README.md)。
 
 [commands.py](../apps/creator/entry/commands.py) 的 BUILTINS 由 S2B2 静态导入并绑定 voice、prepare、cover、accept、render、archive 的解析器注册函数。禁止扫描脚本。可选对齐端口见 [AlignmentService](../core/ports/creation/alignment.py)。
+
+## 离线舞台
+
+用 `import --kind overlay --uri asset://overlay/set/wall --reference` 引用个人代资源。作品自己的 PNG/JPEG 先用 `import --kind media --file actor.png --uri asset://work/actor` 导入。再用 `import --kind resources --file resources.json` 提交 UTF-8 清单。下例省略了其他可选映射，句柄与 Show 的资产 ID 对应。
+
+```json
+{
+  "schema": "ShowResources/v1",
+  "texts": {"opening": "开场了"},
+  "speakers": {"host": {"name": "小栗", "portrait": "asset://work/actor"}},
+  "stages": {"room": {"type": "layered-stage", "layers": [
+    {"uri": "asset://overlay/set/wall", "role": "bg", "z": -3}
+  ]}},
+  "actors": {"guide": {"uri": "asset://work/actor", "speakerId": "host", "height": 2.4,
+                       "faceBox": [0.22, 0.25, 0.78, 0.53]}},
+  "pages": {"notes": {"type": "card-page", "title": "小剧场", "subtitle": "纸艺",
+                      "cards": [{"title": "灯面", "body": "薄纸透光", "enterFrame": 0}]}}
+}
+```
+
+`texts/speakers/stages/actors/props/pages` 均为可选对象。清单中的资产自动进入闭包，无需逐项加 `--reference`。预览和正式交付分别按 preview、final-render 校验传递依赖。图层深度、偏移和纸边厚度用舞台单位，anchorY 从底边向上归一化，faceBox 从原图左上角按比例量取。姿态 states 采用左闭右开帧区间，卡片 enterFrame 使用页内帧。完整合成示例见 [舞台测试](../tests/host/layered_stage.test.mjs)。
 
 ## 修订与失效
 

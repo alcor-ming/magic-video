@@ -52,7 +52,8 @@ def commands():
             p.add_argument("--slot")
         elif verb == "import":
             p.add_argument("--kind", required=True, choices=("source", "script", "audio", "alignment",
-                                                            "media", "public", "show", "metadata"))
+                                                            "media", "public", "overlay", "resources",
+                                                            "show", "metadata"))
             p.add_argument("--file")
             p.add_argument("--uri")
             p.add_argument("--reference", action="store_true")

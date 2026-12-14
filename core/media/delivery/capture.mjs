@@ -297,11 +297,11 @@ async function render({ page, evaluate, initial, evidence }, plan, out, lock) {
 }
 
 if (import.meta.main) {
-  const { code, plan, out, lock } = JSON.parse(readFileSync(0, 'utf8'))
+  const { code, plan, out, lock, bundle } = JSON.parse(readFileSync(0, 'utf8'))
   const recipe = browserRecipe()
   recipe.flags.push('--mute-audio', '--force-color-profile=srgb')
   if (lock.browser !== recipe.version) throw Error('browser lock mismatch')
-  const result = await withBrowser(open => open(guard + code, plan, { mode: 'final', opening: true },
+  const result = await withBrowser(open => open(guard + code, plan, { mode: 'final', opening: true, bundle },
     ctx => render(ctx, plan, out, lock)), recipe)
   console.log(JSON.stringify(result))
 }

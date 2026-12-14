@@ -19,8 +19,8 @@ async function doctor(receipt) {
   return { browser: recipe.version, backend: recipe.backend, versions, prebuilt: true }
 }
 
-async function review({ code, plan, frames, check }) {
-  return withBrowser(open => open(code, plan, { opening: check }, async ({ capture, evaluate, evidence }) => {
+async function review({ code, plan, frames, check, bundle }) {
+  return withBrowser(open => open(code, plan, { opening: check, bundle }, async ({ capture, evaluate, evidence }) => {
     let opening = 0
     if (check) {
       opening = await evaluate('(async () => { let n = 0; for (; n < ' + plan.frames +

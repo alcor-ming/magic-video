@@ -41,8 +41,8 @@ def fork(store, args, variants, view):
 def import_input(store, variant, generation, args):
     kind = args.kind
     old, changes, detail = variant["inputs"], set(), {}
-    if kind == "public":
-        require(domain_of(args.uri) == "public" and not args.file, "invalid-public")
+    if kind in ("public", "overlay"):
+        require(domain_of(args.uri) == kind and args.file is None, "invalid-" + kind)
         asset = resolve(args.uri, generation.catalog, "preview")
         store.put(generation.catalog.content[asset.uri])
         detail["asset"] = plain(asset)
@@ -65,7 +65,7 @@ def import_input(store, variant, generation, args):
             asset = ResolvedAsset(uri, "work", store.work, "1", key, len(data), source="import",
                                   author="creator", owner=store.work, license="private",
                                   allowedPurposes=("preview", "final-render"), **info)
-            if (uri in references(generation.view, variant)
+            if (uri in references(generation.view, variant, store)
                     and variant["media"].get(uri, {}).get("sha256") != key):
                 changes.add("resources")
             variant["media"][uri] = detail["asset"] = plain(asset)
@@ -77,7 +77,7 @@ def import_input(store, variant, generation, args):
             if kind == "audio":
                 variant["master"] = detail["master"] = info
     if args.reference:
-        require(kind in ("public", "media"), "invalid-reference")
+        require(kind in ("public", "overlay", "media"), "invalid-reference")
         if args.uri not in variant["references"]:
             variant["references"].append(args.uri)
             changes.add("resources")
@@ -107,8 +107,8 @@ def align(store, variant, correction):
 def adopt(store, variant, name, current, target):
     old, new = current.view, target.view
     require(old.profile == new.profile, "profile-mismatch")
-    before = dependencies(old, variant, context(store, variant, current.catalog))
-    after = dependencies(new, variant, context(store, variant, target.catalog))
+    before = dependencies(old, variant, context(store, variant, current.catalog), store=store)
+    after = dependencies(new, variant, context(store, variant, target.catalog), store=store)
     delta = sorted(uri for uri in before.keys() | after.keys() if old.assets.get(uri) != new.assets.get(uri))
     changes = set()
     if delta:

@@ -3,7 +3,7 @@ import os
 from contracts.generation.canonical import plain, require
 from contracts.generation.view import WorkPin
 from contracts.work.model import handle
-from core.domain.work.plan import formal
+from core.domain.work.plan import formal, stage_bundle
 from core.ports.creation.runtime import offline, preview_dev
 from core.store.works.files import directory
 from core.store.works.store import WorkStore
@@ -46,7 +46,11 @@ def review(store, args, generation, variant, rev, check):
         frames = sorted(set([0, plan["frames"] - 1] + [cut["span"][0] for cut in plan["edit"]]))
         require(not generation.view.rules.contradictions, "rule-contradictions")
         require(len(frames) > 1 and plan["assets"], "missing-content")
-    result = offline(code=generation.code.decode(), plan=plan, frames=frames, check=check)
+    request = dict(code=generation.code.decode(), plan=plan, frames=frames, check=check)
+    bundle = stage_bundle(store, variant, generation)
+    if bundle is not None:
+        request["bundle"] = bundle
+    result = offline(**request)
     return dict(schema="Check/v1" if check else "Review/v1", deliveryEligible=False, snapshot=snap.snapshot,
                 revision=snap.revision, pin=snap.pin, closure=snap.closure, report=report,
                 boundaries=generation.view.rules.boundaries, master=master,

@@ -5,6 +5,7 @@ import struct
 from fractions import Fraction
 from pathlib import Path
 
+from contracts.assets.model import domain_of
 from contracts.generation.canonical import named, require, strict_json
 from contracts.work.model import digest
 from core.domain.timeline.source import Source
@@ -83,6 +84,23 @@ def alignment(path, master):
     return table, ambiguous
 
 
+def resources(value):
+    sections = {"texts", "speakers", "stages", "actors", "props", "pages"}
+    require(isinstance(value, dict) and value.get("schema") == "ShowResources/v1"
+            and all(key in sections and isinstance(item, dict)
+                    for key, item in value.items() if key != "schema"), "invalid-resources")
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if key in ("uri", "maskUri", "portrait", "iconUri"):
+                    domain_of(child)
+                pending.append(child)
+        elif isinstance(item, list):
+            pending.extend(item)
+
+
 def load(kind, path):
     data = imported(path)
     suffix = Path(path).suffix.lower()
@@ -98,6 +116,9 @@ def load(kind, path):
         require(suffix in (".yaml", ".yml"), "unknown-format")
         show = Source(value, "show.yaml").data
         require(show.get("schema") == "Show/v1" and isinstance(show.get("canvas"), dict), "invalid-show")
+    elif kind == "resources":
+        require(suffix == ".json", "unknown-format")
+        resources(strict_json(value))
     elif kind == "metadata":
         require(suffix == ".json", "unknown-format")
         metadata = strict_json(value)

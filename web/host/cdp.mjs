@@ -91,12 +91,14 @@ export async function withBrowser(run, recipe = browserRecipe()) {
         const { width, height } = plan
         await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
         const { frameTree } = await page('Page.getFrameTree')
+        const images = options.bundle ? '; img-src data:' : ''
         const html = `<!doctype html><html lang="zh"><meta charset="utf-8">
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'${images}">
           <body><main></main><script type="module">${code.replace(/<\/script/gi, '<\\/script')}</script></body></html>`
         await page('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
         await evaluate(`document.readyState === 'complete' || new Promise(done => addEventListener('load', () => done(true), {once:true}))`)
-        const initial = await evaluate(`mount(${JSON.stringify(plan)},${JSON.stringify(options)})`)
+        const params = JSON.stringify(options)
+        const initial = await evaluate(`mount(${JSON.stringify(plan)},JSON.parse(${JSON.stringify(params)}))`)
         const evidence = hardwareEvidence(host, initial.gpu, await system(send))
         let busy = false
         const capture = async (frame, config = {}) => {

@@ -1,3 +1,4 @@
+import base64
 import json
 from dataclasses import fields
 from importlib import import_module
@@ -32,8 +33,33 @@ def context(store, variant, catalog):
                    MappingProxyType(content), frozenset(auth))
 
 
-def references(view, variant):
+def resource_uris(resources):
+    pending = [resources]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str) and value.startswith("asset://"):
+            yield value
+
+
+def stage_bundle(store, variant, generation, purpose="preview"):
+    if "resources" not in variant["inputs"]:
+        return None
+    resources = strict_json(store.get(variant["inputs"]["resources"]))
+    catalog = context(store, variant, generation.catalog)
+    closure = resolve_closure(resource_uris(resources), catalog, purpose)
+    assets = {uri: dict(kind=catalog.assets[uri].kind,
+                        base64=base64.b64encode(catalog.content[uri]).decode("ascii")) for uri in closure}
+    return dict(schema="StageBundle/v1", resources=resources, assets=assets)
+
+
+def references(view, variant, store=None):
     uris = set(variant["references"])
+    if store is not None and "resources" in variant["inputs"]:
+        uris.update(resource_uris(strict_json(store.get(variant["inputs"]["resources"]))))
     pending, seen = list(variant["slots"]), set()
     while pending:
         key = pending.pop()
@@ -48,8 +74,8 @@ def references(view, variant):
     return uris
 
 
-def dependencies(view, variant, catalog, purpose="preview"):
-    return resolve_closure(references(view, variant), catalog, purpose)
+def dependencies(view, variant, catalog, purpose="preview", *, store=None):
+    return resolve_closure(references(view, variant, store), catalog, purpose)
 
 
 def compile_revision(store, variant, view, catalog, purpose="preview"):
@@ -60,7 +86,7 @@ def compile_revision(store, variant, view, catalog, purpose="preview"):
     master = import_module("core.media.import.inputs").audio(store.get(inputs["audio"]))
     require(master == variant["master"] and all(table[k] == master[k] for k in ("audioId", "samples", "sampleRate")), "realign-required")
     for name, key in inputs.items():
-        if name not in ("audio", "show"):
+        if name not in ("audio", "show", "resources"):
             store.get(key)
     plan, report = compile_show(store.get(inputs["show"]).decode("utf-8-sig"),
                                 alignment_yaml(table), master["audioId"])
@@ -68,7 +94,7 @@ def compile_revision(store, variant, view, catalog, purpose="preview"):
     fps = plan["fps"]
     require(all(plan[k] == canvas[k] for k in ("width", "height")) and
             (fps["p"], fps["q"]) == tuple(canvas["fps"]), "canvas-mismatch")
-    closure = dependencies(view, variant, context(store, variant, catalog), purpose)
+    closure = dependencies(view, variant, context(store, variant, catalog), purpose, store=store)
     return plain(plan), report, dict(closure)
 
 

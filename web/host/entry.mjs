@@ -3,8 +3,9 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { resources } from '../../packs/public/examples/lantern-contract/resources.mjs'
 import { createContext } from '../stage3d-core/contract/context.mjs'
 import { evaluateFrame, checkOpening } from '../stage3d-core/evaluate/frame.mjs'
+import { createLayeredStage } from '../stage3d-core/world/layered-stage.mjs'
 import { inspectContext } from './gpu.mjs'
-import { layers, stampWorld } from './layers.mjs'
+import { cardPage, layers, stampWorld } from './layers.mjs'
 import { installSync } from './sync.mjs'
 
 function freeze(value) {
@@ -31,19 +32,59 @@ function fence(gl) {
   })
 }
 
-window.mount = async function mount(plan, { diagnostics = false, reserved = [], opening = true } = {}) {
+async function bindBundle(bundle, bindings, plan, bitmaps, icons) {
+  const { resources: spec, assets } = bundle
+  const { actors = {}, props = {}, stages = {}, pages = {}, speakers = {} } = spec
+  Object.assign(bindings, spec.texts, speakers, actors, props)
+  for (const [id, stage] of Object.entries(stages)) {
+    if (stage.type !== 'layered-stage') throw Error(`unsupported stage ${id}`)
+    bindings[id] = context => createLayeredStage(context, stage, actors, props, bitmaps, plan)
+  }
+  for (const [id, page] of Object.entries(pages)) {
+    if (page.type !== 'card-page') throw Error(`unsupported page ${id}`)
+    const colors = [page.background, ...page.cards.map(card => card.accent)]
+    if (colors.some(color => color != null && !CSS.supports('color', color))) throw Error('invalid card color')
+    bindings[id] = { evaluate: frame => cardPage(page, frame) }
+  }
+  const sources = new Map()
+  for (const [uri, { kind, base64 }] of Object.entries(assets)) {
+    if (!/^(?:image|(?:image\/)?(?:png|jpe?g))$/i.test(kind)) continue
+    const bytes = Uint8Array.fromBase64(base64)
+    const type = bytes[0] === 137 ? 'image/png' : 'image/jpeg'
+    const bitmap = await createImageBitmap(new Blob([bytes], { type }), { premultiplyAlpha: 'premultiply' })
+    bitmaps.set(uri, bitmap)
+    sources.set(uri, `data:${type};base64,${base64}`)
+  }
+  for (const [id, speaker] of Object.entries(speakers)) {
+    for (const role of ['portrait', 'iconUri']) {
+      const uri = speaker[role] ?? speaker[role === 'portrait' ? 'iconUri' : 'portrait']
+      if (!uri) continue
+      if (!bitmaps.has(uri)) throw Error(`missing portrait ${uri}`)
+      const image = new Image()
+      image.src = sources.get(uri)
+      await image.decode()
+      image.alt = ''
+      icons.set(id + '.' + role, image)
+    }
+  }
+}
+
+window.mount = async function mount(plan, { diagnostics = false, reserved = [], opening = true, bundle } = {}) {
   const root = document.querySelector('main')
   if (root.dataset.compositionId) throw Error('composition already mounted')
   if (plan.schema !== 'ShowPlan/v1') throw Error('expected ShowPlan/v1')
   freeze(plan)
-  const bindings = { ...resources }
+  const bindings = { __proto__: null, ...resources }
+  const bitmaps = new Map()
+  const icons = new Map()
+  if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons)
   for (const [name, asset] of Object.entries(plan.assets)) {
     if (!Object.hasOwn(bindings, name)) throw Error(`missing ${asset.kind} resource ${name}`)
     if (asset.kind === 'page') bindings[name] = { ...bindings[name], inputs: { reserved } }
   }
   freeze(bindings)
   root.dataset.compositionId = plan.id
-  const { canvas, compose } = layers(root, plan, bindings, diagnostics)
+  const { canvas, compose } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
   const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true })
   if (!gl) throw Error('WebGL2 unavailable for stage')
   let lost = false
@@ -86,6 +127,11 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     if (opening) checkOpening(plan, frame, { ...layout, ...projection })
     return { ...state, projection, layout, worldSubmissions }
   }
-  window.bridge = installSync(root, plan, commit, check, stage.dispose)
+  window.bridge = installSync(root, plan, commit, check, () => {
+    stage.dispose()
+    for (const bitmap of bitmaps.values()) bitmap.close()
+    bitmaps.clear()
+    icons.clear()
+  })
   return { gpu, identity, width: innerWidth, height: innerHeight, dpr: devicePixelRatio }
 }
