@@ -25,10 +25,17 @@ justify-content:center;font-size:2.36vw;font-weight:700;color:white;gap:.7vw}
 `
 
 const theatre = `
-.hook{left:61%;top:15%;max-width:33%;padding:1.5vw 1.7vw 1.8vw;line-height:1.24;
-font-size:4.6vw;letter-spacing:-.14vw;color:#ffefc8;background:#872d34;
-border:.18vw solid #ffd484;border-radius:1.2vw;box-shadow:0 .5vw 0 #552132;transform:rotate(-2deg)}
-.label{top:7%;left:6%;color:#fff2cd;background:#382435ef;border-left:.46vw solid #f6a058;
+.hook{left:56.5%;top:15%;max-width:37.5%;padding:1.4vw 1.6vw 1.7vw;line-height:1.16;
+font-size:10.2vh;letter-spacing:-.25vw;color:#fff1cd;background:linear-gradient(155deg,#983f38,#812b34);
+border:.2vw solid #ffe0a3;border-radius:.65vw 1.3vw .85vw 1.2vw;transform:rotate(-2deg);
+box-shadow:inset 0 0 0 .24vw #872f35,inset 0 0 0 .3vw #eeb573,0 .25vw #e7b47d,.15vw .6vw #562231}
+.brand{position:absolute;left:2.1%;top:3.3%;display:flex;align-items:center;gap:.45vw;
+padding:.55vw 1.15vw .6vw .85vw;background:#fff4dc;color:#503128;border:.11vw solid #ebd0a4;
+border-radius:.45vw .8vw .48vw .65vw;box-shadow:.16vw .28vw #ba855d;font-size:1.65vw;
+line-height:1.2;font-weight:800;white-space:nowrap}
+.brand i{width:.85vw;height:.85vw;border-radius:50%}
+.brand i+i{margin-right:.32vw}
+.label{top:7%;left:auto;right:6%;color:#fff2cd;background:#382435ef;border-left:.46vw solid #f6a058;
 font-size:1.8vw;letter-spacing:.12vw;border-radius:.2vw .65vw .65vw .2vw;padding:.68vw 1.35vw}
 #caption{gap:0;filter:drop-shadow(0 .32vw 0 #29162966);line-height:1.24}
 #caption span{display:flex;align-items:center;min-height:5.1vw;padding:.65vw 1.65vw;
@@ -40,7 +47,7 @@ background:#fff5de;color:#3a2130;border-radius:.85vw;white-space:pre-line}
 #labels .card-text{white-space:pre-line;overflow-wrap:anywhere;line-height:1.23;text-align:center}
 `
 
-export function cardPage(spec, frame) {
+export function cardPage(spec, frame, brand) {
   const { cards, protectedRects = [] } = spec
   const labels = []
   const pagePrimitives = []
@@ -53,7 +60,7 @@ export function cardPage(spec, frame) {
   }
   rect(0, 0, 1920, 1080, spec.background ?? '#f8ecd6')
   rect(96, 65, 1728, 3, '#c39a61')
-  if (spec.badge) {
+  if (!brand && spec.badge) {
     rect(796, 35, 328, 60, '#853e33', 30)
     label(spec.badge, 800, 43, 320, 34, '#fff5dc')
   }
@@ -102,10 +109,10 @@ function svg(parent, primitives, viewBox) {
   parent.append(graphic)
 }
 
-function portraitIcon(parent, portrait, resources, icons) {
+function portraitIcon(parent, portrait, speakers, icons) {
   const [left, top, width, height] = slots[portrait.safeSlot]
   Object.assign(parent.style, { left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%`,
-    backgroundColor: resources[portrait.assetHandle].background ?? '#9e4031' })
+    backgroundColor: speakers[portrait.assetHandle].background ?? '#9e4031' })
   const image = icons?.get(portrait.assetHandle + '.portrait')
   if (image) parent.append(image)
   else svg(parent, [
@@ -115,7 +122,10 @@ function portraitIcon(parent, portrait, resources, icons) {
     ...[43, 69].map(cx => ({ type: 'circle', cx, cy: 49, r: 5, fill: '#352938' })),
     { type: 'path', d: 'M48 61 Q56 69 64 61', stroke: '#9c372c', 'stroke-width': 3, fill: 'none' }
   ], '0 0 112 112')
-  if (portrait.identifiesSpeaker) element(parent, 'span').textContent = resources[portrait.speakerId].name
+  if (portrait.identifiesSpeaker) {
+    const speaker = speakers[portrait.speakerId]
+    element(parent, 'span').textContent = speaker.displayName ?? speaker.name
+  }
 }
 
 function stamp(layer, frame, index) {
@@ -148,6 +158,21 @@ export function layers(root, plan, resources, diagnostics, icons) {
   canvas.height = plan.height
   const page = element(root, 'section', 'page')
   const portrait = element(root, 'aside', 'portrait')
+  const { speakers = resources, texts = resources, brand } = resources
+  function bounds(node) {
+    const rect = node.getBoundingClientRect()
+    return [rect.left / innerWidth * 100, rect.top / innerHeight * 100,
+      rect.width / innerWidth * 100, rect.height / innerHeight * 100]
+  }
+  let brandRect
+  if (brand) {
+    const plate = element(root, 'div')
+    plate.className = 'brand'
+    for (const color of brand.dots) element(plate, 'i').style.backgroundColor = color
+    plate.append(brand.text)
+    brandRect = bounds(plate)
+    if (brandRect[0] + brandRect[2] > 98) throw Error('brand overflow')
+  }
   const labels = element(root, 'section', 'labels')
   const caption = plan.captions.length ? element(root, 'div', 'caption') : null
   caption?.setAttribute('role', 'status')
@@ -164,7 +189,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
     }
     portrait.hidden = !overlaySlot
     portrait.replaceChildren()
-    if (overlaySlot) portraitIcon(portrait, overlaySlot, resources, icons)
+    if (overlaySlot) portraitIcon(portrait, overlaySlot, speakers, icons)
     labels.replaceChildren()
     for (const label of state.labels) {
       const node = element(labels, 'div')
@@ -172,7 +197,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
       if (label.top !== undefined) node.style.top = `${label.top}%`
       if (label.role === 'card-text') Object.assign(node.style, { left: `${label.left}%`, width: `${label.width}%`,
         color: label.color, fontSize: `${label.size}vw`, opacity: label.opacity, fontWeight: label.weight })
-      node.textContent = isPage ? label.text : resources[label.text]
+      node.textContent = isPage ? label.text : texts[label.text]
     }
     if (diagnostics) stamp(labels, n, 2)
     if (caption) {
@@ -182,27 +207,25 @@ export function layers(root, plan, resources, diagnostics, icons) {
         if (!captionContext.hideSpeakerPlate) {
           const plate = element(caption, 'span')
           plate.className = 'plate'
-          const speaker = resources[captionContext.activeSpeakerId]
+          const speaker = speakers[captionContext.activeSpeakerId]
           if (icons) {
             plate.style.backgroundColor = speaker.background
             plate.style.borderColor = speaker.accent
             const icon = icons.get(captionContext.activeSpeakerId + '.iconUri')
             if (icon) plate.append(icon)
           }
-          plate.append(speaker.name)
+          plate.append(speaker.displayName ?? speaker.name)
         }
-        element(caption, 'span', 'line').textContent = resources[state.caption.text]
+        element(caption, 'span', 'line').textContent = texts[state.caption.text]
       }
       if (diagnostics) stamp(caption, n, 3)
     }
     const hook = labels.querySelector('.hook')
-    const bounds = node => {
-      const rect = node.getBoundingClientRect()
-      return [rect.left / innerWidth * 100, rect.top / innerHeight * 100,
-        rect.width / innerWidth * 100, rect.height / innerHeight * 100]
-    }
+    const blockers = [...labels.querySelectorAll('div:not(.hook)')].map(node => ({ id: node.className, rect: bounds(node) }))
+    if (brandRect) blockers.push({ id: 'brand', rect: brandRect })
+    if (overlaySlot) blockers.push({ id: 'portrait', rect: bounds(portrait) })
     if (isPage && icons) {
-      const areas = [subtitleRect, ...(overlaySlot ? [slots[overlaySlot.safeSlot]] : [])]
+      const areas = [subtitleRect, ...blockers.filter(b => b.id !== 'card-text').map(b => b.rect)]
       for (const node of labels.querySelectorAll('.card-text')) {
         const rect = bounds(node)
         if (rect[1] + rect[3] > 100 || areas.some(other => intersects(rect, other))) {
@@ -214,7 +237,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
     root.getBoundingClientRect()
     return { hook: hook && hook.checkVisibility() && bounds(hook),
       overflow: hook && (hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),
-      obstacles: [...labels.querySelectorAll('div:not(.hook)'), ...(overlaySlot ? [portrait] : [])].map(bounds) }
+      blockers, obstacles: blockers.map(b => b.rect) }
   }
-  return { canvas, compose }
+  return { canvas, compose, brandRect }
 }

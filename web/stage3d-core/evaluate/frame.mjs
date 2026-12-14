@@ -45,7 +45,7 @@ export function intersects([left, top, width, height], [otherLeft, otherTop, oth
 export const slots = { right: [78, 6, 16, 19], left: [6, 6, 16, 19] }
 export const subtitleRect = [6, 81, 88, 14]
 
-export function evaluateFrame(plan, frame, cards = {}) {
+export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= plan.frames) throw RangeError(`invalid frame ${frame}`)
   const entry = plan.edit.find(item => active(item, frame))
   const { primarySurface, portrait } = entry
@@ -64,6 +64,7 @@ export function evaluateFrame(plan, frame, cards = {}) {
     const card = cards[primarySurface.cardId]
     if (card) page = card.evaluate(localFrame, card.inputs)
     const blocked = [subtitleRect, ...(page?.protectedRects ?? [])]
+    if (brandRect) blocked.push(brandRect)
     const safeSlot = Object.keys(slots).find(slot => blocked.every(rect => !intersects(rect, slots[slot])))
     if (portrait && safeSlot) overlaySlot = { kind: 'Portrait', ...portrait, safeSlot }
   }
@@ -73,13 +74,96 @@ export function evaluateFrame(plan, frame, cards = {}) {
     captionContext: { activeSpeakerId, speakerSide, hideSpeakerPlate }, camera, lighting, ...world }
 }
 
-export function checkOpening(plan, frame, { face, hook, visible, overflow, obstacles }) {
-  const { p, q } = plan.fps
-  if (BigInt(frame) * BigInt(q) >= 2n * BigInt(p)) return
-  const safe = ([left, top, width, height]) => left >= 5 && top >= 5 && left + width <= 95 && top + height <= 95
-  if (!visible || !face || !hook || !safe(face) || !safe(hook) || face[2] < 6 || face[3] < 10 ||
-      hook[2] < 12 || hook[3] < 7 || overflow || intersects(face, hook) ||
-      [...obstacles, subtitleRect].some(rect => intersects(face, rect) || intersects(hook, rect))) {
-    throw Error(`opening unreadable at ${frame}`)
+function early({ fps: { p, q } }, frame) {
+  return BigInt(frame) * BigInt(q) < 2n * BigInt(p)
+}
+
+export function overlap(a, b) {
+  if (!a || !b || !intersects(a, b)) return null
+  const x = Math.max(a[0], b[0]), y = Math.max(a[1], b[1])
+  return [x, y, Math.min(a[0] + a[2], b[0] + b[2]) - x, Math.min(a[1] + a[3], b[1] + b[3]) - y]
+}
+
+export function checkOpening(plan, frame, data) {
+  if (early(plan, frame)) checkComposition(plan, frame, data)
+}
+
+export function checkComposition(plan, frame, data, allowed = [], opening = true) {
+  const { actors = [], props = [], hook, overflow, obstacles = [] } = data
+  const lead = actors.find(a => a.isLead)
+  const first = early(plan, frame)
+  const checkLead = first && (opening || data.actors !== undefined)
+  const dom = [...(data.blockers ?? obstacles.map(rect => ({ id: 'label', rect }))),
+    { id: 'subtitle', rect: subtitleRect }]
+  if (hook) dom.push({ id: 'hook', rect: hook })
+  const report = { schema: 'ProjectionReport/v1', frame, actors, props, dom, exemptions: [] }
+
+  function conflict(actor, occluder, region, area, reason) {
+    const target = actor.id
+    const rule = allowed.find(r => r.target === target && r.occluder === occluder && active(r, frame) && r.reason?.trim())
+    if (rule && region !== 'eye' && !(first && actor.isLead)) {
+      report.exemptions.push({ target, occluder, region, area, reason: rule.reason })
+      return
+    }
+    const prefix = first ? 'opening unreadable' : 'composition unreadable'
+    throw Error(`${prefix} at ${frame}: ${target} / ${occluder} ${region} ${reason} overlap=${JSON.stringify(area)}`)
   }
+
+  for (const actor of actors) {
+    for (const { id, rect } of dom) {
+      for (const [region, box] of [['eye', actor.eyeRect], ['face', actor.faceRect], ['head', actor.headRect]]) {
+        const area = overlap(box, rect)
+        if (area) {
+          conflict(actor, id, region, area, 'DOM occlusion')
+          break
+        }
+      }
+    }
+    // Rendered projections carry alpha-tested hits. Rectangle-only providers use conservative coverage.
+    if (!actor.occlusions) {
+      for (const obj of [...props, ...actors]) {
+        if (actor === obj || obj.order < actor.order) continue
+        const eye = overlap(actor.eyeRect, obj.bodyRect)
+        const area = eye ?? overlap(actor.faceRect, obj.bodyRect)
+        if (area) conflict(actor, obj.id, eye ? 'eye' : 'face', area, 'stage occlusion')
+      }
+    }
+    for (const hit of actor.occlusions ?? []) {
+      conflict(actor, hit.id, hit.region, hit.area, 'stage occlusion')
+    }
+    if (!actor.visible && !actor.occlusions?.length) {
+      conflict(actor, 'viewport', 'face', actor.faceRect, 'clipped or transparent')
+    }
+  }
+  for (let i = 0; i < actors.length; i++) {
+    for (const other of actors.slice(i + 1)) {
+      const a = actors[i]
+      const area = overlap(a.bodyRect, other.bodyRect)
+      if (!area || area[2] < .1 * Math.min(a.bodyRect[2], other.bodyRect[2]) ||
+          area[3] < .2 * Math.min(a.bodyRect[3], other.bodyRect[3])) continue
+      const [back, front] = a.order > other.order ? [other, a] : [a, other]
+      conflict(back, front.id, 'body', area, 'significant horizontal overlap')
+    }
+  }
+  if (checkLead) {
+    const face = lead?.faceRect ?? data.face
+    const safe = ([x, y, w, h]) => x >= 5 && y >= 5 && x + w <= 95 && y + h <= 95
+    const min = lead?.calibrated ? 14 : 10
+    const subject = lead ?? { id: 'lead', isLead: true }
+    if ((data.actors && !lead) || !(lead?.visible ?? data.visible) || !face || !safe(face) ||
+        (lead?.calibrated && lead.headRect && !safe(lead.headRect)) ||
+        face[2] < 6 || (lead?.faceHeightPct ?? face[3]) < min) {
+      conflict(subject, 'viewport', 'face', face, `unsafe or F < ${min}%`)
+    }
+    if (!hook || !safe(hook) || hook[2] < 12 || hook[3] < 7 || overflow) {
+      conflict(subject, 'hook', 'title', hook, 'missing, unsafe or overflow')
+    }
+    for (const { id, rect } of dom) {
+      if (intersects(face, rect)) conflict(subject, id, 'face', overlap(face, rect), 'occluded')
+      if (id !== 'hook' && intersects(hook, rect)) {
+        conflict({ id: 'hook', isLead: true }, id, 'title', overlap(hook, rect), 'occluded')
+      }
+    }
+  }
+  return report
 }

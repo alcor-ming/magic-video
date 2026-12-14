@@ -49,3 +49,13 @@ UTF-8 YAML 1.2 子集接受每层两空格的块映射、列表、单行流式�
 | `frames: 1, frames: 2` | `$.canvas.frames` 重复 |
 
 异常 `CompileError` 带 `source,line,path` 和原因。样例缺口及反例由 `tests/contract/test_timeline_j2.py` 固定。
+
+## ShowResources/v1
+
+UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/actors/props/stages/pages` 分别绑定 text、portrait 与说话人、actor、prop、stage、page。另可给 `brand` 和 `allowedOcclusions`，拒绝其他顶层键。同域键唯一，遵守 Show ID 语法且禁用 Object 原型成员和 prototype。跨域可重名，引用仅在目标类型内解析。允许按类型补充纸灯内置项。分层舞台的演员和道具须提供实际图像资源。
+
+- 文本为非空字符串。说话人公开名依次取 `displayName`、旧 `name`。可选 `voiceProfile` 只记录在创作输入里，舞台包移除该字段。头像和名牌图分别取 `portrait` 和 `iconUri`。
+- `brand` 必须在 `text` 和指向 texts 的 `textRef` 中二选一，`dots` 给两个颜色。颜色用 CSS 十六进制 RGB、RGBA、RRGGBB 或 RRGGBBAA，带 #。
+- 分层舞台 `type=layered-stage` 含 layers 数组。演员、道具及图层给默认 uri 或 sprite。sprite 含 uri、正整数 cols/rows/frames 和正数 fps，帧数不超过格数。可选 states 每项含非负安全整数半开 span，顺序不限，可相邻不可重叠。未覆盖帧使用默认姿态。所有嵌套资源 URI 按用途解析传递闭包。
+- 演员必填 faceBox。可选 faceMetrics 包含 foreheadY、chinY、eyeBox。两框均为原图左上为零的归一化 xyxy，左右、上下严格递增，额头高于下巴。姿态可覆盖标定。F 测量和豁免规则见[帧契约](../frame/README.md)。
+- `allowedOcclusions` 为对象数组，每项含 target（演员节点 ID）、occluder（节点 ID 或 hook、brand、label、subtitle）、span 和非空 reason。方向、对象和帧区间须同时命中。不允许为眼区或开场主角解除保护。

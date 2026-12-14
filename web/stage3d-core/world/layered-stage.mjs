@@ -1,4 +1,4 @@
-import { evaluateFrame } from '../evaluate/frame.mjs'
+import { evaluateFrame, intersects, overlap } from '../evaluate/frame.mjs'
 
 const vertexShader = `
 varying vec2 coord;
@@ -131,6 +131,7 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     center.x += offset[0]
     center.y += offset[1]
     center.z = z
+    mesh.name = role ?? 'layer'
     return { mesh, spec, center }
   })
 
@@ -138,7 +139,9 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     const actor = plan.assets[node.asset].kind === 'actor'
     const spec = (actor ? actorSpecs : propSpecs)[node.asset]
     if (!spec) throw Error(`missing figure ${node.asset}`)
+    if (actor && !spec.faceBox) throw Error(`missing $.actors.${node.asset}.faceBox`)
     const mesh = plane()
+    mesh.name = node.id
     const shadow = plane('normal', true)
     const u = mesh.material.uniforms
     const height = spec.height ?? (actor ? 2 : .6)
@@ -171,6 +174,7 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
       const [, dusk, night] = state.lighting
       u.tint.value.set(1 - night * .09, 1 - dusk * .05 - night * .07, 1 - dusk * .11)
         .multiplyScalar(1 + (speaking ? .055 : 0) + glow * .4)
+      return key
     }
     return { mesh, node, spec, actor, pose }
   })
@@ -185,30 +189,77 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     probe.drawImage(image, Math.floor(x * image.width), Math.floor(y * image.height), 1, 1, 0, 0, 1, 1)
     return probe.getImageData(0, 0, 1, 1).data[3] / 255
   }
-  function projection({ mesh, spec }) {
-    const [x0, y0, x1, y1] = spec.faceBox
-    const world = (x, y) => mesh.localToWorld(new THREE.Vector3(x - .5, .5 - y, 0))
+  const viewport = [0, 0, 100, 100]
+  const whole = [0, 0, 1, 1]
+  const point = (mesh, x, y) => mesh.localToWorld(new THREE.Vector3(x - .5, .5 - y, 0)).project(camera)
+  function project(mesh, [x0, y0, x1, y1]) {
     const bounds = new THREE.Box3()
-    for (const x of [x0, x1]) for (const y of [y0, y1]) bounds.expandByPoint(world(x, y).project(camera))
+    for (const x of [x0, x1]) for (const y of [y0, y1]) bounds.expandByPoint(point(mesh, x, y))
     const { min, max } = bounds
-    const face = [(1 + min.x) * 50, (1 - max.y) * 50, (max.x - min.x) * 50, (max.y - min.y) * 50]
-    const center = world((x0 + x1) / 2, (y0 + y1) / 2)
-    sight.set(camera.position, center.sub(camera.position).normalize())
-    let light = 1
-    const visited = new Set()
+    return [(1 + min.x) * 50, (1 - max.y) * 50, (max.x - min.x) * 50, (max.y - min.y) * 50]
+  }
+
+  // Transparent planes draw back to front, including co-planar figures in creation order.
+  function sample(mesh, p, hits) {
+    if (Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)) > 1) return false
+    sight.setFromCamera(p, camera)
+    let light = 1, own = 0
+    const seen = new Set()
     for (const { object, uv } of sight.intersectObjects(scene.children, false)) {
       const u = object.material.uniforms
-      if (visited.has(object) || u.shadow.value || object.material.blendDst !== THREE.OneMinusSrcAlphaFactor) continue
-      visited.add(object)
+      if (object.renderOrder < mesh.renderOrder || seen.has(object) || u.shadow.value ||
+          object.material.blendDst !== THREE.OneMinusSrcAlphaFactor) continue
+      seen.add(object)
       const cell = u.cell.value
       const x = cell.x + uv.x * cell.z
       const y = cell.y + (1 - uv.y) * cell.w
       const coverage = u.opacity.value * alpha(u.art.value, x, y) * (u.masked.value ? alpha(u.mask.value, x, y) : 1)
-      if (object === mesh) return { face, visible: light * coverage > .5 && min.z > -1 && max.z < 1 &&
-        min.x > -1 && max.x < 1 && min.y > -1 && max.y < 1 }
-      light *= 1 - coverage
+      if (object === mesh) own = coverage
+      else {
+        if (coverage > .5) hits.add(object)
+        light *= 1 - coverage
+      }
     }
-    return { face, visible: false }
+    return own * light > .5
+  }
+
+  function projection(figure, lead, bodyRect, order, boxes) {
+    const { mesh, node, key } = figure
+    const [x0, top, x1, bottom] = key.faceBox
+    const { foreheadY: y0 = top, chinY: y1 = bottom, eyeBox } = key.faceMetrics ?? {}
+    const face = [x0, y0, x1, y1]
+    const eyes = eyeBox ?? [x0, y0 + (y1 - y0) * .2, x1, y0 + (y1 - y0) * .5]
+    const faceRect = project(mesh, face)
+    const eyeRect = project(mesh, eyes)
+    const headRect = project(mesh, [x0, 0, x1, y1])
+    const mid = (x0 + x1) / 2
+    const a = point(mesh, mid, y0), b = point(mesh, mid, y1)
+    const faceHeightPct = 50 * Math.hypot((a.x - b.x) * aspect, a.y - b.y)
+    const occlusions = []
+    let count = 0
+    for (const [region, [l, t, r, d], rect] of [['eye', eyes, eyeRect], ['face', face, faceRect]]) {
+      const hits = new Set()
+      for (const u of [.15, .5, .85]) for (const v of [.15, .5, .85]) {
+        count += Number(sample(mesh, point(mesh, l + (r - l) * u, t + (d - t) * v), hits))
+      }
+      // A small prop can fit between regular samples. Probe its intersection with this region too.
+      for (const [object, box] of boxes) {
+        if (object.renderOrder <= order || hits.has(object)) continue
+        const area = overlap(box, rect)
+        if (!area) continue
+        const [x, y, w, h] = area
+        sample(mesh, new THREE.Vector3((x + w / 2) / 50 - 1, 1 - (y + h / 2) / 50, 0), hits)
+      }
+      for (const object of hits) {
+        const area = overlap(boxes.get(object) ?? project(object, whole), rect)
+        occlusions.push({ id: object.name, region, area })
+      }
+    }
+    const visibilityRatio = count / 18
+    const [x, y, w, h] = faceRect
+    const visible = visibilityRatio >= .5 && x >= 0 && y >= 0 && x + w <= 100 && y + h <= 100
+    return { id: node.id, speakerId: key.speakerId ?? null, isLead: figure === lead, bodyRect, faceRect, headRect,
+      eyeRect, faceHeightPct, calibrated: Boolean(key.faceMetrics), visible, visibilityRatio, occlusions, order }
   }
 
   function render(state) {
@@ -224,11 +275,23 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
       u.opacity.value = spec.opacity ?? 1
       if (spec.role === 'gobo') u.opacity.value *= (day + .72 * dusk + .18 * night) * (.96 + .04 * Math.cos(time * 1.6))
     }
-    for (const figure of figures) figure.pose(state, time)
-    for (const mesh of scene.children) mesh.renderOrder = mesh.position.z
+    for (const figure of figures) figure.key = figure.pose(state, time)
+    const ordered = [...scene.children].sort((a, b) => a.position.z - b.position.z)
+    ordered.forEach((mesh, i) => { mesh.renderOrder = i })
     renderer.render(scene, camera)
     const lead = actors.find(f => f.spec.speakerId === state.captionContext.activeSpeakerId) ?? actors[0]
-    return lead?.spec.faceBox ? projection(lead) : { visible: false }
+    const cast = [], props = []
+    const boxes = new Map(figures.map(({ mesh }) => [mesh, project(mesh, whole)]))
+    for (const figure of figures) {
+      const { mesh, actor, node } = figure
+      const bodyRect = boxes.get(mesh)
+      if (!intersects(bodyRect, viewport) || Math.abs(point(mesh, .5, .5).z) > 1) continue
+      const order = mesh.renderOrder
+      if (actor) cast.push(projection(figure, lead, bodyRect, order, boxes))
+      else props.push({ id: node.id, bodyRect, order })
+    }
+    const primary = cast.find(a => a.isLead)
+    return { face: primary?.faceRect, visible: primary?.visible ?? false, actors: cast, props }
   }
 
   function dispose() {

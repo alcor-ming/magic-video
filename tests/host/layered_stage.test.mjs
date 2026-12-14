@@ -232,3 +232,85 @@ test('layered paper stage, sprite seek, genuine opening visibility and safe card
     await assert.rejects(open(code, plan, { bundle: pack }, ({ capture }) => capture(0)), /opening unreadable at 0/)
   })
 })
+
+test('typed cast, measured faces, shared brand and all-actor gates', async () => {
+  const { code } = await bundle()
+  const plan = fixture()
+  await withBrowser(async open => {
+    const pack = resources(await open(code, plan, {}, ({ evaluate }) => evaluate('(' + drawAssets + ')()')))
+    const spec = pack.resources
+    const [host, lamp] = plan.stage.nodes
+    host.at[0] = -1.95
+    host.pivots.eyes = [1.95, 1.42, 0]
+    plan.camera = [{ ...plan.camera[0], eye: [0, 1.42, 6.4] }]
+    spec.props[lamp.asset].height = .45
+    const fox = spec.actors[host.asset]
+    fox.height = 2
+    fox.faceMetrics = { foreheadY: .19, chinY: .5, eyeBox: [.27, .3, .73, .39] }
+    const guest = { id: 'guest', asset: 'lin', at: [-.28, 0, 0], pivots: {} }
+    plan.stage.nodes.push(guest)
+    plan.assets.lin = { id: 'lin', kind: 'actor' }
+    spec.actors.lin = { ...fox, speakerId: 'lin', flipX: true }
+    spec.texts.mei = '纸艺 · 01'
+    spec.brand = { textRef: 'mei', dots: ['#bc4e36', '#196359'] }
+    const speaker = spec.speakers.mei
+    speaker.displayName = '小小'
+    speaker.voiceProfile = 'test-profile-a'
+    const brand = `(() => {
+      const b = document.querySelector('.brand'), style = getComputedStyle(b)
+      return [b.textContent, style.backgroundColor, style.boxShadow, b.offsetLeft, b.offsetTop,
+        ...[...b.children].map(dot => getComputedStyle(dot).backgroundColor)]
+    })()`
+    let rgba
+    await open(code, plan, { bundle: pack }, async ({ capture, evaluate }) => {
+      const first = await capture(0)
+      const report = first.state.projectionReport
+      assert.equal(report.actors.length, 2)
+      assert.equal(report.props[0].id, 'lamp')
+      assert.ok(report.actors.every(a => a.faceHeightPct >= 14 && a.calibrated && a.visibilityRatio === 1))
+      assert.equal(report.actors[1].speakerId, 'lin')
+      const a = await evaluate(brand)
+      assert.deepEqual(a.slice(0, 2), ['纸艺 · 01', 'rgb(255, 244, 220)'])
+      assert.deepEqual(a.slice(3), [40, 36, 'rgb(188, 78, 54)', 'rgb(25, 99, 89)'])
+      assert.notEqual(a[2], 'none')
+      assert.equal(await evaluate("document.querySelector('.plate').textContent"), '小小')
+      assert.ok(await evaluate("parseFloat(getComputedStyle(document.querySelector('.hook')).fontSize)/innerHeight >= .1"))
+      rgba = decodePNG(first.png).rgba
+      await capture(45)
+      const again = await capture(0)
+      assert.deepEqual(again.state.projectionReport, report)
+      assert.ok(rgba.equals(decodePNG(again.png).rgba))
+      const page = await capture(240)
+      assert.deepEqual(await evaluate(brand), a)
+      assert.equal(await evaluate("document.querySelector('#portrait span').textContent"), '小小')
+      assert.ok(!page.state.labels.some(l => l.text === spec.pages['lantern-cutaway'].badge))
+      assert.ok(page.state.projectionReport.dom.some(b => b.id === 'brand'))
+    })
+    speaker.voiceProfile = 'test-profile-b'
+    await open(code, plan, { bundle: pack }, async ({ capture, evaluate }) => {
+      const result = await capture(0)
+      assert.ok(rgba.equals(decodePNG(result.png).rgba))
+      assert.doesNotMatch(JSON.stringify(result.state) + await evaluate('document.body.innerText'), /test-profile/)
+    })
+    const third = { ...guest, id: 'third', at: [1.46, .28, 0] }
+    plan.stage.nodes.push(third)
+    await open(code, plan, { bundle: pack }, async ({ capture }) => {
+      assert.equal((await capture(90)).state.projectionReport.actors.length, 3)
+      await assert.rejects(capture(0), /at 0: third \/ hook .*overlap=/)
+    })
+    plan.stage.nodes.pop()
+    const reject = pattern => assert.rejects(open(code, plan, { bundle: pack }, ({ capture }) => capture(0)), pattern)
+    guest.at = [-1.87, 0, 0]
+    await reject(/at 0: host \/ guest eye .*overlap=/)
+    guest.at = [-.28, 0, 0]
+    host.at[1] = .99
+    host.pivots.eyes[1] -= .99
+    await reject(/at 0: host \/ brand head .*overlap=/)
+    host.at[1] = 0
+    host.pivots.eyes[1] = 1.42
+    lamp.at = [.62, -.08, 0]
+    await reject(/at 0: guest \/ lamp eye .*overlap=/)
+    spec.texts.constructor = 'blocked'
+    await reject(/invalid handle .*texts.constructor/)
+  })
+})

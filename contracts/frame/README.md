@@ -28,3 +28,11 @@ Node 和浏览器共享 `web/stage3d-core/evaluate/frame.mjs`。`evaluateFrame(p
 合法首请求如 `{"schema":"FrameSync/v1","job":"run-a","sequence":1,"n":210}`。每个根只注册一个同 ID 暂停时间线。`bridge.seek(n)` 生成单调序号，同步派发 `hf-seek` 并登记 `waitUntil`，`detail.time` 仅比对，不二次量化。超时或被取代的请求不得回写。相同 n 也使用新序号。序号 2 已提交后拿序号 1 确认即为非法。串行抓取由 `Page.captureScreenshot` 输出整页 PNG，抓后复核同一三元组。
 
 仅诊断模式启用 World、Page、L4、L5 帧码。横坐标起点依次为 0、340、680、1020，每格 6×10，白黑前导后接 n 的 53 位二进制。A 页无 Page 码，B 页无 World 码。`tests/host/host_j1_j3.test.mjs` 解码真实像素，同时检查可访问字幕、动态子卡、乱序重放和超时竞争。
+
+## ProjectionReport/v1
+
+宿主每次提交返回 `state.projectionReport`。离线审阅在 `images[].projectionReport` 返回同一结构。字段有 frame、actors、props、dom、exemptions。矩形统一为相对视口的百分比 xywh。页面帧的世界对象数组为空。分层舞台另保留 `projection.face/visible` 供旧调用者读取。
+
+演员记录 id、speakerId、isLead、bodyRect、headRect、faceRect、eyeRect、faceHeightPct、calibrated、visible、visibilityRatio、occlusions 和绘制顺序 order。道具记录 id、bodyRect、order。当前说话人对应的演员优先作主角，缺省用首位演员。F 取额头与下巴中点间投影距离占画高的百分比，避免旋转后外接框虚增。无标定时用 faceBox。眼区和脸区各取九个采样点，按绘制顺序、当前图集帧、透明度和遮罩求可见比例，小道具另探测相交区中心。该比例为离散采样估计。
+
+开场主角标定后要求 F≥14%，旧样例 F≥10%。全片检查所有在画演员的脸与眼，保护字幕预留区、钩子、标题、品牌及前景物体间的可读性。两演员包围盒交宽达到较窄者 10% 且交高达到较矮者 20% 时判站位冲突。错误含帧号、对象对、部位、原因和交集；已获准的遮挡记入 exemptions。

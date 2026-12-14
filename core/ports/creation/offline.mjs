@@ -21,19 +21,21 @@ async function doctor(receipt) {
 
 async function review({ code, plan, frames, check, bundle }) {
   return withBrowser(open => open(code, plan, { opening: check, bundle }, async ({ capture, evaluate, evidence }) => {
-    let opening = 0
+    let opening = 0, checkedFrames = 0
     if (check) {
-      opening = await evaluate('(async () => { let n = 0; for (; n < ' + plan.frames +
-        ' && BigInt(n)*' + plan.fps.q + 'n < 2n*' + plan.fps.p + 'n; n++) await bridge.seek(n); return n })()')
+      const { p, q } = plan.fps
+      opening = Math.min(plan.frames, Number((2n * BigInt(p) + BigInt(q) - 1n) / BigInt(q)))
+      checkedFrames = bundle?.resources?.stages?.[plan.stage.stageId] ? plan.frames : opening
+      await evaluate(`(async () => { for (let n = 0; n < ${checkedFrames}; n++) await bridge.seek(n) })()`)
     }
     const images = []
     for (const n of frames) {
       const { png, state } = await capture(n)
       const sha256 = createHash('sha256').update(png).digest('hex')
-      images.push({ n, sha256, layout: state.layout, surface: state.primarySurface,
+      images.push({ n, sha256, layout: state.layout, projectionReport: state.projectionReport, surface: state.primarySurface,
         png: check ? undefined : png.toString('base64') })
     }
-    return { images, opening, gpu: evidence.gl.renderer }
+    return { images, opening, checkedFrames, gpu: evidence.gl.renderer }
   }))
 }
 

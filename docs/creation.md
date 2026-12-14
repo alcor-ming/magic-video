@@ -31,19 +31,25 @@ variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 
 ```json
 {
   "schema": "ShowResources/v1",
-  "texts": {"opening": "开场了"},
-  "speakers": {"host": {"name": "小栗", "portrait": "asset://work/actor"}},
+  "texts": {"opening": "开场了", "series": "纸艺 · 01"},
+  "brand": {"textRef": "series", "dots": ["#9d443c", "#236a63"]},
+  "speakers": {"host": {"displayName": "小栗", "portrait": "asset://work/actor"}},
   "stages": {"room": {"type": "layered-stage", "layers": [
     {"uri": "asset://overlay/set/wall", "role": "bg", "z": -3}
   ]}},
   "actors": {"guide": {"uri": "asset://work/actor", "speakerId": "host", "height": 2.4,
-                       "faceBox": [0.22, 0.25, 0.78, 0.53]}},
+                       "faceBox": [0.22, 0.25, 0.78, 0.53],
+                       "faceMetrics": {"foreheadY": 0.18, "chinY": 0.53, "eyeBox": [0.27, 0.27, 0.73, 0.34]}}},
   "pages": {"notes": {"type": "card-page", "title": "小剧场", "subtitle": "纸艺",
                       "cards": [{"title": "灯面", "body": "薄纸透光", "enterFrame": 0}]}}
 }
 ```
 
 `texts/speakers/stages/actors/props/pages` 均为可选对象。清单中的资产自动进入闭包，无需逐项加 `--reference`。预览和正式交付分别按 preview、final-render 校验传递依赖。图层深度、偏移和纸边厚度用舞台单位，anchorY 从底边向上归一化，faceBox 从原图左上角按比例量取。姿态 states 采用左闭右开帧区间，卡片 enterFrame 使用页内帧。完整合成示例见 [舞台测试](../tests/host/layered_stage.test.mjs)。
+
+品牌牌在舞台和页面共用左上角位置与双点色。声明 brand 后不再显示卡片 badge。公开显示名优先用 displayName，旧 name 仍可用。voiceProfile 仅供创作侧选择声线，切勿把声线代号写入公开名或文案。
+
+导入和规划均按[资源契约](../contracts/show/README.md)校验。可按报错路径修正对应字段。分层舞台的 check 会逐帧检查，checkedFrames 记录检查帧数。预览和检查的 images 含[投影报告](../contracts/frame/README.md)。遇到遮挡，先按报告中的节点 ID 和相交框调整站位、纸牌或道具。确有意图时可在 allowedOcclusions 中给出例如 `{"target":"guest","occluder":"table","span":[90,120],"reason":"前景桌沿掠过下巴"}`，眼区与开场主角始终受保护。
 
 ## 修订与失效
 

@@ -5,11 +5,11 @@ import struct
 from fractions import Fraction
 from pathlib import Path
 
-from contracts.assets.model import domain_of
+from contracts.assets.model import URI
 from contracts.generation.canonical import named, require, strict_json
 from contracts.work.model import digest
 from core.domain.timeline.source import Source
-from core.domain.timeline.timebase import ID
+from core.domain.timeline.timebase import ID, LIMIT
 from core.store.works.files import read
 from distribution.admission.media import inspect_media
 
@@ -84,21 +84,185 @@ def alignment(path, master):
     return table, ambiguous
 
 
+SECTIONS = {"texts", "speakers", "stages", "actors", "props", "pages"}
+RESERVED = {"__proto__", "constructor", "prototype", "toString", "toLocaleString", "valueOf",
+            "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "__defineGetter__",
+            "__defineSetter__", "__lookupGetter__", "__lookupSetter__"}
+
+
+def valid(ok, path):
+    require(ok, "invalid-resources", path)
+
+
+def handle(key, path):
+    valid(named(key) and re.fullmatch(ID, key) and key not in RESERVED, path)
+
+
+def number(x):
+    return type(x) in (int, float) and -LIMIT <= x <= LIMIT
+
+
+def color(x, path):
+    valid(named(x) and re.fullmatch(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})", x), path)
+
+
+def vector(x, size, path):
+    valid(isinstance(x, list) and len(x) == size, path)
+    for i, coord in enumerate(x):
+        valid(number(coord), f"{path}[{i}]")
+
+
+def box(x, path):
+    vector(x, 4, path)
+    valid(0 <= x[0] < x[2] <= 1 and 0 <= x[1] < x[3] <= 1, path)
+
+
+def span(item, path):
+    x = item.get("span")
+    vector(x, 2, path + ".span")
+    valid(type(x[0]) is type(x[1]) is int and 0 <= x[0] < x[1], path + ".span")
+    return x
+
+
+def rows(item, key, path):
+    items = item.get(key, [])
+    valid(isinstance(items, list), path + "." + key)
+    for i, row in enumerate(items):
+        at = f"{path}.{key}[{i}]"
+        valid(isinstance(row, dict), at)
+        yield row, at
+
+
+def inspect_tree(item, path, uris):
+    if isinstance(item, list):
+        for i, child in enumerate(item):
+            inspect_tree(child, f"{path}[{i}]", uris)
+    elif isinstance(item, dict):
+        for key, child in item.items():
+            at = path + "." + key
+            valid(key not in RESERVED, at)
+            if key in ("uri", "portrait") or key.endswith("Uri"):
+                require(named(child) and URI.fullmatch(child), "invalid-uri", at)
+            if key in ("background", "accent", "color", "tint"):
+                color(child, at)
+            if key != "voiceProfile":
+                inspect_tree(child, at, uris)
+    elif isinstance(item, str) and item.startswith("asset://"):
+        require(URI.fullmatch(item), "invalid-uri", path)
+        uris.setdefault(item, path)
+
+
+def artwork(item, path):
+    if "sprite" in item:
+        sprite = item["sprite"]
+        at = path + ".sprite"
+        valid(isinstance(sprite, dict) and "uri" in sprite, at + ".uri")
+        for key in ("cols", "rows", "frames", "fps"):
+            x = sprite.get(key)
+            valid(number(x) and x > 0 and (key == "fps" or type(x) is int), at + "." + key)
+        valid(sprite["frames"] <= sprite["cols"] * sprite["rows"], at + ".frames")
+    if "faceBox" in item:
+        box(item["faceBox"], path + ".faceBox")
+    if "faceMetrics" in item:
+        m = item["faceMetrics"]
+        at = path + ".faceMetrics"
+        valid(isinstance(m, dict), at)
+        for key in ("foreheadY", "chinY"):
+            valid(number(m.get(key)) and 0 <= m[key] <= 1, at + "." + key)
+        valid(m["foreheadY"] < m["chinY"], at + ".chinY")
+        box(m.get("eyeBox"), at + ".eyeBox")
+    for key in ("height", "anchorY", "paperBorder", "paperThickness", "tilt", "bounce", "z", "parallax", "opacity"):
+        if key in item:
+            x = item[key]
+            valid(number(x) and (key != "height" or x > 0)
+                  and (key not in ("anchorY", "opacity") or 0 <= x <= 1), path + "." + key)
+    if "flipX" in item:
+        valid(type(item["flipX"]) is bool, path + ".flipX")
+
+
 def resources(value):
-    sections = {"texts", "speakers", "stages", "actors", "props", "pages"}
-    require(isinstance(value, dict) and value.get("schema") == "ShowResources/v1"
-            and all(key in sections and isinstance(item, dict)
-                    for key, item in value.items() if key != "schema"), "invalid-resources")
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, dict):
-            for key, child in item.items():
-                if key in ("uri", "maskUri", "portrait", "iconUri"):
-                    domain_of(child)
-                pending.append(child)
-        elif isinstance(item, list):
-            pending.extend(item)
+    valid(isinstance(value, dict) and value.get("schema") == "ShowResources/v1", "$.schema")
+    uris = {}
+    for section, entries in value.items():
+        root = "$." + section
+        if section in ("schema", "brand", "allowedOcclusions"):
+            continue
+        valid(section in SECTIONS and isinstance(entries, dict), root)
+        for key, item in entries.items():
+            path = root + "." + key
+            handle(key, path)
+            inspect_tree(item, path, uris)
+            if section == "texts":
+                valid(named(item), path)
+                continue
+            valid(isinstance(item, dict), path)
+            if section == "speakers":
+                for field in ("displayName", "name", "voiceProfile"):
+                    if field in item:
+                        valid(named(item[field]), path + "." + field)
+            elif section in ("actors", "props"):
+                if "speakerId" in item:
+                    handle(item["speakerId"], path + ".speakerId")
+                intervals = []
+                for pose, at in [(item, path), *rows(item, "states", path)]:
+                    artwork(pose, at)
+                    scale = pose.get("scale", 1)
+                    valid(number(scale) and scale > 0, at + ".scale")
+                    if pose is not item:
+                        valid("speakerId" not in pose, at + ".speakerId")
+                        intervals.append((*span(pose, at), at))
+                end = 0
+                for start, stop, at in sorted(intervals):
+                    valid(start >= end, at + ".span")
+                    end = stop
+                valid("uri" in item or "sprite" in item, path + ".uri")
+            elif section == "stages":
+                valid(item.get("type") == "layered-stage", path + ".type")
+                valid("layers" in item, path + ".layers")
+                for layer, at in rows(item, "layers", path):
+                    artwork(layer, at)
+                    valid(layer.get("blend", "normal") in ("normal", "screen", "add"), at + ".blend")
+                    valid(named(layer.get("role", "layer")), at + ".role")
+                    valid("uri" in layer or "sprite" in layer, at + ".uri")
+                    vector(layer.get("offset", [0, 0]), 2, at + ".offset")
+                    scale = layer.get("scale", 1)
+                    if isinstance(scale, list):
+                        vector(scale, 2, at + ".scale")
+                        valid(min(scale) > 0, at + ".scale")
+                    else:
+                        valid(number(scale) and scale > 0, at + ".scale")
+            elif section == "pages":
+                valid(item.get("type") == "card-page", path + ".type")
+                valid(item.get("cards"), path + ".cards")
+                for card, at in [(item, path), *rows(item, "cards", path)]:
+                    for field in ("title", "body", "subtitle", "badge"):
+                        if field in card:
+                            valid(named(card[field]), at + "." + field)
+                    n = card.get("enterFrame", 0)
+                    valid(type(n) is int and 0 <= n <= LIMIT, at + ".enterFrame")
+                rects = item.get("protectedRects", [])
+                valid(isinstance(rects, list), path + ".protectedRects")
+                for i, rect in enumerate(rects):
+                    vector(rect, 4, f"{path}.protectedRects[{i}]")
+    if "brand" in value:
+        b = value["brand"]
+        valid(isinstance(b, dict) and set(b) in ({"text", "dots"}, {"textRef", "dots"}), "$.brand")
+        if "textRef" in b:
+            handle(b["textRef"], "$.brand.textRef")
+            valid(b["textRef"] in value.get("texts", {}), "$.brand.textRef")
+        else:
+            valid(named(b["text"]), "$.brand.text")
+        valid(isinstance(b["dots"], list) and len(b["dots"]) == 2, "$.brand.dots")
+        for i, dot in enumerate(b["dots"]):
+            color(dot, f"$.brand.dots[{i}]")
+    for rule, at in rows(value, "allowedOcclusions", "$"):
+        valid(set(rule) == {"target", "occluder", "span", "reason"}, at)
+        handle(rule["target"], at + ".target")
+        handle(rule["occluder"], at + ".occluder")
+        valid(rule["target"] != rule["occluder"], at + ".occluder")
+        valid(named(rule["reason"]), at + ".reason")
+        span(rule, at)
+    return uris
 
 
 def load(kind, path):

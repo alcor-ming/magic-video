@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { resources } from '../../packs/public/examples/lantern-contract/resources.mjs'
 import { createContext } from '../stage3d-core/contract/context.mjs'
-import { evaluateFrame, checkOpening } from '../stage3d-core/evaluate/frame.mjs'
+import { evaluateFrame, checkComposition } from '../stage3d-core/evaluate/frame.mjs'
 import { createLayeredStage } from '../stage3d-core/world/layered-stage.mjs'
 import { inspectContext } from './gpu.mjs'
 import { cardPage, layers, stampWorld } from './layers.mjs'
@@ -32,19 +32,63 @@ function fence(gl) {
   })
 }
 
+const sections = { text: 'texts', portrait: 'speakers', actor: 'actors', prop: 'props', stage: 'stages', page: 'pages' }
+
+function handle(id, section) {
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id) || id === 'prototype' || Object.hasOwn(Object.prototype, id)) {
+    throw Error(`invalid handle $.${section}.${id}`)
+  }
+}
+
+// Adapt the trusted flat example once. User keys never enter a shared namespace.
+function bindingsFor(spec = {}) {
+  const bindings = Object.fromEntries(Object.values(sections).map(key => [key, Object.create(null)]))
+  for (const [id, item] of Object.entries(resources)) {
+    const section = typeof item === 'function' ? 'stages' : item.evaluate ? 'pages' :
+      item === 'actor' ? 'actors' : item === 'prop' ? 'props' : typeof item === 'string' ? 'texts' : 'speakers'
+    bindings[section][id] = item
+  }
+  for (const [section, entries] of Object.entries(spec)) {
+    if (['schema', 'brand', 'allowedOcclusions'].includes(section)) continue
+    if (!Object.hasOwn(bindings, section) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+      throw Error(`invalid $.${section}`)
+    }
+    for (const [id, item] of Object.entries(entries)) {
+      handle(id, section)
+      if (section === 'texts' ? typeof item !== 'string' : !item || typeof item !== 'object' || Array.isArray(item)) {
+        throw Error(`invalid $.${section}.${id}`)
+      }
+      if (section === 'speakers') {
+        const { displayName, name, background, accent } = item
+        bindings.speakers[id] = { displayName: displayName ?? name ?? bindings.speakers[id]?.name, background, accent }
+      } else bindings[section][id] = item
+    }
+  }
+  if (spec.brand) {
+    const { text, textRef, dots } = spec.brand
+    const title = textRef ? bindings.texts[textRef] : text
+    if (Boolean(text) === Boolean(textRef) || typeof title !== 'string' || !title.trim() ||
+        !Array.isArray(dots) || dots.length !== 2 || !dots.every(c => CSS.supports('color', c))) {
+      throw Error('invalid $.brand')
+    }
+    bindings.brand = { text: title, dots }
+  }
+  return bindings
+}
+
 async function bindBundle(bundle, bindings, plan, bitmaps, icons) {
   const { resources: spec, assets } = bundle
-  const { actors = {}, props = {}, stages = {}, pages = {}, speakers = {} } = spec
-  Object.assign(bindings, spec.texts, speakers, actors, props)
-  for (const [id, stage] of Object.entries(stages)) {
+  if (spec.schema !== 'ShowResources/v1') throw Error('expected ShowResources/v1')
+  const { actors, props } = bindings
+  for (const [id, stage] of Object.entries(spec.stages ?? {})) {
     if (stage.type !== 'layered-stage') throw Error(`unsupported stage ${id}`)
-    bindings[id] = context => createLayeredStage(context, stage, actors, props, bitmaps, plan)
+    bindings.stages[id] = context => createLayeredStage(context, stage, actors, props, bitmaps, plan)
   }
-  for (const [id, page] of Object.entries(pages)) {
+  for (const [id, page] of Object.entries(spec.pages ?? {})) {
     if (page.type !== 'card-page') throw Error(`unsupported page ${id}`)
     const colors = [page.background, ...page.cards.map(card => card.accent)]
     if (colors.some(color => color != null && !CSS.supports('color', color))) throw Error('invalid card color')
-    bindings[id] = { evaluate: frame => cardPage(page, frame) }
+    bindings.pages[id] = { evaluate: frame => cardPage(page, frame, bindings.brand) }
   }
   const sources = new Map()
   for (const [uri, { kind, base64 }] of Object.entries(assets)) {
@@ -55,7 +99,7 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons) {
     bitmaps.set(uri, bitmap)
     sources.set(uri, `data:${type};base64,${base64}`)
   }
-  for (const [id, speaker] of Object.entries(speakers)) {
+  for (const [id, speaker] of Object.entries(spec.speakers ?? {})) {
     for (const role of ['portrait', 'iconUri']) {
       const uri = speaker[role] ?? speaker[role === 'portrait' ? 'iconUri' : 'portrait']
       if (!uri) continue
@@ -74,31 +118,38 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   if (root.dataset.compositionId) throw Error('composition already mounted')
   if (plan.schema !== 'ShowPlan/v1') throw Error('expected ShowPlan/v1')
   freeze(plan)
-  const bindings = { __proto__: null, ...resources }
+  const bindings = bindingsFor(bundle?.resources)
   const bitmaps = new Map()
   const icons = new Map()
   if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons)
   for (const [name, asset] of Object.entries(plan.assets)) {
-    if (!Object.hasOwn(bindings, name)) throw Error(`missing ${asset.kind} resource ${name}`)
-    if (asset.kind === 'page') bindings[name] = { ...bindings[name], inputs: { reserved } }
+    const section = sections[asset.kind]
+    handle(name, section)
+    if (!Object.hasOwn(bindings[section], name)) throw Error(`missing ${asset.kind} resource ${name}`)
+    if (asset.kind === 'page') bindings.pages[name] = { ...bindings.pages[name], inputs: { reserved } }
+  }
+  for (const id of Object.keys(plan.speakers)) {
+    handle(id, 'speakers')
+    const speaker = bindings.speakers[id]
+    if (!(speaker?.displayName ?? speaker?.name)) throw Error(`missing $.speakers.${id}.displayName`)
   }
   freeze(bindings)
   root.dataset.compositionId = plan.id
-  const { canvas, compose } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
+  const { canvas, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
   const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true })
   if (!gl) throw Error('WebGL2 unavailable for stage')
   let lost = false
   canvas.addEventListener('webglcontextlost', () => { lost = true })
   const gpu = inspectContext(gl)
   const { context, verify } = createContext(THREE, RoundedBoxGeometry, gl)
-  const stage = bindings[plan.stage.stageId](context)
+  const stage = bindings.stages[plan.stage.stageId](context)
   const identity = verify(stage)
   const check = () => {
     if (lost || gl.isContextLost()) throw Error('stage context lost')
     verify(stage)
     if (document.querySelectorAll('canvas').length !== 1) throw Error('second canvas forbidden')
   }
-  const sample = frame => evaluateFrame(plan, frame, bindings)
+  const sample = frame => evaluateFrame(plan, frame, bindings.pages, brandRect)
   await document.fonts.ready
   const warmup = new THREE.WebGLRenderTarget(32, 18)
   try {
@@ -124,8 +175,9 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       guard()
     }
     const layout = compose(state)
-    if (opening) checkOpening(plan, frame, { ...layout, ...projection })
-    return { ...state, projection, layout, worldSubmissions }
+    const projectionReport = checkComposition(plan, frame, { ...layout, ...projection },
+      bundle?.resources?.allowedOcclusions, opening)
+    return { ...state, projection, projectionReport, layout, worldSubmissions }
   }
   window.bridge = installSync(root, plan, commit, check, () => {
     stage.dispose()
