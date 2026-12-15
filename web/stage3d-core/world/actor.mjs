@@ -51,9 +51,10 @@ export function figure(THREE,node,spec,plan,prepared,paints,maps,binding,stats) 
   f.update = state => {
     const motion = state.paper.actors[id] ?? state.paper.props[id]
     const index = actor ? motion.face.base+1 :
-      poses.findIndex(p=>p.span && p.span[0] <= state.n && state.n < p.span[1])
+      poses.findIndex(p=>p.span && p.span[0] <= state.stageFrame && state.stageFrame < p.span[1])
     const pose = poses[Math.max(0,index)], sprite = pose.sprite
-    const frame = sprite ? Math.min(sprite.frames-1,Math.floor((state.n-pose.span[0])*sprite.fps*plan.fps.q/plan.fps.p)) : 0
+    const clock = actor ? state.n : state.stageFrame
+    const frame = sprite ? Math.min(sprite.frames-1,Math.floor((clock-pose.span[0])*sprite.fps*plan.fps.q/plan.fps.p)) : 0
     const { sheet,art,patch,rest,boundary } = variants[Math.max(0,index)][frame]
     if (f.sheet) f.sheet.group.visible = false
     Object.assign(f,{pose,sheet,art,motion,frame})
@@ -74,8 +75,8 @@ export function figure(THREE,node,spec,plan,prepared,paints,maps,binding,stats) 
     }
     const group = sheet.group
     group.visible = true
-    group.position.fromArray(state.positions[id])
-    group.rotation.set(motion.popUp,motion.flipY,0,'YXZ')
+    group.matrix.fromArray(state.matrices[id]).decompose(group.position,group.quaternion,group.scale)
+    group.scale.x *= sign
     group.updateMatrixWorld(true)
     if (patch) patch.sync(motion.face,actor.beats.find(b => b.span[0]<=state.n && state.n<b.span[1])?.mixFrames ?? 1)
     f.point = (x,y,z=art.thickness/2) => new THREE.Vector3(...local((x-art.width/2)*art.metresPerPixel,

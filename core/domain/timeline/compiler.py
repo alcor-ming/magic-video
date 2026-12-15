@@ -1,9 +1,11 @@
 from fractions import Fraction
+from math import cos, hypot, radians, sin
 from types import MappingProxyType
 
 from .captions import compile_captions
 from .director import direct, shell
 from .source import Source
+from .transitions import ease, transitions
 from .timebase import Clock, LIMIT, fields, identifier, integer, rows
 
 
@@ -17,10 +19,57 @@ def freeze(value):
 
 def vector(source, path, value):
     if not isinstance(value, list) or len(value) != 3 or any(
-        type(number) not in (float, int) or abs(number) > LIMIT for number in value
+        type(number) not in (float, int) or not -LIMIT <= number <= LIMIT for number in value
     ):
         source.fail(path, "expected finite xyz")
     return value
+
+
+def aim_position(nodes, actions, target, frame):
+    def delta(channel):
+        action = actions.get(channel)
+        if not action or "span" not in action:
+            return (0, 0, 0)
+        start, end = action["span"]
+        if frame >= end:
+            amount = int(action["after"] == "hold")
+        else:
+            t = max(0, frame - start) / (end - start)
+            amount = t * t * (3 - 2 * t)
+        return tuple(amount * value for value in action["delta"])
+
+    # Lift the target through its parent pivots, applying local pitch before yaw.
+    point = (0, 0, 0)
+    while target:
+        name, pivot = target.split(".")
+        node = nodes[name]
+        x, y, z = (a + b + c for a, b, c in zip(point, node["pivots"][pivot], delta(target)))
+        pitch = name + ".popUp"
+        if pitch in actions:
+            angle = radians(delta(pitch)[0] - actions[pitch]["delta"][0])
+            y, z = y*cos(angle) - z*sin(angle), y*sin(angle) + z*cos(angle)
+        yaw = radians(delta(name + ".flipY")[1])
+        x, z = x*cos(yaw) + z*sin(yaw), z*cos(yaw) - x*sin(yaw)
+        point = tuple(a + b + c for a, b, c in zip(node["at"], delta(name + ".move"), (x, y, z)))
+        target = node.get("parent")
+    return point
+
+
+def check_camera(show, plan):
+    stage = plan["stage"]
+    nodes = {node["id"]: node for node in stage["nodes"]}
+    for i, key in enumerate(plan["camera"]):
+        path = f"$.camera[{i}].up"
+        up = key.get("up", [0, 1, 0])
+        aim = aim_position(nodes, stage["actions"], key["aim"], key["frame"])
+        direction = [a - b for a, b in zip(key["eye"], aim)]
+        distance, length = hypot(*direction), hypot(*up)
+        if length <= 1e-9 or distance <= 1e-9:
+            show.fail(path, "zero up vector or coincident camera eye and aim")
+        x, y, z = (v / distance for v in direction)
+        u, v, w = (a / length for a in up)
+        if hypot(y*w - z*v, z*u - x*w, x*v - y*u) <= 1e-5:
+            show.fail(path, "camera up parallel to view")
 
 
 class Compiler:
@@ -71,13 +120,17 @@ class Compiler:
 
     def stage(self):
         stage = self.data["stage"]
-        fields(self.show, "$.stage", stage, "set nodes actions")
+        fields(self.show, "$.stage", stage, "set nodes actions", "clock")
+        if stage.get("clock", "continuous") not in ("continuous", "holdOnPage"):
+            self.show.fail("$.stage.clock", "unknown stage clock")
         self.stage_id = self.resource("$.stage.set", stage["set"], "stage")
         nodes, paths, self.pivots = {}, {}, set()
         for path, node in rows(self.show, "$.stage.nodes", stage["nodes"], "id asset at pivots", "parent"):
             name = self.unique(path, node, nodes)
-            kind = "prop" if "parent" in node else "actor"
-            self.resource(path + ".asset", node["asset"], kind)
+            key = identifier(self.show, path+".asset", node["asset"])
+            kind = self.assets.get(key, {}).get("kind")
+            if kind not in ("actor", "prop") or ("parent" in node and kind != "prop"):
+                self.show.fail(path+".asset", "missing actor or prop, only props attach")
             vector(self.show, path + ".at", node["at"])
             if not isinstance(node["pivots"], dict):
                 self.show.fail(path + ".pivots", "expected pivot mapping")
@@ -115,15 +168,19 @@ class Compiler:
                     self.show.fail(path + ".after", "expected hold or reset")
                 action["span"] = self.clock.span(action["span"], path + ".span")
             actions[target] = action
-        return dict(stageId=self.stage_id, nodes=list(ordered.values()), actions=actions)
+        return dict(stageId=self.stage_id, nodes=list(ordered.values()), actions=actions,
+                    **({"clock": stage["clock"]} if "clock" in stage else {}))
 
     def keys(self, path, items, extra):
         result = []
-        for here, key in rows(self.show, path, items, "frame " + extra):
+        for here, key in rows(self.show, path, items, "frame " + extra, "up ease" if path == "$.camera" else ""):
             key["frame"] = self.clock.frame(key["frame"], here + ".frame")
             if result and key["frame"] <= result[-1]["frame"]:
                 self.show.fail(here + ".frame", "keys must increase, merge colliding keys")
             if "aim" in key:
+                ease(self.show, here, key)
+                if "up" in key:
+                    vector(self.show, here + ".up", key["up"])
                 self.anchor(here + ".aim", key["aim"])
                 vector(self.show, here + ".eye", key["eye"])
                 if type(key["fovY"]) not in (float, int) or not 0 < key["fovY"] < 180:
@@ -140,17 +197,17 @@ class Compiler:
     def edit(self):
         result, instances, cursor = [], set(), 0
         default = shell(self.show, self.speakers, self.data.get("shell", False), "$.shell")
-        for path, item in rows(self.show, "$.edit", self.data["edit"], "span surface", "id page sourceIn portrait shell"):
+        for path, item in rows(self.show, "$.edit", self.data["edit"], "span surface", "id page sourceIn portrait shell via"):
             start, end = self.clock.span(item["span"], path + ".span")
             if start != cursor:
                 self.show.fail(path + ".span[0]", "surface gap" if start > cursor else "surface overlap")
             cursor = end
             entry = {"span": [start, end]}
             if item["surface"] == "A":
-                fields(self.show, path, item, "span surface")
+                fields(self.show, path, item, "span surface", "via")
                 surface = dict(kind="Stage", stageId=self.stage_id)
             elif item["surface"] == "B":
-                fields(self.show, path, item, "span surface id page sourceIn", "portrait shell")
+                fields(self.show, path, item, "span surface id page sourceIn", "portrait shell via")
                 instance = self.unique(path, item, instances)
                 instances.add(instance)
                 card = self.resource(path + ".page", item["page"], "page")
@@ -174,6 +231,8 @@ class Compiler:
                     entry["portrait"] = portrait
             else:
                 self.show.fail(path + ".surface", "expected A or B")
+            if "via" in item:
+                entry["via"] = item["via"]
             entry["primarySurface"] = surface
             result.append(entry)
         if cursor != self.clock.frames:
@@ -236,6 +295,8 @@ class Compiler:
                 self.show.fail(path + ".role", "unknown title role")
             plan["titles"].append(item)
         plan["titles"].sort(key=lambda item: (item["span"], item["role"]))
+        transitions(self.show, clock, plan)
+        check_camera(self.show, plan)  # Keys and action spans now share stage time.
         direct(self.show, clock, plan)
         report = dict(schema="CompileReport/v1", lines={self.show.name: self.show.lines,
                                                        clock.voice.name: clock.voice.lines},

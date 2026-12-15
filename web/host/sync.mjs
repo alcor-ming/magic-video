@@ -1,8 +1,8 @@
-export function installSync(root, plan, commit, check, dispose) {
+export function installSync(root, plan, commit, check, dispose, diagnostics) {
   const job = crypto.getRandomValues(new Uint32Array(4)).join('-')
   const { p, q } = plan.fps
   let sequence = 0
-  let current, presented
+  let current, presented, pending
   const timeline = Object.freeze({ paused: true, seek })
   window.__timelines = { [root.dataset.compositionId]: timeline }
 
@@ -17,10 +17,15 @@ export function installSync(root, plan, commit, check, dispose) {
     waitUntil((async () => {
       if (time !== sync.n * q / p) throw Error('hf-seek frame mismatch')
       const guard = () => assertCurrent(sync)
-      const state = await commit(sync.n, guard, options)
+      if (diagnostics && options.delay) await new Promise(done=>setTimeout(done,options.delay))
+      while (pending) await pending
       guard()
-      presented = sync
-      return { sync, state }
+      const work=Promise.resolve(commit(sync.n,guard,options))
+      const done=()=>{ pending=null }
+      pending=work.then(done,done)
+      const output=await work
+      guard()
+      return {sync,output}
     })())
   }
   window.addEventListener('hf-seek', listener)
@@ -40,7 +45,11 @@ export function installSync(root, plan, commit, check, dispose) {
       })
       const results = await Promise.race([Promise.all(tasks), timeout])
       assertCurrent(sync)
-      return results.find(result => result?.sync === sync)
+      const {output}=results.find(result => result?.sync === sync)
+      const state=typeof output==='function' ? output() : output
+      assertCurrent(sync)
+      presented=sync
+      return { sync,state }
     } catch (error) {
       if (current === sync) current = null
       throw error

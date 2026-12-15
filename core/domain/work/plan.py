@@ -139,6 +139,8 @@ def compile_revision(store, variant, view, catalog, purpose="preview"):
     catalog = context(store, variant, catalog)
     loaded = None
     require("resources" in inputs or not plan.get("shellRuns"), "invalid-resources", "$.shells")
+    require("resources" in inputs or not any("carrier" in e.get("via", {}) for e in plan["edit"]),
+            "invalid-resources", "$.props")
     if "resources" in inputs:
         loaded = load_resources(store, variant, catalog, plan)
         plan = bind_paper(loaded[0], plan, table, catalog)
@@ -302,6 +304,27 @@ def bind_paper(spec, plan, table, catalog=None):
     valid = media.valid
     stage, frames = plan["stage"], plan["frames"]
     config = spec.get("stages", {}).get(stage["stageId"], {})
+    boards = {}
+    for node in stage["nodes"]:
+        if plan["assets"][node["asset"]]["kind"] != "prop":
+            continue
+        art = spec.get("props", {}).get(node["asset"], {})
+        if art.get("type") == "hinged-board":
+            media.hinged_board(art, "$.props."+node["asset"])
+            valid(config, "$.stage.set")
+            boards[node["id"]] = {k: v for k, v in art.items() if k not in ("textures", "receiver")}
+    for i, edit in enumerate(plan["edit"]):
+        via = edit.get("via", {})
+        if via.get("kind") == "portal":
+            name, surface = via["carrier"].split(".")
+            rect = boards.get(name, {}).get("surfaces", {}).get(surface)
+            at = f"$.edit[{i}].via.carrier"
+            valid(rect, at)
+            w, h = rect["size"]
+            valid(abs(w/h-plan["width"]/plan["height"]) < 1e-6, at+".aspect")
+    if boards:
+        stage = dict(stage, boards=boards)
+        plan = dict(plan, stage=stage)
     if config.get("type") != "paper-stage":
         if plan.get("shellRuns"):
             return bind_shell_cast(spec, plan, table)
@@ -325,17 +348,18 @@ def bind_paper(spec, plan, table, catalog=None):
         here = f"$.stage.nodes[{i}]"
         media.handle(name, here + ".id")
         valid(name not in ids, here + ".id")
-        actor = "parent" not in node
+        actor = plan["assets"][key]["kind"] == "actor"
         section = "actors" if actor else "props"
         at = f"$.{section}.{key}"
         art = spec.get(section, {}).get(key)
         valid(art, at)
-        media.paper_art(art, at, actor)
+        if name not in boards:
+            media.paper_art(art, at, actor)
         images(art, at)
         if "receiver" in art:
             valid(art["receiver"] in receivers, at + ".receiver")
         if not actor:
-            valid(node["parent"] in anchors, here + ".parent")
+            valid("parent" not in node or node["parent"] in anchors, here + ".parent")
             props.add(name)
         else:
             speaker = art.get("speakerId")
@@ -375,7 +399,10 @@ def bind_paper(spec, plan, table, catalog=None):
         valid(len(shots) == len(plan["camera"]) and shots[0]["frame"] == 0, root + ".shots")
     for i, shot in enumerate(shots):
         at = f"{root}.shots[{i}]"
-        valid(shot["frame"] == plan["camera"][i]["frame"], at + ".frame")
+        frame = shot["frame"]
+        mapped = frame - sum(max(0, min(frame, b)-a) for a, b in stage.get("hold", ()))
+        valid(mapped == plan["camera"][i]["frame"] and not any(a < frame < b for a, b in stage.get("hold", ())),
+              at + ".frame")
         valid(shot["lead"] in actors, at + ".lead")
         if "partner" in shot:
             valid(shot["partner"] in actors and shot["partner"] != shot["lead"], at + ".partner")
@@ -445,6 +472,7 @@ def bind_paper(spec, plan, table, catalog=None):
                     end = shots[j+1]["frame"] if j+1 < len(shots) else frames
                     if intersects(span, [shot["frame"], end]):
                         valid(shot["preset"] != "full" and name not in (shot["lead"], shot.get("partner")), at + ".span")
+    shots = [dict(s, frame=plan["camera"][i]["frame"]) for i, s in enumerate(shots)]
     paper = dict(version=1, shots=shots, actors=actors, turns=turns, voiced=voiced, lightKeys=keys,
                  nonFrontal=config.get("nonFrontal", []))
     return dict(plan, stage=dict(stage, type="paper-stage", paper=paper))

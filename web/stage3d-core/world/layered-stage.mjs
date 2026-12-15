@@ -1,3 +1,8 @@
+import { hingedBoard } from './hinged-board.mjs'
+import { setView } from '../camera/optics.mjs'
+import { spatialView,clipBounds } from '../camera/space-rig.mjs'
+import { inspector } from '../inspect/projection.mjs'
+import { sweep } from '../inspect/sweep.mjs'
 import { coverAt, parallaxAt } from './layout.mjs'
 import { maskPlane, maskTexture, coverage } from '../compile/mask.mjs'
 import { evaluateFrame, intersects, overlap } from '../evaluate/frame.mjs'
@@ -114,12 +119,10 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     return width * rows / (height * cols)
   }
 
-  function view({ eye, aim, fovY }) {
-    camera.position.set(...eye)
-    camera.lookAt(...aim)
-    camera.fov = fovY
-    camera.updateProjectionMatrix()
-    camera.updateMatrixWorld()
+  function view(pose) {
+    camera.near=.01
+    camera.far=1000
+    setView(camera,pose)
   }
   view(origin)
   const layers = stageSpec.layers.map(spec => {
@@ -129,10 +132,22 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     const { center, size } = coverAt(THREE,camera,z,ratio,scale,offset)
     mesh.scale.set(...size)
     mesh.name = role ?? 'layer'
-    return { mesh, spec, center }
+    return { mesh, layer:spec, center, mask:masks.get(spec.maskUri+':'+(spec.maskChannel ?? 'auto')) }
   })
 
-  const figures = plan.stage.nodes.map(node => {
+  const boards=new Map()
+  for (const node of plan.stage.nodes) {
+    if (plan.assets[node.asset].kind!=='prop' || propSpecs[node.asset]?.type!=='hinged-board') continue
+    const board=hingedBoard(THREE,node.id,propSpecs[node.asset],uri=>bitmaps.get(uri))
+    boards.set(node.id,board)
+    scene.add(...board.groups)
+  }
+  if (boards.size) {
+    const key=new THREE.DirectionalLight(0xffefdc,2.2)
+    key.position.set(-4,7,3)
+    scene.add(key,new THREE.HemisphereLight(0xe2efff,0xc5a48a,1.8))
+  }
+  const figures = plan.stage.nodes.filter(node=>!boards.has(node.id)).map(node => {
     const actor = plan.assets[node.asset].kind === 'actor'
     const spec = (actor ? actorSpecs : propSpecs)[node.asset]
     if (!spec) throw Error(`missing figure ${node.asset}`)
@@ -147,7 +162,8 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     const poses = (spec.states ?? []).map(key => ({ ...spec, ...key,
       sprite: key.uri ? undefined : key.sprite ?? spec.sprite }))
     function pose(state, time) {
-      const { n, actions } = state
+      const { actions } = state
+      const n=actor ? state.n : state.stageFrame
       const key = poses.find(({ span }) => span[0] <= n && n < span[1]) ?? spec
       const ratio = paint(mesh, key, n)
       const speaking = actor && spec.speakerId && state.captionContext.activeSpeakerId === spec.speakerId
@@ -156,16 +172,17 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
       const h = height * (key.scale ?? 1)
       const w = h * ratio
       const [x, y, z] = state.positions[node.id]
-      const [dx, dy, dz] = actions[node.id + '.move'] ?? [0, 0, 0]
       const wave = actions[node.id + '.wave'] ?? actions[node.id + '.handR']
       const tilt = (key.tilt ?? 0) + (wave ? .09 * wave[1] * Math.sin(12 * time) : 0)
       const lift = h * ((key.bounce ?? 0) * Math.abs(Math.sin(time * 6)) + .009 * pulse)
       const sy = h * (1 + breath + .008 * pulse)
       const center = (.5 - (spec.anchorY ?? 0)) * sy
-      mesh.position.set(x + dx - Math.sin(tilt) * center, y + dy + lift + Math.cos(tilt) * center, z + dz)
+      mesh.matrix.fromArray(state.matrices[node.id]).decompose(mesh.position,mesh.quaternion,mesh.scale)
+      mesh.translateX(-Math.sin(tilt)*center)
+      mesh.translateY(lift+Math.cos(tilt)*center)
       mesh.scale.set(spec.flipX ? -w : w, sy, 1)
-      mesh.rotation.z = tilt
-      shadow.position.set(x + dx, y + dy - h * (spec.anchorY ?? 0), z + dz - .002)
+      mesh.rotateZ(tilt)
+      shadow.position.set(x, y - h * (spec.anchorY ?? 0), z - .002)
       shadow.scale.set(w * .94, .075 * h, 1)
       const glow = actions[node.id + '.glow'] ?? 0
       const [, dusk, night] = state.lighting
@@ -264,11 +281,15 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
       eyeRect, faceHeightPct, calibrated: Boolean(key.faceMetrics), visible, visibilityRatio, occlusions, order }
   }
 
-  function render(state) {
+  const objects=new Map([...figures.map(f=>[f.node.id,[f.mesh]]),...layers.map(({mesh},i)=>['layer'+i,[mesh]]),
+    ...[...boards].map(([id,b])=>[id,b.groups])])
+  const detector=boards.size ? inspector(THREE,renderer,plan,objects) : null
+  function place(state) {
+    state.camera=spatialView(state.camera,state,plan)
     view(state.camera)
-    const time = state.n * plan.fps.q / plan.fps.p
+    const time = state.stageFrame * plan.fps.q / plan.fps.p
     const [day, dusk, night] = state.lighting
-    for (const { mesh, spec, center } of layers) {
+    for (const { mesh, layer:spec, center } of layers) {
       mesh.position.copy(parallaxAt(center,state.camera.eye,origin.eye,spec.parallax))
       const u = mesh.material.uniforms
       u.tint.value.set(1 - .38 * night, 1 - .15 * dusk - .26 * night, 1 - .28 * dusk - .04 * night)
@@ -276,9 +297,26 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
       if (spec.role === 'gobo') u.opacity.value *= (day + .72 * dusk + .18 * night) * (.96 + .04 * Math.cos(time * 1.6))
     }
     for (const figure of figures) figure.key = figure.pose(state, time)
+    for (const board of boards.values()) board.update(state)
+    if (state.transition) clipBounds(THREE,camera,scene)
     const ordered = [...scene.children].sort((a, b) => a.position.z - b.position.z)
     ordered.forEach((mesh, i) => { mesh.renderOrder = i })
+  }
+  if (plan.edit.some(e=>e.via)) for (const item of layers) {
+    if (item.layer.role!=='bg') continue
+    const map=item.mesh.material.uniforms.art.value
+    alpha(map,0,0)
+    item.alpha=planes.get(map.image)
+    item.cell=item.mesh.material.uniforms.cell.value
+  }
+  try { sweep(THREE,plan,scene,camera,layers,place) }
+  catch (error) { dispose(); throw error }
+  function render(state,options={}) {
+    place(state)
     renderer.render(scene, camera)
+    if (options.warmup) return
+    if (state.transition?.kind==='portal') return {camera:state.camera,screen:detector.screen(camera,state)}
+
     const lead = actors.find(f => f.spec.speakerId === state.captionContext.activeSpeakerId) ?? actors[0]
     const cast = [], props = []
     const boxes = new Map(figures.map(({ mesh }) => [mesh, project(mesh, whole)]))
@@ -295,10 +333,12 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
   }
 
   function dispose() {
-    for (const mesh of scene.children) mesh.material.dispose()
+    for (const mesh of scene.children) mesh.material?.dispose()
+    for (const board of boards.values()) board.dispose()
+    detector?.dispose()
     for (const map of textures.values()) map.dispose()
     geometry.dispose()
     renderer.dispose()
   }
-  return { THREE, constructors: [THREE.Mesh, THREE.BufferGeometry, THREE.WebGLRenderer], renderer, render, dispose }
+  return { THREE, constructors: [THREE.Mesh, THREE.BufferGeometry, THREE.WebGLRenderer], renderer, render, dispose, mask:detector?.mask }
 }

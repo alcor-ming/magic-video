@@ -1,7 +1,11 @@
+import { hingedBoard } from './hinged-board.mjs'
+import { spatialView, clipBounds } from '../camera/space-rig.mjs'
+import { sweep } from '../inspect/sweep.mjs'
+import { maskPlane } from '../compile/mask.mjs'
 import { figure } from './actor.mjs'
 import { createContacts } from './contact.mjs'
 import { coverAt, frustumAt, parallaxAt } from './layout.mjs'
-import { evaluateFrame } from '../evaluate/frame.mjs'
+import { evaluateFrame, globalFrame } from '../evaluate/frame.mjs'
 import { maskTexture } from '../compile/mask.mjs'
 import { rig } from '../lighting/rig.mjs'
 import { inkFactory } from '../materials/ink.mjs'
@@ -33,7 +37,7 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
     const mask = prepared.windowMask && own(maskTexture(THREE,prepared.windowMask))
     const actorIds = Object.keys(plan.stage.paper.actors)
     const stageBounds = new THREE.Box3()
-    for (const node of plan.stage.nodes) if (!node.parent) {
+    for (const node of plan.stage.nodes) if (plan.assets[node.asset].kind==='actor') {
       const foot = new THREE.Vector3(...node.at)
       stageBounds.expandByPoint(foot)
       foot.y += resources.actors[node.asset].height
@@ -61,8 +65,12 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       return {uniforms,defines}
     }
     for (const node of plan.stage.nodes) {
-      const spec = (node.parent ? resources.props : resources.actors)[node.asset]
-      const f = own(figure(THREE,node,spec,plan,prepared,paints,maps,binding(node.parent ? null : node.id),stats))
+      const actor=plan.assets[node.asset].kind==='actor'
+      const spec=(actor ? resources.actors : resources.props)[node.asset]
+      const f=own(spec.type==='hinged-board' ?
+        hingedBoard(THREE,node.id,spec,uri=>prepared.images[uri],
+          (color,map)=>paints.ink(color,map ? 'ART' : '',map,binding())) :
+        figure(THREE,node,spec,plan,prepared,paints,maps,binding(actor ? node.id : null),stats))
       figures.set(node.id,f)
       scene.add(...f.groups)
       objects.set(node.id,f.groups)
@@ -88,14 +96,15 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
     }
     const pose = state => { for (const f of figures.values()) f.update(state) }
     const origin = evaluateFrame(plan,0).camera
+    const spatial=plan.edit.some(({via})=>via && ['flat-to-depth','portal'].includes(via.kind))
     const extremes = new Set(plan.camera.map(key=>key.frame))
     for (const action of Object.values(plan.stage.actions)) {
       if (!action.span) continue
       const [start,end] = action.span
-      for (const n of [start, Math.floor((start+end)/2), end-1, end]) if (n<plan.frames) extremes.add(n)
+      for (const s of [start, Math.floor((start+end)/2), end-1, end]) extremes.add(s)
     }
-    const views = [...extremes].map(n=>{
-      const state = evaluateFrame(plan,n)
+    const views = [...extremes].map(s=>{
+      const state = evaluateFrame(plan,globalFrame(plan.stage,s,plan.frames))
       pose(state)
       return paperCamera(THREE,camera,plan,state,figures)
     })
@@ -139,10 +148,12 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       extent.expandByScalar(.05)
       const {center,size} = coverAt(THREE,camera,z,image.width/image.height,scale,offset,extent)
       mesh.scale.set(...size)
-      return {mesh,center,layer,z}
+      return {mesh,center,layer,z,mask:prepared.masks[id],
+        alpha:layer.role==='bg' && spatial ? maskPlane(image,'alpha') : null}
     })
     const chart = inspection ? swatches.map(color=>{
       const mesh = new THREE.Mesh(plane,paints.ink(color,'CHART'))
+      mesh.userData.diagnostic=true
       scene.add(mesh)
       return mesh
     }) : []
@@ -168,12 +179,16 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       }
       return result
     }
-    function render(state,options={}) {
-      const previous = renderer.getRenderTarget()
-      const comparison = options.comparison ?? {}
+    function place(state) {
       pose(state)
-      const view = paperCamera(THREE,camera,plan,state,figures)
-      view.radius = mode === 'preview' ? 0 : comparison.radius ?? view.radius
+      camera.near=state.transition ? .005 : .1
+      camera.far=state.transition ? 1e6 : 36
+      const base=paperCamera(THREE,camera,plan,state,figures)
+      const view=spatialView(base,state,plan)
+      if (view!==base) {
+        view.focus=frameCamera(camera,{camera:view},view.aim)
+        state.camera=view
+      }
       for (const {mesh,center,layer,z} of layers) {
         mesh.position.copy(parallaxAt(center,view.eye,origin.eye,layer.parallax))
         if (layer.role === 'bg' && !layer.maskUri) {
@@ -184,6 +199,15 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
           }
         }
       }
+      if (state.transition) clipBounds(THREE,camera,scene)
+      return view
+    }
+    sweep(THREE,plan,scene,camera,layers,place)
+    function render(state,options={}) {
+      const previous=renderer.getRenderTarget()
+      const comparison=options.comparison ?? {}
+      const view=place(state)
+      view.radius = mode === 'preview' ? 0 : comparison.radius ?? view.radius
       const chartROI = []
       for (const [i,mesh] of chart.entries()) {
         mesh.visible = Boolean(options.calibration)
@@ -200,7 +224,7 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       const strength = Number(tracking)
       const {lamp} = config
       lights.set(state,options.calibration,options.lightScale,{
-        seconds:state.n*plan.fps.q/plan.fps.p,noAmbient:comparison.ambient === false,
+        seconds:state.stageFrame*plan.fps.q/plan.fps.p,noAmbient:comparison.ambient === false,
         lamp:lamp && {wick:state.anchors[lamp.wick],glow:state.actions[lamp.glow]} })
       if (comparison.keyOnly) {
         lights.uniforms.rimFlux.value.setRGB(0,0,0)
@@ -223,7 +247,8 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       try {
         target.resolve(scene,camera)
         lens.run(view.focus,{radius:view.radius},previous)
-        if (previous) return
+        if (options.warmup) return
+        if (state.transition?.kind==='portal') return {camera:view,screen:detector.screen(camera,state)}
         const result = projectPaper({state,plan,camera,figures,detector,view})
         if (comparison.linear) result.linear = probes()
         if (chartROI.length) result.chart = chartROI
@@ -232,6 +257,6 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       } finally { renderer.setRenderTarget(previous) }
     }
     return { THREE,constructors:[THREE.Mesh,THREE.BufferGeometry,THREE.WebGLRenderer],
-      renderer,render,dispose,fbo:target.evidence,evidence }
+      renderer,render,dispose,mask:detector.mask,fbo:target.evidence,evidence }
   } catch (error) { dispose(); throw error }
 }

@@ -156,6 +156,9 @@ function stamp(layer, frame, index) {
 }
 
 export function stampWorld(gl, frame) {
+  const enabled=gl.isEnabled(gl.SCISSOR_TEST)
+  const scissor=gl.getParameter(gl.SCISSOR_BOX)
+  const color=gl.getParameter(gl.COLOR_CLEAR_VALUE)
   gl.enable(gl.SCISSOR_TEST)
   let offset = 0
   for (const bit of `10${frame.toString(2).padStart(53, '0')}`) {
@@ -164,8 +167,9 @@ export function stampWorld(gl, frame) {
     gl.clear(gl.COLOR_BUFFER_BIT)
     offset += 6
   }
-  gl.disable(gl.SCISSOR_TEST)
-  gl.clearColor(0, 0, 0, 1)
+  if (!enabled) gl.disable(gl.SCISSOR_TEST)
+  gl.scissor(...scissor)
+  gl.clearColor(...color)
 }
 
 export function layers(root, plan, resources, diagnostics, icons) {
@@ -204,7 +208,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
     const { n, overlaySlot, primarySurface } = state
     const isPage = primarySurface.kind === 'Page'
     const textured = Boolean(state.page?.texts)
-    canvas.hidden = isPage && !textured
+    canvas.hidden = isPage && !textured && !state.transition?.faces
     page.hidden = !isPage || textured
     page.replaceChildren()
     if (isPage && !textured) {

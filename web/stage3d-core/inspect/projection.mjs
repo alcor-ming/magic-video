@@ -1,3 +1,4 @@
+import { screenProjection } from './screen.mjs'
 import { intersects } from '../evaluate/frame.mjs'
 
 const viewport = [0,0,100,100]
@@ -23,14 +24,18 @@ export function inspector(THREE,renderer,plan,objects) {
     const index = names.push(id)-1
     for (const root of groups) root.traverse(mesh => {
       if (!mesh.isMesh) return
-      const { uniforms:u,defines } = mesh.material
+      const { uniforms:u={},defines={} } = mesh.material
+      const layered = u.cell && u.art
+      if (u.shadow?.value) return
       const material = new THREE.ShaderMaterial({
         side:mesh.material.side,blending:THREE.NoBlending,toneMapped:false,
-        uniforms:{ art:u.artwork,mask:u.layerMask ?? {value:null},opacity:u.opacity ?? {value:1},
+        uniforms:{ art:u.artwork ?? u.art ?? {value:null},mask:u.layerMask ?? u.mask ?? {value:null},
+          cell:u.cell ?? {value:null},masked:u.masked ?? {value:false},opacity:u.opacity ?? {value:1},
           tag:{value:new THREE.Vector3((index&255)/255,(index>>8)/255,0)} },
         vertexShader:'varying vec2 p;void main(){p=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-        fragmentShader:`varying vec2 p; uniform sampler2D art,mask; uniform float opacity; uniform vec3 tag;
+        fragmentShader:`varying vec2 p; uniform sampler2D art,mask; uniform float opacity; uniform vec3 tag; uniform vec4 cell; uniform bool masked;
           void main(){float a=opacity;
+          ${layered ? 'vec2 uv=cell.xy+vec2(p.x,1.-p.y)*cell.zw;a*=texture(art,uv).a;if(masked)a*=texture(mask,uv).r;' : ''}
           ${defines.ART ? 'a*=texture(art,p).a;' : ''}
           ${defines.MASKED ? 'a*=texture(mask,p).r;' : ''}
           if(a<.5) discard; gl_FragColor=vec4(tag,1.);}`
@@ -102,7 +107,47 @@ export function inspector(THREE,renderer,plan,objects) {
       })).sort((a,b)=>Number(b.region==='eye')-Number(a.region==='eye'))
     }
   }
-  return { measure,dispose() {
+  function screen(camera,state) {
+    const report=screenProjection(THREE,camera,state,plan)
+    if (!report.H) return report
+    const previous=renderer.getRenderTarget()
+    const clear=renderer.getClearColor(new THREE.Color()), alpha=renderer.getClearAlpha()
+    try {
+      renderer.setClearColor(0,0)
+      for (const {proxy,mesh} of proxies) {
+        proxy.matrix.copy(mesh.matrixWorld)
+        proxy.material.uniforms.tag.value.set(Number(mesh.userData.carrier===report.carrier),0,0)
+      }
+      for (const x of [0,width]) {
+        for (const {proxy,mesh,root} of proxies) {
+          proxy.visible=root.visible && (x>0 || mesh.userData.carrier===report.carrier)
+        }
+        target.scissor.set(x,0,width,height)
+        target.viewport.copy(target.scissor)
+        renderer.setRenderTarget(target)
+        renderer.render(scene,camera)
+      }
+      if (pixels.length<8*width*height) pixels=new Uint8Array(8*width*height)
+      renderer.readRenderTargetPixels(target,0,0,2*width,height,pixels)
+      let total=0, visible=0
+      for (let y=0;y<height;y++) for (let i=8*width*y;i<8*width*y+4*width;i+=4) {
+        if (pixels[i]) total++
+        if (pixels[i+4*width]) visible++
+      }
+      report.occlusion=total ? 1-visible/total : 1
+      report.locked=report.error<=.25 && visible===width*height && total===visible
+      if (state.transition.progress===1 && !report.locked) throw Error('screen occluded at handoff')
+      return report
+    } finally {
+      for (const {proxy,id} of proxies) {
+        const index=names.indexOf(id)
+        proxy.material.uniforms.tag.value.set((index&255)/255,(index>>8)/255,0)
+      }
+      renderer.setRenderTarget(previous)
+      renderer.setClearColor(clear,alpha)
+    }
+  }
+  return { measure,screen,mask:target.texture,dispose() {
     for (const {proxy} of proxies) proxy.material.dispose()
     target.dispose()
   } }

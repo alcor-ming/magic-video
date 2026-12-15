@@ -4,12 +4,18 @@ const blend = (left, right, amount) => left.map((value, index) => mix(value, rig
 const add = (left, right) => left.map((value, index) => value + right[index])
 const smooth = amount => amount * amount * (3 - 2 * amount)
 
+export function ease(u, kind) {
+  if (kind === 'quintic') return u**3*(10+u*(-15+6*u))
+  if (kind === 'hermite') return u*(1+u*(1-u))
+  return smooth(u)
+}
+
 export function sample(keys, frame, project) {
   const index = keys.findIndex(key => key.frame > frame)
   if (index <= 0) return project(index === 0 ? keys[0] : keys.at(-1))
   const left = keys[index - 1]
   const right = keys[index]
-  return blend(project(left), project(right), smooth((frame - left.frame) / (right.frame - left.frame)))
+  return blend(project(left), project(right), ease((frame - left.frame) / (right.frame - left.frame),left.ease))
 }
 
 const S = u => smooth(Math.min(1,Math.max(0,u)))
@@ -40,10 +46,87 @@ export function deformPoint([x,y,z], motion, pose, hand) {
   return [x,y,z]
 }
 
-function rotate([x,y,z], { popUp, flipY }) {
-  const c = Math.cos(popUp), s = Math.sin(popUp)
-  const v = y*s + z*c
-  return [x*Math.cos(flipY)+v*Math.sin(flipY),y*c-z*s,v*Math.cos(flipY)-x*Math.sin(flipY)]
+// Column-major rigid transforms. A pivot inherits the complete orientation of its owner.
+function transform(m, p, w=1) {
+  return [0,1,2].map(i=>m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]*w)
+}
+
+function matrix(at, yaw=0, pitch=0, parent) {
+  const c=Math.cos(yaw), s=Math.sin(yaw), a=Math.cos(pitch), b=Math.sin(pitch)
+  const columns = [[c,0,-s],[s*b,a,c*b],[s*a,-b,c*a],at]
+  return columns.flatMap((v,i)=>{
+    const w = Number(i===3)
+    return [...(parent ? transform(parent,v,w) : v),w]
+  })
+}
+
+export function stageTime({hold,prefix}, n) {
+  if (!hold) return n
+  let lo=0, hi=hold.length
+  while (lo<hi) {
+    const mid = Math.floor((lo+hi)/2)
+    if (hold[mid][0]<=n) lo=mid+1
+    else hi=mid
+  }
+  return lo ? n-prefix[lo]+Math.max(0,hold[lo-1][1]-n) : n
+}
+
+// At a pause boundary, sample the resumed stage (or the last available frame).
+export function globalFrame({hold}, stageFrame, limit) {
+  let n = stageFrame
+  for (const [left,right] of hold ?? []) {
+    if (n < left) break
+    n += right-left
+  }
+  return Math.min(n,limit-1)
+}
+
+function transitionAt(plan, n) {
+  const i = plan.edit.findIndex(e=>e.via && e.via.kind!=='cut' && active(e.via,n))
+  if (i<0) return null
+  const {via,span:[swap],primarySurface:next} = plan.edit[i]
+  const prev = plan.edit[i-1].primarySurface
+  const [a,b] = via.span
+  const path = via.motion ?? via.path
+  const entering = next.kind==='Page'
+  const start = via.kind==='portal' && !entering ? swap : a+(path?.holdFrames ?? 0)
+  const end = via.kind==='portal' && entering ? swap : b
+  const u = Math.max(0,Math.min(1,(n-start)/(end-start-1)))
+  const t = {kind:via.kind,u,swap,path}
+  if (via.kind==='portal') {
+    const source = entering ? next : prev
+    const localFrame = entering ? source.sourceIn-Math.max(0,Math.min(swap-1-n,path.prerollFrames ?? 0)) :
+      source.sourceIn+swap-source.inFrame-1+Math.max(0,Math.min(n-swap,via.path.postrollFrames ?? 0))
+    Object.assign(t,{carrier:via.carrier,entering,source,localFrame,
+      progress:ease(entering ? u : 1-u,path.ease ?? 'quintic')})
+  } else if (via.kind==='disc') {
+    t.faces = [prev,next].map((source,j)=>({source,frame:swap-1+j,
+      localFrame:source.kind==='Page' ? source.sourceIn+swap-1+j-source.inFrame : null}))
+  } else t.progress = ease(u,path.ease ?? 'quintic')
+  return t
+}
+
+function hinge(spec, root, motion) {
+  const path = motion?.path
+  const t = S((motion?.progress ?? 0)*1.5)
+  const yaw = spec.restYawDeg+(path?.baseDeltaDeg ?? (path?.mode==='pivot' ?
+    (path.yawDeg ?? 0)-spec.restYawDeg : 0))*t
+  const open = mix(spec.openDeg,path?.openDeg ?? spec.openDeg,t)
+  const base = matrix([0,0,0],yaw*radians,0,root)
+  // Three reverses front-face winding for negative determinants. Restore page handedness once here.
+  if (spec.flipX) for (let i=0;i<3;i++) base[i]*=-1
+  const lid = matrix(spec.hinge,0,(90-open)*radians,base)
+  const surfaces = {}
+  for (const [name,{center,right,up,size}] of Object.entries(spec.surfaces)) {
+    const R=transform(lid,right,0), U=transform(lid,up,0)
+    if (spec.flipX) for (let i=0;i<3;i++) R[i]*=-1
+    const N=R.map((_,i)=>R[(i+1)%3]*U[(i+2)%3]-R[(i+2)%3]*U[(i+1)%3])
+    const C=transform(lid,center)
+    const corners=[[-1,1],[1,1],[1,-1],[-1,-1]].map(([x,y])=>
+      C.map((v,i)=>v+(x*size[0]*R[i]+y*size[1]*U[i])/2))
+    surfaces[name]={C,R,U,N,corners,size}
+  }
+  return {base,lid,yaw,open,surfaces}
 }
 
 export function faceAt(actor,n,mouth,index) {
@@ -56,7 +139,8 @@ export function faceAt(actor,n,mouth,index) {
     mixStep:beat ? Math.min(beat.mixFrames,n-beat.span[0]+1,beat.span[1]-n) : 0 }
 }
 
-function paperState(stage, n, t, seconds, actions) {
+function paperState(stage, n, frame, seconds, actions) {
+  const t = frame*seconds
   const { actors, voiced, shots, lightKeys } = stage.paper
   const speech = voiced.find(row => active(row,n))
   const key = lightKeys.findLast(k => k.frame <= n)
@@ -70,7 +154,7 @@ function paperState(stage, n, t, seconds, actions) {
   }
   const result = { speakerId:speech ? actors[speech.node].speakerId : null, weights,
     active:Math.min(1,Object.values(weights).reduce((a,b)=>a+b,0)), actors:{}, props:{},
-    shot:shots.findLast(shot => shot.frame <= n) ?? null }
+    shot:shots.findLast(shot => shot.frame <= frame) ?? null }
   for (const { id } of stage.nodes) {
     const flipY = (actions[id+'.flipY']?.[1] ?? 0)*radians
     const popUp = ((actions[id+'.popUp']?.[0] ?? 0) - (stage.actions[id+'.popUp']?.delta[0] ?? 0))*radians
@@ -97,7 +181,8 @@ function paperState(stage, n, t, seconds, actions) {
   return result
 }
 
-function pose(stage, frame, fps) {
+function pose(stage, n, frame, fps, transition) {
+  const matrices = Object.create(null), boards = Object.create(null)
   const anchors = Object.create(null)
   const positions = Object.create(null)
   const actions = Object.create(null)
@@ -112,15 +197,23 @@ function pose(stage, frame, fps) {
     }
   }
   const seconds = fps.q/fps.p
-  const paper = stage.type === 'paper-stage' ? paperState(stage,frame,frame*seconds,seconds,actions) : null
+  const paper = stage.type === 'paper-stage' ? paperState(stage,n,frame,seconds,actions) : null
   for (const node of stage.nodes) {
-    const position = node.parent ? add(anchors[node.parent], node.at) : [...node.at]
+    const parent = node.parent && matrices[node.parent.split('.')[0]]
     const motion = paper?.actors[node.id] ?? paper?.props[node.id]
     const config = paper && stage.paper.actors[node.id]
     const pose = config?.poses[motion.face.base+1]
-    const move = paper && actions[node.id+'.move']
-    if (move) for (let i = 0; i < 3; i++) position[i] += move[i]
-    positions[node.id] = position
+    const move = actions[node.id+'.move']
+    const at = move ? add(node.at,move) : node.at
+    const pivot = parent && [...parent.slice(0,12),...anchors[node.parent],1]
+    const local = matrix(at,motion?.flipY,motion?.popUp,pivot)
+    positions[node.id] = local.slice(12,15)
+    const spec = stage.boards?.[node.id]
+    if (spec) {
+      const drives = transition?.carrier?.split('.')[0]===node.id
+      boards[node.id] = hinge(spec,local,drives ? transition : null)
+    }
+    matrices[node.id] = boards[node.id]?.base ?? local
     for (const [name, offset] of Object.entries(node.pivots)) {
       const channel = `${node.id}.${name}`
       const delta = actions[channel]
@@ -130,11 +223,10 @@ function pose(stage, frame, fps) {
         const hand = pose.joint && actions[node.id+'.'+pose.joint.channel]
         point = deformPoint(offset,motion,pose,hand)
       } else if (delta) point = add(offset,delta)
-      if (paper && (!pose || name === 'eyes' || name === pose.joint?.channel)) point = rotate(point,motion)
-      anchors[channel] = add(position,point)
+      anchors[channel] = transform(matrices[node.id],point)
     }
   }
-  return { positions, anchors, actions, ...(paper && { paper }) }
+  return { positions, anchors, actions, matrices, ...(stage.boards && {boards}), ...(paper && { paper }) }
 }
 
 export function intersects([left, top, width, height], [otherLeft, otherTop, otherWidth, otherHeight]) {
@@ -151,8 +243,10 @@ export const shellRects = { left:[104/19.2,600/10.8,240/19.2,244/10.8],
 function shellAt(plan,frame,world,speaker) {
   return (plan.shellRuns ?? []).filter(run => active(run,frame)).map(run => {
     const {side,speakerId,enter,exit} = run
-    const phase = Math.min((frame-enter[0]+1)/Math.max(1,enter[1]-enter[0]),
-      (exit[1]-frame)/Math.max(1,exit[1]-exit[0]))
+    const portal = n=>plan.edit.some(e=>e.span[0]===n && e.via?.kind==='portal')
+    const delay = Number(portal(enter[0])), early = Number(portal(exit[1]))
+    const phase = Math.min((frame-enter[0]+1-delay)/Math.max(1,enter[1]-enter[0]-delay),
+      (exit[1]-frame-early)/Math.max(1,exit[1]-exit[0]-early))
     const id = plan.stage.nodes.find(node => plan.stage.paper?.actors[node.id]?.speakerId === speakerId)?.id
     const speaking = (world.paper?.speakerId ?? speaker) === speakerId
     const actor = plan.shellCast?.actors[speakerId]
@@ -182,10 +276,12 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= plan.frames) throw RangeError(`invalid frame ${frame}`)
   const entry = plan.edit.find(item => active(item, frame))
   const { primarySurface, portrait } = entry
-  const world = pose(plan.stage, frame, plan.fps)
-  const view = sample(plan.camera, frame, key => [...key.eye, ...world.anchors[key.aim], key.fovY])
-  const camera = { eye: view.slice(0, 3), aim: view.slice(3, 6), fovY: view[6] }
-  const lighting = sample(plan.lighting, frame, key => ['day', 'dusk', 'night'].map(name => Number(key.preset === name)))
+  const stageFrame = stageTime(plan.stage,frame)
+  const transition = transitionAt(plan,frame)
+  const world = pose(plan.stage,frame,stageFrame,plan.fps,transition)
+  const view = sample(plan.camera, stageFrame, key => [...key.eye, ...world.anchors[key.aim], key.fovY, ...(key.up ?? [0,1,0])])
+  const camera = { eye: view.slice(0, 3), aim: view.slice(3, 6), fovY: view[6], ...(plan.camera.some(k=>k.up) && {up:view.slice(7)}) }
+  const lighting = sample(plan.lighting, stageFrame, key => ['day', 'dusk', 'night'].map(name => Number(key.preset === name)))
   const line = plan.captions.find(item => active(item, frame)) ?? null
   const caption = line?.runs ? { ...line, runs: line.runs.map(run =>
     ({ ...run, highlighted: frame >= run.highlightFrame })) } : line
@@ -198,6 +294,7 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   let overlaySlot = null
   if (primarySurface.kind === 'Page') {
     localFrame = primarySurface.sourceIn + (frame - primarySurface.inFrame)
+    if (transition?.faces) localFrame = transition.faces[Number(frame>=transition.swap)].localFrame
     const card = cards.instances?.[primarySurface.instanceId] ?? cards[primarySurface.cardId]
     if (card) page = card.evaluate(localFrame, card.inputs)
     const blocked = [subtitleRect, ...(page?.protectedRects ?? [])]
@@ -218,7 +315,7 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
     Boolean(overlaySlot?.identifiesSpeaker && overlaySlot.speakerId === identity)
   const fallback = shell.length && activeSpeakerId ? {speakerId:activeSpeakerId,progress:1,opacity:1} : null
   const labels = primarySurface.kind === 'Stage' ? plan.titles.filter(item => active(item, frame)) : page?.labels ?? []
-  return { schema: 'FrameState/v1', n: frame, primarySurface, overlaySlot, localFrame, page, labels, caption,
+  return { schema: 'FrameState/v1', n: frame, stageFrame, ...(transition && {transition}), primarySurface, overlaySlot, localFrame, page, labels, caption,
     ...(shell.length && {shell}), ...(plan.beats && {beats:plan.beats.filter(b => active(b,frame))}),
     speakerPlate: hideSpeakerPlate ? null : fallback ?? plate,
     captionContext: { activeSpeakerId, speakerSide, hideSpeakerPlate }, camera, lighting, ...world }

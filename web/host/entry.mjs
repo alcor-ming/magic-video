@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { resources } from '../../packs/public/examples/lantern-contract/resources.mjs'
 import { createContext } from '../stage3d-core/contract/context.mjs'
-import { evaluateFrame, checkComposition, shellRects, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
+import { evaluateFrame, globalFrame, checkComposition, shellRects, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
 import { createLayeredStage } from '../stage3d-core/world/layered-stage.mjs'
 import { createPaperStage } from '../stage3d-core/world/paper-stage.mjs'
 import { preparePaper } from '../stage3d-core/compile/prepare.mjs'
@@ -11,6 +11,7 @@ import { maskPlane } from '../stage3d-core/compile/mask.mjs'
 import { diagnosticIndex } from '../stage3d-core/inspect/channels.mjs'
 import { inspectContext } from './gpu.mjs'
 import { createPage, surfacePool } from '../stage3d-core/pages/page.mjs'
+import { calibrationPage } from '../stage3d-core/render/grid.mjs'
 import { pagePass } from '../stage3d-core/render/page-pass.mjs'
 import { portraitSources, shellAtlas } from '../stage3d-core/render/shell.mjs'
 import { layers, stampWorld } from './layers.mjs'
@@ -114,7 +115,7 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspecti
   const portraits = new Set(Object.values(spec.speakers ?? {}).flatMap(s=>[s.portrait,s.iconUri]))
   for (const uri of portraitSources(plan,spec)) portraits.add(uri)
   const maskSpecs = paper || !selected ? [] : [...selected.layers,...plan.stage.nodes.flatMap(node=>{
-    const art = (node.parent ? props : actors)[node.asset]
+    const art = (plan.assets[node.asset].kind==='prop' ? props : actors)[node.asset]
     return [art,...(art?.states ?? [])]
   })]
   for (const [uri, { kind, base64 }] of Object.entries(assets)) {
@@ -231,6 +232,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     compositor?.dispose()
     pool?.dispose()
     stage?.dispose()
+    stage?.renderer.forceContextLoss()
     for (const bitmap of bitmaps.values()) bitmap.close()
     bitmaps.clear()
     icons.clear()
@@ -263,95 +265,114 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     stage = bindings.stages[plan.stage.stageId](context)
     const identity = verify(stage)
     const check = () => {
+      if (window.__deliveryMediaClean?.() === false) throw Error('page media prohibited')
       if (lost || gl.isContextLost()) throw Error('stage context lost')
       verify(stage)
       if (document.querySelectorAll('canvas').length !== 1) throw Error('second canvas forbidden')
     }
     const family = getComputedStyle(root).fontFamily
     const cards = {...bindings.pages,instances}
-    for (const {primarySurface:source,shell,span} of plan.edit) {
+    const atlas = plan.shellRuns && shellAtlas(THREE,plan,bindings,bitmaps,family)
+    compositor = pagePass(THREE,stage.renderer,plan.width,plan.height,atlas,
+      !bundle?.resources?.stages?.[plan.stage.stageId])
+    for (const [i,{primarySurface:source,shell,span,via}] of plan.edit.entries()) {
       if (source.kind!=='Page') continue
       const spec = bindings.pages[source.cardId]
-      if (typeof spec.evaluate==='function' && !shell) continue
+      const next=plan.edit[i+1]?.via
+      const texture=[via,next].some(t=>['portal','disc'].includes(t?.kind))
+      if (typeof spec.evaluate==='function' && !shell && !texture) continue
       if (spec.type==='card-page' && [spec.background,...spec.cards.map(c=>c.accent)]
         .some(c=>c!=null && !CSS.supports('color',c))) throw Error('invalid card color')
-      if (!pool) {
-        pool = surfacePool(THREE,plan.width,plan.height)
-        const atlas = plan.shellRuns && shellAtlas(THREE,plan,bindings,bitmaps,family)
-        compositor = pagePass(THREE,stage.renderer,plan.width,plan.height,atlas)
-      }
+      pool ??= surfacePool(THREE,plan.width,plan.height)
       const inputs = freeze({family,shell,fonts:Object.keys(bindings.fonts),brand:bindings.brand,
         reserved:[...reserved,subtitleRect,...(brandRect?[brandRect]:[]),...(shell?Object.values(shellRects):[])],
         instanceId:source.instanceId,frames:plan.assets[source.cardId].frames,beats:plan.beats ?? [],
         offset:source.sourceIn-source.inFrame})
-      const page = instances[source.instanceId] = createPage(spec,inputs,pool)
+      const factory=spec.type==='calibration-grid' ? calibrationPage : createPage
+      const page = instances[source.instanceId] = factory(spec,inputs,pool)
       await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d')},
-        [source.sourceIn,source.sourceIn+span[1]-span[0]])
+        [source.sourceIn-(via?.path?.prerollFrames ?? 0),source.sourceIn+span[1]-span[0]+(next?.path?.postrollFrames ?? 0)])
     }
     const sample = frame => evaluateFrame(plan, frame, cards, brandRect)
     await document.fonts.ready
     const warmup = new THREE.WebGLRenderTarget(32, 18)
     try {
-      stage.renderer.setRenderTarget(warmup)
-      if (paper) {
-        const state = sample(0)
-        for (const lighting of [[1,0,0],[0,1,0],[0,0,1]]) stage.render({...state,lighting})
-      } else for (const key of plan.lighting) stage.render(sample(key.frame))
+      compositor.warmup(warmup,()=>{
+        if (paper) {
+          const state=sample(0)
+          for (const lighting of [[1,0,0],[0,1,0],[0,0,1]]) stage.render({...state,lighting},{warmup:true})
+        } else for (const key of plan.lighting) {
+          stage.render(sample(globalFrame(plan.stage,key.frame,plan.frames)),{warmup:true})
+        }
+      })
       await fence(gl)
-    } finally {
-      stage.renderer.setRenderTarget(null)
-      warmup.dispose()
-    }
+    } finally { warmup.dispose() }
     check()
-    let worldSubmissions = 0, pagePasses = 0, compositePasses = 0
-    async function commit(frame, guard, options) {
-      const state = sample(frame)
-      if (diagnostics && options.delay) await new Promise(done => setTimeout(done, options.delay))
+    let worldSubmissions=0, pagePasses=0, compositePasses=0
+    async function commit(frame,guard,options) {
+      const state=sample(frame)
       guard()
-      inspectOptions(options,inspection && state.primarySurface.kind === 'Stage')
-      let projection, verifiedPageBytes
-      if (state.primarySurface.kind === 'Stage') {
-        projection = stage.render(state,options)
-        worldSubmissions++
-        if (diagnostics) stampWorld(gl, frame)
-        await fence(gl)
+      inspectOptions(options,inspection && state.primarySurface.kind==='Stage')
+      let projection,verifiedPageBytes
+      const t=state.transition, world=state.primarySurface.kind==='Stage'
+      const faces=t?.faces ?? []
+      if (world && t?.carrier) faces.push(t)
+      if (!world && !t?.faces && state.page.texts) {
+        faces.push({source:state.primarySurface,localFrame:state.localFrame})
+      }
+      const leases=[]
+      try {
+        for (const [i,{source,localFrame,frame:n}] of faces.entries()) {
+          if (source.kind==='Stage') {
+            const still=sample(n)
+            delete still.transition
+            projection=compositor.world(()=>stage.render(still,options))
+            worldSubmissions++
+          } else {
+            const lease=instances[source.instanceId].textureFrame(localFrame)
+            leases.push(lease)
+            verifiedPageBytes=compositor.draw(lease,diagnostics,i)
+            pagePasses++
+          }
+        }
+        if (world && !t?.faces) {
+          projection=compositor.world(()=>stage.render(state,options))
+          worldSubmissions++
+        }
+        if (world || faces.length) await fence(gl)
+      } finally {
+        for (const lease of leases) lease.release()
+      }
+      guard()
+      return ()=>{
         guard()
-      } else if (state.page.texts) {
-        const page = instances[state.primarySurface.instanceId]
-        const lease = page.textureFrame(state.localFrame)
-        try {
-          verifiedPageBytes = compositor.draw(lease,diagnostics)
-          pagePasses++
-          await fence(gl)
-          guard()
-          compositor.present(state)
-          compositePasses++
-          await fence(gl)
-          guard()
-        } finally {
-          lease.release()
+        if (world || faces.length) {
+          compositor.present(state,projection?.screen,stage.mask)
+          if (faces.length) compositePasses++
+          if (diagnostics && world) stampWorld(gl,frame)
+          gl.finish()
         }
-      }
-      const layout = compose(state)
-      if (paper && projection) subtitleBlockers(root,layout)
-      const projectionReport = checkComposition(plan, frame, { ...layout, ...projection },
-        bundle?.resources?.allowedOcclusions, opening)
-      if (inspection && diagnosticIndex(options)) {
-        const {width,height} = canvas
-        const rgba = new Uint8Array(width*height*4)
-        gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,rgba)
-        const stride = width*4, row = new Uint8Array(stride)
-        for (let y=0; y<Math.floor(height/2); y++) {
-          const a = y*stride, b = (height-1-y)*stride
-          row.set(rgba.subarray(a,a+stride))
-          rgba.copyWithin(a,b,b+stride)
-          rgba.set(row,b)
+        const layout = compose(state)
+        if (paper && projection) subtitleBlockers(root,layout)
+        const projectionReport = checkComposition(plan, frame, { ...layout, ...projection },
+          bundle?.resources?.allowedOcclusions, opening)
+        if (inspection && diagnosticIndex(options)) {
+          const {width,height} = canvas
+          const rgba = new Uint8Array(width*height*4)
+          gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,rgba)
+          const stride = width*4, row = new Uint8Array(stride)
+          for (let y=0; y<Math.floor(height/2); y++) {
+            const a = y*stride, b = (height-1-y)*stride
+            row.set(rgba.subarray(a,a+stride))
+            rgba.copyWithin(a,b,b+stride)
+            rgba.set(row,b)
+          }
+          projection.rgba = rgba.toBase64()
         }
-        projection.rgba = rgba.toBase64()
+        return { ...state, projection, projectionReport, layout, worldSubmissions, pagePasses, compositePasses, verifiedPageBytes, ...(paper && {losses:Number(lost)}) }
       }
-      return { ...state, projection, projectionReport, layout, worldSubmissions, pagePasses, compositePasses, verifiedPageBytes, ...(paper && {losses:Number(lost)}) }
     }
-    window.bridge = installSync(root, plan, commit, check, dispose)
+    window.bridge = installSync(root, plan, commit, check, dispose, diagnostics)
     return { gpu, identity, width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
       ...(paper && {paperEvidence:{...stage.evidence,prepareMs:preparedAt-started,warmupMs:performance.now()-preparedAt}}) }
   } catch (error) {

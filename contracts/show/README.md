@@ -24,9 +24,9 @@ UTF-8 YAML 1.2 子集接受每层两空格的块映射、列表、单行流式�
 |---|---|
 | `canvas` | 正整数 `width,height`，正整数或分数 `fps`。`frames` 为正整数，`end` 为带引号的 cue 或 word 引用，两者互斥。都省略时取主轨总样本数。禁止截断主轨，延长时声音补静默，镜头与灯光保持末键，主表面须覆盖余段。 |
 | `assets` | 唯一 `id` 与 `kind`，种类为 stage、actor、prop、page、portrait、text。page 另需正整数 `frames`，同帧率且不循环。 |
-| `stage` | `set` 引用舞台。`nodes` 含 `id,asset,at,pivots`，道具另有 `parent` 指向 `节点.支点`。`at` 为相对父支点偏移，根使用世界坐标。`actions` 每通道唯一，支点写 `target,span,delta,after`，结束模式 hold 或 reset。发光写 `target: 节点.glow` 及 `keys`，每键含 `frame,value`，取值 0 到 1。 |
+| `stage` | `set` 引用舞台。`nodes` 含 `id,asset,at,pivots`，节点类型取自 `assets[asset].kind`，道具可选 `parent` 指向 `节点.支点`。`at` 为相对父支点偏移，根使用世界坐标。`actions` 每通道唯一，支点写 `target,span,delta,after`，结束模式 hold 或 reset。发光写 `target: 节点.glow` 及 `keys`，每键含 `frame,value`，取值 0 到 1。 |
 | `lighting,camera` | 严格递增的非空 `frame` 序列。灯光键带 day、dusk、night 之一的 `preset`。镜头键带 `eye,aim,fovY`，目标须为已声明支点。 |
-| `edit` | 有序 `span` 必须首尾衔接。A 仅写 `surface,span`。B 加唯一实例 `id`、`page,sourceIn`，可选 `portrait` 含 `speakerId,assetHandle,identifiesSpeaker`。 |
+| `edit` | 有序 `span` 必须首尾衔接。A 写 `surface,span`，进入段可选 `via`。B 加唯一实例 `id`、`page,sourceIn`，可选 `portrait` 含 `speakerId,assetHandle,identifiesSpeaker`。 |
 | `speakers,captions,titles` | 说话人声明 `id,side`，方位 left 或 right。可选 `hold` 以秒计，至少 2.5。字幕列出 cue ID，允许空表与静默，拒绝同时发言。对齐表每条含唯一 `id`、去前摇与混音偏移后的整数样本 `start,end`、`speaker` 和文字句柄 `text`。舞台标题含 `span,text,role`，角色为 hook 或 label。 |
 
 时间字段接收非负安全整数帧或 `"@cue:explain.end - 0.5s"`。语法为 `@cue:<id>.(start|end)` 后可接一次有符号偏移，`f` 仅允许整数，`s` 允许十进制定点。`@word:<cueId>.<wordId>.(start|end)` 采用相同偏移规则。词首尾取范围内首末已对齐字的起止样本。无词表、未知词或全标点无时间的词在引用字段报错。编译器以 `Fraction` 一次求 `ceil((a/S + u/v) * p/q + k)`，共享有理边界复用量化结果，整数保持原值。先检查精确范围，再检查半开区间与碰撞。总帧数 N 可作右端，绘制仅用 `[0,N)`。播放查询 `playback_frame` 独立取 `floor(t * p/q)`。
@@ -79,18 +79,18 @@ cues:
 
 ## ShowResources/v1
 
-UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/actors/props/stages/pages/shells` 分别绑定 text、portrait 与说话人、actor、prop、stage、page、演示外壳。另可给 `fonts`、`brand` 和 `allowedOcclusions`，拒绝其他顶层键。同域键唯一，遵守 Show ID 语法且禁用 Object 原型成员和 prototype。跨域可重名，引用仅在目标类型内解析。允许按类型补充纸灯内置项。分层舞台的演员和道具须提供实际图像资源。
+UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/actors/props/stages/pages/shells` 分别绑定 text、portrait 与说话人、actor、prop、stage、page、演示外壳。另可给 `fonts`、`brand` 和 `allowedOcclusions`，拒绝其他顶层键。同域键唯一，遵守 Show ID 语法且禁用 Object 原型成员和 prototype。跨域可重名，引用仅在目标类型内解析。允许按类型补充纸灯内置项。分层舞台的演员和普通纸片道具须提供实际图像资源。
 
 - fonts 以句柄映射到 `{uri, family, weight?, style?}`。只接受字体资产，family 由字母、数字、空格、下划线或短横线组成，weight 为 1 至 1000 的整数或十进制整数字符串，style 为 normal、italic 或 oblique。默认 400 和 normal。同族同字重同样式不得重复。
 - 文本为非空字符串。说话人公开名依次取 `displayName`、旧 `name`。可选 `voiceProfile` 只记录在创作输入里，舞台包移除该字段。头像和名牌图分别取 `portrait` 和 `iconUri`。
 - `brand` 必须在 `text` 和指向 texts 的 `textRef` 中二选一，`dots` 给两个颜色。颜色用 CSS 十六进制 RGB、RGBA、RRGGBB 或 RRGGBBAA，带 #。
-- 分层舞台 `type=layered-stage` 含 layers 数组。演员、道具及图层给默认 uri 或 sprite。sprite 含 uri、正整数 cols/rows/frames 和正数 fps，帧数不超过格数。可选 states 每项含非负安全整数半开 span，顺序不限，可相邻不可重叠。未覆盖帧使用默认姿态。所有嵌套资源 URI 按用途解析传递闭包。
+- 分层舞台 `type=layered-stage` 含 layers 数组。演员、纸片道具及图层给默认 uri 或 sprite。sprite 含 uri、正整数 cols/rows/frames 和正数 fps，帧数不超过格数。可选 states 每项含非负安全整数半开 span，顺序不限，可相邻不可重叠。未覆盖帧使用默认姿态。所有嵌套资源 URI 按用途解析传递闭包。
 - 演员必填 faceBox。可选 faceMetrics 包含 foreheadY、chinY、eyeBox。两框均为原图左上为零的归一化 xyxy，左右、上下严格递增，额头高于下巴。姿态可覆盖标定。F 测量和豁免规则见[帧契约](../frame/README.md)。
 - `allowedOcclusions` 为对象数组，每项含 target（演员节点 ID）、occluder（节点 ID 或 hook、brand、label、subtitle）、span 和非空 reason。方向、对象和帧区间须同时命中。不允许为眼区或开场主角解除保护。
 
 ### 纸雕舞台
 
-Show/v1 的 stage 仍只写 set、nodes、actions，camera 仍用 frame、eye、aim、fovY。
+Show/v1 的 stage 可选 clock，camera 键可选 up、ease。
 ShowResources/v1 的 stages[set].type 选择 paper-stage。基础 compile_show 不含派生信息，
 Work 在校验修订、用途和媒体后由 bind_paper 生成 stage.type 与 stage.paper
 （version=1、shots、actors、turns、voiced、lightKeys、nonFrontal）。不能直接将基础计划绑定纸雕资源。
@@ -98,7 +98,7 @@ Work 在校验修订、用途和媒体后由 bind_paper 生成 stage.type 与 st
 根演员以脚线中心为原点，米制，+Y 向上，+Z 朝观众。子道具挂普通支点。
 零向量支点 flipY、popUp 分别只收 [0,±180,0]、[θ,0,0]（0<θ≤90 度），不可用作父锚或镜头目标。
 popUp 从 −θ 绕脚线立起，再绕 Y 翻面。move 为整体米制位移。均沿用编译器半开 span、after 和时间引用。
-shots 在资源内按 frame 逐项绑定原镜头。整段缺省时使用原轨。表情 beats、替代姿态 states、
+shots 在资源内按 frame 逐项绑定原镜头。整段缺省时使用原轨。表情 beats、演员替代姿态 states、
 非正面声明 nonFrontal 均用全局帧，发声由对齐表全部 cue 和绑定干声包络决定，独立于字幕可见性。
 
 ### 双角壳与导演拍点
@@ -138,3 +138,42 @@ protectedRects 采用视口百分比 xywh。标题 title 可选，save-card 必�
 | desk-machine | strips 每项含 id、text、可选 color。events 每项给 action、target、时间，可给 duration。window-extrude 容量 capacity 为 1–4，动作 insert 或 extrude。drawer 支持 open、close、store、retrieve 和实物卡四阶段。cutter 支持 insert、cut。|
 | sim-ui | nodes 每项含 id、kind、text、bounds，可给 color。kind 取 chat、setting、card、toast 或 input。events 指向 target，支持 point、click、scroll（dy）、error、retry、undo、input（text）。固定 SIM 标记。|
 | save-card | points 为至多三条短句。必须在片尾展示至少三秒，按有理帧率向上取整。实际测得的结论字高至少为画高的 7%。|
+
+### 独立道具和转场
+
+根道具直接使用世界坐标，子道具继承父支点的方向和位移。两种舞台均可使用以下米制灰模。
+baseSize 为宽、深、厚，lidSize 为宽、高、厚。底座中心为原点，hinge 在底座局部坐标中，
+开角 90° 时机盖直立，机盖坐标原点在转轴中心。surfaces 中每项为机盖局部矩形，
+right 和 up 必须正交归一，叉积朝机盖正面。可选 flipX 反射实体，屏面文字保持正向。
+receiver 指向纸舞台接收面。textures 可选 lidBack、screenBezel、keyboardBase 三个图像 URI。
+
+```json
+{
+  "type":"hinged-board", "baseSize":[0.936,0.62,0.035], "lidSize":[0.936,0.56,0.022],
+  "hinge":[0,0.022,-0.288], "restYawDeg":130, "openDeg":97,
+  "surfaces":{"screen":{"center":[0,0.28,0.0115],"right":[1,0,0],"up":[0,1,0],
+    "size":[0.864,0.486],"uvOrigin":"top-left"}}
+}
+```
+
+stage.clock 缺省 continuous。holdOnPage 将所有 B 段和相接的 A 侧 portal 窗口合并为 stage.hold，
+stage.prefix 从零累计暂停帧数。动作两端、发光、灯光与机位键写全局帧，编译时映射为舞台帧。
+允许跨暂停的动作，拒绝暂停内部端点或同轨映射撞键。道具精灵按舞台帧播放。
+镜头 up 默认 [0,1,0]，ease 控制出键插值，默认 smoothstep，也可选 quintic 或 hermite（端点斜率 1、0）。
+
+```yaml
+edit:
+  - {surface: A, span: [0, 75]}
+  - {surface: A, span: [75, 180], via: {kind: flat-to-depth, span: [75, 111], path: {holdFrames: 8, fov: 4, shift: -0.06}}}
+  - {surface: B, id: B1, page: one, sourceIn: 12, span: [180, 240], via: {kind: portal, span: [120, 180], carrier: pc.screen, path: {mode: pivot, yawDeg: 10, baseDeltaDeg: -120, openDeg: 102, ease: quintic, prerollFrames: 12}}}
+  - {surface: B, id: B2, page: two, sourceIn: 0, span: [240, 300], via: {kind: disc, span: [232, 249]}}
+  - {surface: A, span: [300, 360], via: {kind: portal, span: [300, 348], carrier: pc.screen, path: {mode: reverse}}}
+```
+
+进入段起点是唯一交换帧。省略 via 或给 cut 均硬切。via.span 限于相邻两段并包含交换边界，可在端点。
+慢转场不得早于 ceil(5p/2q)，窗口互斥。flat-to-depth 从进入 A 的首帧开始，
+holdFrames 至少 1，余下至少 2 帧，W 为起始水平视宽，fov 为水平角度，shift 为 NDC 竖移。
+disc 至少一面为 B，翻转期间使用出段末态与入段首态。portal 两侧必须分别是 A、B，
+A 侧至少两帧。pivot 旋转底座，approach 默认保持底座，reverse 复用同载体入场轨迹。
+入屏 prerollFrames 不超过 sourceIn，返台 postrollFrames 不超过刚离开页面的剩余源长。
+Work 绑定检查载体及画幅比例，生成 stage.boards。校准页可用 type=calibration-grid 加可选 background。

@@ -1,3 +1,11 @@
+import { ease } from '../evaluate/frame.mjs'
+
+export function projectLens(camera) {
+  camera.updateProjectionMatrix()
+  camera.projectionMatrix.elements[9]=-(camera.userData.shift ?? 0)
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
+}
+
 export const policies = ['12-step', '8-step', 'analytical-cone', 'fixed-slices']
 
 export const settings = {
@@ -5,12 +13,31 @@ export const settings = {
   final: { scale: 1, shadow: 2048, beam: '12-step', radius: 5 }
 }
 
-export function frameCamera(camera, state, focusSpec) {
-  camera.position.fromArray(state.camera.eye)
-  camera.lookAt(...state.camera.aim)
-  camera.fov = state.camera.fovY
-  camera.updateProjectionMatrix()
+function cameraBasis(camera, eye, aim, up = [0,1,0]) {
+  for (const v of [eye,aim,up]) {
+    if (v?.length !== 3 || !v.every(Number.isFinite)) throw Error('invalid camera eye, aim or up')
+  }
+  const direction = camera.position.clone().fromArray(eye).sub(camera.position.clone().fromArray(aim))
+  const right = camera.up.clone().fromArray(up)
+  if (!(direction.length() > 1e-9 && right.length() > 1e-9)) throw Error('invalid camera direction or zero up')
+  right.normalize().cross(direction.normalize())
+  if (!(right.length() > 1e-5)) throw Error('invalid camera up parallel to view')
+  return {direction,right:right.normalize()}
+}
+
+export function setView(camera, {eye, aim, up = [0,1,0], fovY, shift}) {
+  cameraBasis(camera,eye,aim,up)
+  camera.position.fromArray(eye)
+  camera.up.fromArray(up)
+  camera.lookAt(...aim)
+  camera.fov = fovY
+  camera.userData.shift = shift ?? 0
+  projectLens(camera)
   camera.updateMatrixWorld()
+}
+
+export function frameCamera(camera, state, focusSpec) {
+  setView(camera,state.camera)
   const axial = point => -camera.position.clone().fromArray(point).applyMatrix4(camera.matrixWorldInverse).z
   if (focusSpec) {
     const z = axial(focusSpec)
@@ -53,9 +80,7 @@ export function paperCamera(THREE,camera,plan,state,figures) {
   const { shots } = plan.stage.paper
   function endpoint(shot,i) {
     const key = plan.camera[i], lead = figures.get(shot.lead)
-    const direction = new THREE.Vector3().fromArray(key.eye).sub(new THREE.Vector3().fromArray(state.anchors[key.aim])).normalize()
-    if (direction.lengthSq() === 0) throw Error('invalid camera at '+state.n)
-    const right = new THREE.Vector3().crossVectors(camera.up,direction).normalize()
+    const {direction,right} = cameraBasis(camera,key.eye,state.anchors[key.aim],key.up)
     const up = new THREE.Vector3().crossVectors(direction,right)
     const points = []
     let focus = lead.eyes.clone(), bottom = .80, top = .08
@@ -92,11 +117,11 @@ export function paperCamera(THREE,camera,plan,state,figures) {
     const i = shots.indexOf(state.paper.shot), a = endpoint(shots[i],i)
     if (i+1 < shots.length) {
       const b = endpoint(shots[i+1],i+1)
-      const t = THREE.MathUtils.smoothstep(state.n,shots[i].frame,shots[i+1].frame)
+      const t = ease((state.stageFrame-shots[i].frame)/(shots[i+1].frame-shots[i].frame),plan.camera[i].ease)
       for (const k of ['eye','aim','focus']) a[k].lerp(b[k],t)
       for (const k of ['fovY','radius']) a[k] += (b[k]-a[k])*t
     }
-    view = { eye:a.eye.toArray(),aim:a.aim.toArray(),fovY:a.fovY }
+    view = { ...view,eye:a.eye.toArray(),aim:a.aim.toArray(),fovY:a.fovY }
     focusPoint = a.focus.toArray()
     radius = a.radius
   }

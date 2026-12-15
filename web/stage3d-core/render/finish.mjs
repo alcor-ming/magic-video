@@ -81,7 +81,11 @@ void main() {
     #endif
   }
   gl_FragColor = vec4(color,1.);
-  #include <colorspace_fragment>
+  #ifdef PAPER_STAGE
+    gl_FragColor = sRGBTransferOETF(gl_FragColor);
+  #else
+    #include <colorspace_fragment>
+  #endif
 }`
 
 export function finish(THREE, renderer, camera, resolved, rig, quality) {

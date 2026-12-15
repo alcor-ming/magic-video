@@ -74,6 +74,7 @@ export function shellAtlas(THREE,plan,bindings,images,family) {
       const speaker = bindings.speakers[speakerId]
       const accent = speaker.accent ?? '#ab423b'
       ctx.save()
+      ctx.globalAlpha=member.progress
       ctx.translate(side==='left'?0:240,0)
       ctx.beginPath()
       ctx.rect(0,0,240,244)

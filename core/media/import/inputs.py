@@ -348,6 +348,36 @@ def validate_fonts(spec, catalog):
         font(catalog.content[uri], weight=face.get("weight"))
 
 
+def hinged_board(item, path):
+    shape(item, path, "type baseSize lidSize hinge restYawDeg openDeg surfaces", "receiver textures flipX")
+    valid(type(item.get("flipX", False)) is bool, path+".flipX")
+    for name in ("baseSize", "lidSize", "hinge"):
+        vector(item[name], 3, path+"."+name)
+        if name != "hinge":
+            valid(min(item[name]) > 0, path+"."+name)
+    valid(number(item["restYawDeg"]), path+".restYawDeg")
+    valid(number(item["openDeg"]) and 0 <= item["openDeg"] <= 180, path+".openDeg")
+    if "receiver" in item:
+        handle(item["receiver"], path+".receiver")
+    textures = item.get("textures", {})
+    shape(textures, path+".textures", "", "lidBack screenBezel keyboardBase")
+    for key, uri in textures.items():
+        valid(named(uri) and URI.fullmatch(uri), path+".textures."+key)
+    surfaces = item["surfaces"]
+    valid(isinstance(surfaces, dict) and surfaces, path+".surfaces")
+    for name, rect in surfaces.items():
+        at = path+".surfaces."+name
+        handle(name, at)
+        shape(rect, at, "center right up size uvOrigin")
+        for key in ("center", "right", "up", "size"):
+            vector(rect[key], 2 if key == "size" else 3, at+"."+key)
+        valid(min(rect["size"]) > 0 and rect["uvOrigin"] == "top-left", at)
+        right, up = rect["right"], rect["up"]
+        for a, b, expected in ((right, right, 1), (up, up, 1), (right, up, 0)):
+            valid(abs(sum(x*y for x, y in zip(a, b))-expected) < 1e-6, at+".basis")
+        valid(right[0]*up[1]-right[1]*up[0] > 0, at+".normal")
+
+
 def resources(value):
     valid(isinstance(value, dict) and value.get("schema") == "ShowResources/v1", "$.schema")
     uris = {}
@@ -395,6 +425,8 @@ def resources(value):
                 for field in ("displayName", "name", "voiceProfile"):
                     if field in item:
                         valid(named(item[field]), path + "." + field)
+            elif section == "props" and item.get("type") == "hinged-board":
+                hinged_board(item, path)
             elif section in ("actors", "props"):
                 if "speakerId" in item:
                     handle(item["speakerId"], path + ".speakerId")
@@ -434,6 +466,8 @@ def resources(value):
                         valid(number(scale) and scale > 0, at + ".scale")
                 if item["type"] == "paper-stage":
                     paper_stage(item, path)
+            elif section == "pages" and item.get("type") == "calibration-grid":
+                shape(item, path, "type", "background")
             elif section == "pages":
                 rects = item.get("protectedRects", [])
                 valid(isinstance(rects, list), path + ".protectedRects")

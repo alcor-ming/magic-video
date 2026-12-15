@@ -74,3 +74,21 @@ FrameState 可含 shell 数组，每侧给出 speakerId、side、rect、progress
 纸雕舞台与两角读取同一全局帧面部状态。可见同人接管身份时 hideSpeakerPlate 为真，第三人发言恢复
 唯一字幕层名牌。页面事先收到双下角、品牌和字幕保留区，保护区与必读字越界在合成时阻断。
 页内文字只栅格一次，离线字体检查用同字重、同字号的不可见字形探针对照 CDP 字体清单。
+
+## 空间运镜与屏面交棒
+
+stageFrame 通过二分查询暂停表得到，等于 n 减去 [0,n) 内暂停总长。
+动作、道具、环境光、基础镜头和常驻呼吸使用 stageFrame。语音、口型、眨眼、表情、追光、双角壳和字幕使用 n。
+matrices 保存按父先子后顺序求出的列主序世界矩阵。boards[id] 包含底座与机盖矩阵、角度和各屏面的 C、R、U、N、
+左上起顺时针四角。transition 含 swap、u 和路径，portal 另含 carrier、source、localFrame、progress。
+s−1 与 s 同取入页 sourceIn，r−1 与 r 同取紧邻出页末帧。无预卷和后卷时屏内一直保持该端点。
+disc 的 faces[0..1] 各自保存源和冻结帧。壳跨 B 段按全局帧继续，portal 交棒端点透明。
+
+相机每帧先恢复 up 再 lookAt。水平推拉以 D=W/(2 tan(fov/2)) 保持焦平面视宽，
+W 与水平视场角用对数单调三次插值。sight 用左上原点像素和轴向深度返回 position 与 scale=depth/D。
+安装舞台时逐帧检查背景边界、透明度及近裁四角的扫掠包络。渲染回执 projection.screen 给出
+source、localFrame、N、front、像素 Q、行主序 H、最大角点误差 error、遮挡比 occlusion 和 locked。
+背面和退化投影的 H 为 null。前景按独立屏面 ID 与深度保留，世界光学处理完成后再逆采样。
+同尺寸、角点误差不超过 0.25 px 且全屏无遮挡才走全屏页的同一 texelFetch 分支。
+每个 seek 先串行写隔离目标，fence 后归还租约，全部 waitUntil 完成并再次确认请求有效时才呈现。
+可设置 B100_REVIEW 为外部目录运行 `node --test tests/host/space.test.mjs` 导出校准图与测量记录。
