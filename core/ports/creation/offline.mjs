@@ -19,14 +19,24 @@ async function doctor(receipt) {
   return { browser: recipe.version, backend: recipe.backend, versions, prebuilt: true }
 }
 
-async function review({ code, plan, frames, check, bundle }) {
-  return withBrowser(open => open(code, plan, { opening: check, bundle }, async ({ capture, evaluate, evidence }) => {
+async function review({ code, plan, frames, check, bundle, mode = 'final' }) {
+  const options = { opening:check, bundle, mode:check ? 'final' : mode }
+  if (plan.stage.type === 'paper-stage' && (process.env.MAGIC_VIDEO_R_NODE_MODULES || existsSync(join(web,'node_modules')))) {
+    const { preparePaperBundle } = await import('../../../web/stage3d-core/compile/node.mjs')
+    options.preparedPaper = await preparePaperBundle(plan,bundle)
+  }
+  return withBrowser(open => open(code,plan,options,async ({ capture, evaluate, evidence, initial }) => {
     let opening = 0, checkedFrames = 0
     if (check) {
       const { p, q } = plan.fps
       opening = Math.min(plan.frames, Number((2n * BigInt(p) + BigInt(q) - 1n) / BigInt(q)))
       checkedFrames = bundle?.resources?.stages?.[plan.stage.stageId] ? plan.frames : opening
-      await evaluate(`(async () => { for (let n = 0; n < ${checkedFrames}; n++) await bridge.seek(n) })()`)
+      for (let first=0; first<checkedFrames; first+=90) {
+        await evaluate(`(async () => { for (let n = ${first}; n < ${Math.min(first+90,checkedFrames)}; n++) {
+          const {sync} = await bridge.seek(n)
+          bridge.confirm(sync)
+        } })()`)
+      }
     }
     const images = []
     for (const n of frames) {
@@ -35,7 +45,7 @@ async function review({ code, plan, frames, check, bundle }) {
       images.push({ n, sha256, layout: state.layout, projectionReport: state.projectionReport, surface: state.primarySurface,
         png: check ? undefined : png.toString('base64') })
     }
-    return { images, opening, checkedFrames, gpu: evidence.gl.renderer }
+    return { images, opening, checkedFrames, gpu: evidence.gl.renderer, paperEvidence:initial.paperEvidence }
   }))
 }
 

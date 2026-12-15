@@ -87,3 +87,16 @@ UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/ac
 - 分层舞台 `type=layered-stage` 含 layers 数组。演员、道具及图层给默认 uri 或 sprite。sprite 含 uri、正整数 cols/rows/frames 和正数 fps，帧数不超过格数。可选 states 每项含非负安全整数半开 span，顺序不限，可相邻不可重叠。未覆盖帧使用默认姿态。所有嵌套资源 URI 按用途解析传递闭包。
 - 演员必填 faceBox。可选 faceMetrics 包含 foreheadY、chinY、eyeBox。两框均为原图左上为零的归一化 xyxy，左右、上下严格递增，额头高于下巴。姿态可覆盖标定。F 测量和豁免规则见[帧契约](../frame/README.md)。
 - `allowedOcclusions` 为对象数组，每项含 target（演员节点 ID）、occluder（节点 ID 或 hook、brand、label、subtitle）、span 和非空 reason。方向、对象和帧区间须同时命中。不允许为眼区或开场主角解除保护。
+
+### 纸雕舞台
+
+Show/v1 的 stage 仍只写 set、nodes、actions，camera 仍用 frame、eye、aim、fovY。
+ShowResources/v1 的 stages[set].type 选择 paper-stage。基础 compile_show 不含派生信息，
+Work 在校验修订、用途和媒体后由 bind_paper 生成 stage.type 与 stage.paper
+（version=1、shots、actors、turns、voiced、lightKeys、nonFrontal）。不能直接将基础计划绑定纸雕资源。
+
+根演员以脚线中心为原点，米制，+Y 向上，+Z 朝观众。子道具挂普通支点。
+零向量支点 flipY、popUp 分别只收 [0,±180,0]、[θ,0,0]（0<θ≤90 度），不可用作父锚或镜头目标。
+popUp 从 −θ 绕脚线立起，再绕 Y 翻面。move 为整体米制位移。均沿用编译器半开 span、after 和时间引用。
+shots 在资源内按 frame 逐项绑定原镜头。整段缺省时使用原轨。表情 beats、替代姿态 states、
+非正面声明 nonFrontal 均用全局帧，发声由对齐表全部 cue 和绑定干声包络决定，独立于字幕可见性。

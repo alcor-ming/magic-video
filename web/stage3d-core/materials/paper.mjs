@@ -6,7 +6,7 @@ function sampleCoverage(shader) {
   `)
 }
 
-export function paperMaterials(THREE, mips, { hardCut = false } = {}) {
+export function paperTexture(THREE, mips) {
   const [{ data, width, height }] = mips
   const map = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType)
   map.mipmaps = mips
@@ -15,6 +15,11 @@ export function paperMaterials(THREE, mips, { hardCut = false } = {}) {
   map.magFilter = THREE.LinearFilter
   map.minFilter = THREE.LinearMipmapLinearFilter
   map.needsUpdate = true
+  return map
+}
+
+export function paperMaterials(THREE, mips, { hardCut = false } = {}) {
+  const map = paperTexture(THREE,mips)
   const opaque = { blending: THREE.NoBlending, depthWrite: true, depthTest: true, shadowSide: THREE.FrontSide }
   const surface = { ...opaque, metalness: 0, roughness: .87 }
   const edge = { map, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide }

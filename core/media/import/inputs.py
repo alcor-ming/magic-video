@@ -138,7 +138,7 @@ def rows(item, key, path):
         yield row, at
 
 
-def inspect_tree(item, path, uris):
+def inspect_tree(item, path, uris, *, speaker_light=False):
     if isinstance(item, list):
         for i, child in enumerate(item):
             inspect_tree(child, f"{path}[{i}]", uris)
@@ -148,10 +148,10 @@ def inspect_tree(item, path, uris):
             valid(key not in RESERVED, at)
             if key in ("uri", "portrait") or key.endswith("Uri"):
                 require(named(child) and URI.fullmatch(child), "invalid-uri", at)
-            if key in ("background", "accent", "color", "tint"):
+            if key in ("accent", "color", "tint") or (key == "background" and not speaker_light):
                 color(child, at)
             if key != "voiceProfile":
-                inspect_tree(child, at, uris)
+                inspect_tree(child, at, uris, speaker_light=key == "speakerLight" and item.get("type") == "paper-stage")
     elif isinstance(item, str) and item.startswith("asset://"):
         require(URI.fullmatch(item), "invalid-uri", path)
         uris.setdefault(item, path)
@@ -183,6 +183,161 @@ def artwork(item, path):
                   and (key not in ("anchorY", "opacity") or 0 <= x <= 1), path + "." + key)
     if "flipX" in item:
         valid(type(item["flipX"]) is bool, path + ".flipX")
+
+
+def shape(item, path, required, optional=""):
+    valid(isinstance(item, dict), path)
+    for key in required.split():
+        valid(key in item, path + "." + key)
+    for key in item:
+        valid(key in (required + " " + optional).split(), path + "." + key)
+
+
+def pixels(rect, path, size=4):
+    vector(rect, size, path)
+    valid(all(type(x) is int and x >= 0 for x in rect), path)
+    if size == 4:
+        valid(rect[0] < rect[2] and rect[1] < rect[3], path)
+
+
+def patch(item, path, base):
+    shape(item, path, "baseUri rect" if base else "uri", "blink mouth expressions" if base else "blink mouth")
+    if base:
+        pixels(item["rect"], path + ".rect")
+        expressions = item.get("expressions", {})
+        valid(isinstance(expressions, dict), path + ".expressions")
+        for name, expr in expressions.items():
+            at = path + ".expressions." + name
+            handle(name, at)
+            patch(expr, at, False)
+    for key, fields in (("blink", "halfUri closedUri"), ("mouth", "halfUri openUri")):
+        if key in item:
+            shape(item[key], path + "." + key, fields)
+
+
+def paper_art(item, path, actor, state=False):
+    required = "height feet visibleBounds"
+    optional = "thickness backUri"
+    if actor:
+        required += " headBox faceBox faceMetrics"
+        optional += " faceRig joint"
+    if state:
+        required += " span"
+        optional += " uri sprite"
+    else:
+        required += " uri"
+        optional += " states flipX"
+        if actor:
+            required += " receiver"
+            optional += " speakerId"
+        else:
+            optional += " receiver"
+    shape(item, path, required, optional)
+    valid(("uri" in item) != ("sprite" in item), path + ".uri")
+    if "sprite" in item:
+        shape(item["sprite"], path + ".sprite", "uri cols rows frames fps")
+    if "receiver" in item:
+        handle(item["receiver"], path + ".receiver")
+    d = item.get("thickness", .0035)
+    valid(number(d) and .002 <= d <= .005, path + ".thickness")
+    pixels(item["visibleBounds"], path + ".visibleBounds")
+    feet = item["feet"]
+    valid(isinstance(feet, list) and (len(feet) == 2 if actor else len(feet) >= 1), path + ".feet")
+    for i, foot in enumerate(feet):
+        pixels(foot, f"{path}.feet[{i}]", 2)
+        valid(foot[1] == feet[0][1], f"{path}.feet[{i}]")
+    valid(len({f[0] for f in feet}) == len(feet), path + ".feet")
+    if not actor:
+        return
+    box(item["headBox"], path + ".headBox")
+    metrics = item["faceMetrics"]
+    shape(metrics, path + ".faceMetrics", "foreheadY chinY eyeBox")
+    def contains(a, b):
+        return a[0] <= b[0] and a[1] <= b[1] and a[2] >= b[2] and a[3] >= b[3]
+    face = item["faceBox"]
+    valid(contains(item["headBox"], face), path + ".faceBox")
+    valid(face[1] <= metrics["foreheadY"] < metrics["chinY"] <= face[3], path + ".faceMetrics")
+    valid(contains([face[0], metrics["foreheadY"], face[2], metrics["chinY"]], metrics["eyeBox"]),
+          path + ".faceMetrics.eyeBox")
+    if "faceRig" in item:
+        rig = item["faceRig"]
+        patch(rig, path + ".faceRig", True)
+        valid(rig["baseUri"] == item.get("uri", item.get("sprite", {}).get("uri")), path + ".faceRig.baseUri")
+    if "joint" in item:
+        joint = item["joint"]
+        shape(joint, path + ".joint", "pivot bounds channel")
+        pixels(joint["pivot"], path + ".joint.pivot", 2)
+        pixels(joint["bounds"], path + ".joint.bounds")
+        handle(joint["channel"], path + ".joint.channel")
+
+
+def paper_stage(item, path):
+    shape(item, path, "type layers receivers", "background windowLight window speakerLight shots lamp beats nonFrontal")
+    mode = item.get("windowLight", "baked")
+    valid(mode in ("baked", "projected"), path + ".windowLight")
+    valid(("window" in item) == (mode == "projected"), path + ".window")
+    if "window" in item:
+        shape(item["window"], path + ".window", "maskUri", "drift")
+        drift = item["window"].get("drift", .017)
+        valid(number(drift) and 0 <= drift <= .1, path + ".window.drift")
+    if "lamp" in item:
+        shape(item["lamp"], path + ".lamp", "wick glow")
+        for key, ref in item["lamp"].items():
+            valid(named(ref), path + ".lamp." + key)
+    light = item.get("speakerLight", {})
+    shape(light, path + ".speakerLight", "", "enabled key listener background handoff holdGap")
+    valid(type(light.get("enabled", True)) is bool, path + ".speakerLight.enabled")
+    for key, lo, hi in (("key", 1.05, 1.12), ("listener", .55, .7), ("background", .85, .85),
+                        ("handoff", .18, .25), ("holdGap", .35, .35)):
+        x = light.get(key, lo)
+        valid(number(x) and lo <= x <= hi, path + ".speakerLight." + key)
+    ids = set()
+    for group in ("layers", "receivers"):
+        for row, at in rows(item, group, path):
+            handle(row.get("id"), at + ".id")
+            valid(row["id"] not in ids, at + ".id")
+            ids.add(row["id"])
+            if group == "layers":
+                shape(row, at, "id role uri", "z scale offset parallax opacity maskUri maskChannel castShadow exteriorBox")
+                if "castShadow" in row:
+                    valid(row["role"] in ("mid", "fg") and type(row["castShadow"]) is bool, at + ".castShadow")
+                if "exteriorBox" in row:
+                    valid(row["role"] == "bg", at + ".exteriorBox")
+                    box(row["exteriorBox"], at + ".exteriorBox")
+                valid(row["role"] in ("bg", "mid", "fg", "glass"), at + ".role")
+                opacity = row.get("opacity", 1)
+                valid(0 < opacity < 1 if row["role"] == "glass" else opacity == 1, at + ".opacity")
+            else:
+                shape(row, at, "id kind center size color")
+                valid(row["kind"] in ("floor", "table"), at + ".kind")
+                vector(row["center"], 3, at + ".center")
+                vector(row["size"], 2, at + ".size")
+                valid(min(row["size"]) > 0, at + ".size")
+    valid(any(x["role"] == "bg" and "maskUri" not in x for x in item["layers"]), path + ".layers")
+    valid(any(x["kind"] == "floor" for x in item["receivers"]), path + ".receivers")
+    for shot, at in rows(item, "shots", path):
+        shape(shot, at, "frame preset lead", "partner prop focus radius")
+        valid(type(shot["frame"]) is int and shot["frame"] >= 0, at + ".frame")
+        valid(shot["preset"] in ("full", "two-shot-prop", "closeup-punch"), at + ".preset")
+        for key in ("lead", "partner", "prop"):
+            if key in shot or shot["preset"] == "two-shot-prop":
+                handle(shot.get(key), at + "." + key)
+        if "focus" in shot:
+            valid(named(shot["focus"]), at + ".focus")
+        radius = shot.get("radius", 5)
+        valid(number(radius) and 0 <= radius <= 5, at + ".radius")
+    for group in ("beats", "nonFrontal"):
+        for row, at in rows(item, group, path):
+            handle(row.get("node"), at + ".node")
+            start, end = span(row, at)
+            if group == "beats":
+                shape(row, at, "node span expression", "mixFrames")
+                handle(row["expression"], at + ".expression")
+                k = row.get("mixFrames", 4)
+                valid(type(k) is int and 3 <= k <= 5 and 2*k <= end-start, at + ".mixFrames")
+            else:
+                shape(row, at, "node span reason")
+                valid(named(row["reason"]), at + ".reason")
 
 
 def validate_fonts(spec, catalog):
@@ -227,9 +382,13 @@ def resources(value):
             elif section in ("actors", "props"):
                 if "speakerId" in item:
                     handle(item["speakerId"], path + ".speakerId")
+                paper = any(set(row) & {"feet", "visibleBounds", "thickness", "headBox", "faceRig", "joint", "receiver"}
+                            for row, _ in [(item, path), *rows(item, "states", path)])
                 intervals = []
                 for pose, at in [(item, path), *rows(item, "states", path)]:
                     artwork(pose, at)
+                    if paper:
+                        paper_art(pose, at, section == "actors", pose is not item)
                     scale = pose.get("scale", 1)
                     valid(number(scale) and scale > 0, at + ".scale")
                     if pose is not item:
@@ -241,10 +400,12 @@ def resources(value):
                     end = stop
                 valid("uri" in item or "sprite" in item, path + ".uri")
             elif section == "stages":
-                valid(item.get("type") == "layered-stage", path + ".type")
+                valid(item.get("type") in ("layered-stage", "paper-stage"), path + ".type")
                 valid("layers" in item, path + ".layers")
                 for layer, at in rows(item, "layers", path):
                     artwork(layer, at)
+                    if "maskChannel" in layer:
+                        valid("maskUri" in layer and layer["maskChannel"] in ("luma", "alpha"), at + ".maskChannel")
                     valid(layer.get("blend", "normal") in ("normal", "screen", "add"), at + ".blend")
                     valid(named(layer.get("role", "layer")), at + ".role")
                     valid("uri" in layer or "sprite" in layer, at + ".uri")
@@ -255,6 +416,8 @@ def resources(value):
                         valid(min(scale) > 0, at + ".scale")
                     else:
                         valid(number(scale) and scale > 0, at + ".scale")
+                if item["type"] == "paper-stage":
+                    paper_stage(item, path)
             elif section == "pages":
                 valid(item.get("type") == "card-page", path + ".type")
                 valid(item.get("cards"), path + ".cards")

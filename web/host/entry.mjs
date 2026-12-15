@@ -4,6 +4,11 @@ import { resources } from '../../packs/public/examples/lantern-contract/resource
 import { createContext } from '../stage3d-core/contract/context.mjs'
 import { evaluateFrame, checkComposition } from '../stage3d-core/evaluate/frame.mjs'
 import { createLayeredStage } from '../stage3d-core/world/layered-stage.mjs'
+import { createPaperStage } from '../stage3d-core/world/paper-stage.mjs'
+import { preparePaper } from '../stage3d-core/compile/prepare.mjs'
+import { decodePaperPNG, pngInfo } from '../stage3d-core/compile/png.mjs'
+import { maskPlane } from '../stage3d-core/compile/mask.mjs'
+import { diagnosticIndex } from '../stage3d-core/inspect/channels.mjs'
 import { inspectContext } from './gpu.mjs'
 import { cardPage, layers, stampWorld } from './layers.mjs'
 import { installSync } from './sync.mjs'
@@ -76,13 +81,24 @@ function bindingsFor(spec = {}) {
   return bindings
 }
 
-async function bindBundle(bundle, bindings, plan, bitmaps, icons) {
+async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspection, packet) {
   const { resources: spec, assets } = bundle
   if (spec.schema !== 'ShowResources/v1') throw Error('expected ShowResources/v1')
   const { actors, props } = bindings
+  const selected = spec.stages?.[plan.stage.stageId]
+  const paper = selected?.type === 'paper-stage'
+  const masks = new Map()
+  if (paper !== (plan.stage.type === 'paper-stage')) throw Error('paper-plan-required')
   for (const [id, stage] of Object.entries(spec.stages ?? {})) {
+    if (stage.type === 'paper-stage') {
+      if (id === plan.stage.stageId) {
+        const prepared = await preparePaper(THREE,plan,bundle,{packet})
+        bindings.stages[id] = context => createPaperStage(context,stage,spec,plan,prepared,mode,inspection)
+      }
+      continue
+    }
     if (stage.type !== 'layered-stage') throw Error(`unsupported stage ${id}`)
-    bindings.stages[id] = context => createLayeredStage(context, stage, actors, props, bitmaps, plan)
+    bindings.stages[id] = context => createLayeredStage(context, stage, actors, props, bitmaps, plan, masks)
   }
   for (const [id, page] of Object.entries(spec.pages ?? {})) {
     if (page.type !== 'card-page') throw Error(`unsupported page ${id}`)
@@ -91,12 +107,35 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons) {
     bindings.pages[id] = { evaluate: frame => cardPage(page, frame, bindings.brand) }
   }
   const sources = new Map()
+  const portraits = new Set(Object.values(spec.speakers ?? {}).flatMap(s=>[s.portrait,s.iconUri]))
+  const maskSpecs = paper || !selected ? [] : [...selected.layers,...plan.stage.nodes.flatMap(node=>{
+    const art = (node.parent ? props : actors)[node.asset]
+    return [art,...(art?.states ?? [])]
+  })]
   for (const [uri, { kind, base64 }] of Object.entries(assets)) {
     if (!/^(?:image|(?:image\/)?(?:png|jpe?g))$/i.test(kind)) continue
+    if (paper && !portraits.has(uri)) continue
     const bytes = Uint8Array.fromBase64(base64)
     const type = bytes[0] === 137 ? 'image/png' : 'image/jpeg'
     const bitmap = await createImageBitmap(new Blob([bytes], { type }), { premultiplyAlpha: 'premultiply' })
     bitmaps.set(uri, bitmap)
+    let decoded
+    for (const row of maskSpecs) {
+      if (row?.maskUri !== uri) continue
+      const key = uri + ':' + (row.maskChannel ?? 'auto')
+      if (masks.has(key)) continue
+      if (!decoded) {
+        const info = type === 'image/png' && pngInfo(bytes)
+        if (info.depth === 8 && !bytes[28]) decoded = await decodePaperPNG(bytes)
+        else {
+          const { width,height } = bitmap
+          const probe = new OffscreenCanvas(width,height).getContext('2d')
+          probe.drawImage(bitmap,0,0)
+          decoded = {width,height,rgba:probe.getImageData(0,0,width,height).data}
+        }
+      }
+      masks.set(key,maskPlane(decoded,row.maskChannel))
+    }
     sources.set(uri, `data:${type};base64,${base64}`)
   }
   for (const [id, speaker] of Object.entries(spec.speakers ?? {})) {
@@ -113,8 +152,7 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons) {
   }
 }
 
-async function preloadFonts(root, fonts, assets) {
-  const loaded = []
+async function preloadFonts(root, fonts, assets, loaded) {
   for (const [id, { uri, family, weight = 400, style = 'normal' }] of Object.entries(fonts)) {
     const asset = assets[uri]
     if (asset?.kind !== 'font' || typeof family !== 'string' || !/^[\p{L}\p{N}_ -]{1,128}$/u.test(family)) {
@@ -131,10 +169,40 @@ async function preloadFonts(root, fonts, assets) {
     root.style.fontSynthesis = 'none'
     await document.fonts.ready
   }
-  return loaded
 }
 
-window.mount = async function mount(plan, { diagnostics = false, reserved = [], opening = true, bundle } = {}) {
+function subtitleBlockers(root,layout) {
+  for (const element of root.querySelectorAll('#caption .plate,#caption .paper-line')) {
+    if (element.closest('[aria-hidden="true"]') ||
+        !element.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
+    const {x,y,width,height} = element.getBoundingClientRect()
+    const pad = 8 + innerWidth*.005
+    layout.blockers.push({id:'subtitle',part:element.className,rect:[
+      (x-pad)*100/innerWidth,(y-pad)*100/innerHeight,(width+2*pad)*100/innerWidth,(height+2*pad)*100/innerHeight]})
+  }
+}
+
+function inspectOptions(options,enabled) {
+  const keys = Object.keys(options).filter(k=>k !== 'timeout' && k !== 'delay')
+  if (!keys.length) return
+  if (!enabled || keys.some(k=>!['inspect','calibration','lightScale','comparison'].includes(k))) {
+    throw Error('inspection not allowed')
+  }
+  if (('inspect' in options && !options.inspect) || ('comparison' in options && (!options.comparison ||
+      typeof options.comparison !== 'object' || Array.isArray(options.comparison)))) throw Error('invalid inspection')
+  diagnosticIndex(options)
+  if (('calibration' in options && typeof options.calibration !== 'boolean') ||
+      ('lightScale' in options && !(Number.isFinite(options.lightScale) && options.lightScale>=0 && options.lightScale<=1))) {
+    throw Error('invalid calibration')
+  }
+  for (const [key,value] of Object.entries(options.comparison ?? {})) {
+    if (key === 'radius' ? !(Number.isFinite(value) && value>=0 && value<=5) :
+      !['speakerLight','contacts','ambient','keyOnly','linear'].includes(key) || typeof value !== 'boolean') throw Error('invalid comparison')
+  }
+}
+
+window.mount = async function mount(plan, { diagnostics = false, reserved = [], opening = true, bundle,
+  preparedPaper, mode = 'final', inspection = false } = {}) {
   const root = document.querySelector('main')
   if (root.dataset.compositionId) throw Error('composition already mounted')
   if (plan.schema !== 'ShowPlan/v1') throw Error('expected ShowPlan/v1')
@@ -142,71 +210,109 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   const bindings = bindingsFor(bundle?.resources)
   const bitmaps = new Map()
   const icons = new Map()
-  if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons)
-  for (const [name, asset] of Object.entries(plan.assets)) {
-    const section = sections[asset.kind]
-    handle(name, section)
-    if (!Object.hasOwn(bindings[section], name)) throw Error(`missing ${asset.kind} resource ${name}`)
-    if (asset.kind === 'page') bindings.pages[name] = { ...bindings.pages[name], inputs: { reserved } }
-  }
-  for (const id of Object.keys(plan.speakers)) {
-    handle(id, 'speakers')
-    const speaker = bindings.speakers[id]
-    if (!(speaker?.displayName ?? speaker?.name)) throw Error(`missing $.speakers.${id}.displayName`)
-  }
-  const fonts = await preloadFonts(root, bindings.fonts, bundle?.assets)
-  freeze(bindings)
-  root.dataset.compositionId = plan.id
-  const { canvas, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
-  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true })
-  if (!gl) throw Error('WebGL2 unavailable for stage')
-  let lost = false
-  canvas.addEventListener('webglcontextlost', () => { lost = true })
-  const gpu = inspectContext(gl)
-  const { context, verify } = createContext(THREE, RoundedBoxGeometry, gl)
-  const stage = bindings.stages[plan.stage.stageId](context)
-  const identity = verify(stage)
-  const check = () => {
-    if (lost || gl.isContextLost()) throw Error('stage context lost')
-    verify(stage)
-    if (document.querySelectorAll('canvas').length !== 1) throw Error('second canvas forbidden')
-  }
-  const sample = frame => evaluateFrame(plan, frame, bindings.pages, brandRect)
-  await document.fonts.ready
-  const warmup = new THREE.WebGLRenderTarget(32, 18)
-  try {
-    stage.renderer.setRenderTarget(warmup)
-    for (const key of plan.lighting) stage.render(sample(key.frame))
-    await fence(gl)
-  } finally {
-    stage.renderer.setRenderTarget(null)
-    warmup.dispose()
-  }
-  check()
-  let worldSubmissions = 0
-  async function commit(frame, guard, options) {
-    const state = sample(frame)
-    if (diagnostics && options.delay) await new Promise(done => setTimeout(done, options.delay))
-    guard()
-    let projection
-    if (state.primarySurface.kind === 'Stage') {
-      projection = stage.render(state)
-      worldSubmissions++
-      if (diagnostics) stampWorld(gl, frame)
-      await fence(gl)
-      guard()
-    }
-    const layout = compose(state)
-    const projectionReport = checkComposition(plan, frame, { ...layout, ...projection },
-      bundle?.resources?.allowedOcclusions, opening)
-    return { ...state, projection, projectionReport, layout, worldSubmissions }
-  }
-  window.bridge = installSync(root, plan, commit, check, () => {
-    stage.dispose()
+  const paper = plan.stage.type === 'paper-stage'
+  if (preparedPaper !== undefined && !paper) throw Error('unexpected preparedPaper')
+  if (!['final','preview'].includes(mode) || (paper && !bundle?.resources) ||
+      (inspection && (diagnostics || !paper || inspection !== true))) throw Error('invalid mount options')
+  const fonts = [], started = performance.now()
+  let stage, canvas, lost = false, disposed = false
+  const onLoss = () => { lost = true }
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    canvas?.removeEventListener('webglcontextlost',onLoss)
+    stage?.dispose()
     for (const bitmap of bitmaps.values()) bitmap.close()
     bitmaps.clear()
     icons.clear()
     for (const face of fonts) document.fonts.delete(face)
-  })
-  return { gpu, identity, width: innerWidth, height: innerHeight, dpr: devicePixelRatio }
+  }
+  try {
+    if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons, mode, inspection, preparedPaper)
+    const preparedAt = performance.now()
+    for (const [name, asset] of Object.entries(plan.assets)) {
+      const section = sections[asset.kind]
+      handle(name, section)
+      if (!Object.hasOwn(bindings[section], name)) throw Error(`missing ${asset.kind} resource ${name}`)
+      if (asset.kind === 'page') bindings.pages[name] = { ...bindings.pages[name], inputs: { reserved } }
+    }
+    for (const id of Object.keys(plan.speakers)) {
+      handle(id, 'speakers')
+      const speaker = bindings.speakers[id]
+      if (!(speaker?.displayName ?? speaker?.name)) throw Error(`missing $.speakers.${id}.displayName`)
+    }
+    await preloadFonts(root, bindings.fonts, bundle?.assets, fonts)
+    freeze(bindings)
+    root.dataset.compositionId = plan.id
+    const { canvas:world, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
+    canvas = world
+    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true })
+    if (!gl) throw Error('WebGL2 unavailable for stage')
+    canvas.addEventListener('webglcontextlost',onLoss)
+    const gpu = inspectContext(gl)
+    const { context, verify } = createContext(THREE, RoundedBoxGeometry, gl)
+    stage = bindings.stages[plan.stage.stageId](context)
+    const identity = verify(stage)
+    const check = () => {
+      if (lost || gl.isContextLost()) throw Error('stage context lost')
+      verify(stage)
+      if (document.querySelectorAll('canvas').length !== 1) throw Error('second canvas forbidden')
+    }
+    const sample = frame => evaluateFrame(plan, frame, bindings.pages, brandRect)
+    await document.fonts.ready
+    const warmup = new THREE.WebGLRenderTarget(32, 18)
+    try {
+      stage.renderer.setRenderTarget(warmup)
+      if (paper) {
+        const state = sample(0)
+        for (const lighting of [[1,0,0],[0,1,0],[0,0,1]]) stage.render({...state,lighting})
+      } else for (const key of plan.lighting) stage.render(sample(key.frame))
+      await fence(gl)
+    } finally {
+      stage.renderer.setRenderTarget(null)
+      warmup.dispose()
+    }
+    check()
+    let worldSubmissions = 0
+    async function commit(frame, guard, options) {
+      const state = sample(frame)
+      if (diagnostics && options.delay) await new Promise(done => setTimeout(done, options.delay))
+      guard()
+      inspectOptions(options,inspection && state.primarySurface.kind === 'Stage')
+      let projection
+      if (state.primarySurface.kind === 'Stage') {
+        projection = stage.render(state,options)
+        worldSubmissions++
+        if (diagnostics) stampWorld(gl, frame)
+        await fence(gl)
+        guard()
+      }
+      const layout = compose(state)
+      if (paper && projection) subtitleBlockers(root,layout)
+      const projectionReport = checkComposition(plan, frame, { ...layout, ...projection },
+        bundle?.resources?.allowedOcclusions, opening)
+      if (inspection && diagnosticIndex(options)) {
+        const {width,height} = canvas
+        const rgba = new Uint8Array(width*height*4)
+        gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,rgba)
+        const stride = width*4, row = new Uint8Array(stride)
+        for (let y=0; y<Math.floor(height/2); y++) {
+          const a = y*stride, b = (height-1-y)*stride
+          row.set(rgba.subarray(a,a+stride))
+          rgba.copyWithin(a,b,b+stride)
+          rgba.set(row,b)
+        }
+        projection.rgba = rgba.toBase64()
+      }
+      return { ...state, projection, projectionReport, layout, worldSubmissions, ...(paper && {losses:Number(lost)}) }
+    }
+    window.bridge = installSync(root, plan, commit, check, dispose)
+    return { gpu, identity, width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+      ...(paper && {paperEvidence:{...stage.evidence,prepareMs:preparedAt-started,warmupMs:performance.now()-preparedAt}}) }
+  } catch (error) {
+    dispose()
+    delete root.dataset.compositionId
+    root.replaceChildren()
+    throw error
+  }
 }

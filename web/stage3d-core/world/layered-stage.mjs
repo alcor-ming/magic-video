@@ -1,3 +1,5 @@
+import { coverAt, parallaxAt } from './layout.mjs'
+import { maskPlane, maskTexture, coverage } from '../compile/mask.mjs'
 import { evaluateFrame, intersects, overlap } from '../evaluate/frame.mjs'
 
 const vertexShader = `
@@ -19,7 +21,7 @@ uniform bool masked, shadow;
 vec4 sampleArt(vec2 p) {
   vec2 uv = cell.xy + clamp(p * cell.zw, pixel * .5, cell.zw - pixel * .5);
   vec4 color = texture2D(art, uv);
-  if (masked) color *= texture2D(mask, uv).a;
+  if (masked) color *= texture2D(mask, uv).r;
   return color;
 }
 void main() {
@@ -48,7 +50,7 @@ void main() {
   gl_FragColor = c * opacity;
 }`
 
-export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bitmaps, plan) {
+export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bitmaps, plan, masks = new Map()) {
   const { THREE } = context
   const renderer = context.renderer()
   renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -103,7 +105,12 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     u.pixel.value.set(1 / width, 1 / height)
     u.cell.value.set(index % cols / cols, Math.floor(index / cols) / rows, 1 / cols, 1 / rows)
     u.masked.value = Boolean(spec.maskUri)
-    u.mask.value = spec.maskUri ? texture(spec.maskUri) : null
+    if (spec.maskUri) {
+      const key = spec.maskUri + ':' + (spec.maskChannel ?? 'auto')
+      if (!masks.has(key)) throw Error('missing stage mask ' + key)
+      if (!textures.has(key)) textures.set(key,maskTexture(THREE,masks.get(key)))
+      u.mask.value = textures.get(key)
+    } else u.mask.value = null
     return width * rows / (height * cols)
   }
 
@@ -119,18 +126,8 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     const { role, z = { bg: -3, mid: .4, fg: 1, gobo: .6 }[role] ?? 0, scale = 1, offset = [0, 0] } = spec
     const mesh = plane(spec.blend ?? (role === 'gobo' ? 'screen' : 'normal'))
     const ratio = paint(mesh, spec, 0)
-    const corners = new THREE.Box3()
-    for (const x of [-1, 1]) for (const y of [-1, 1]) {
-      const ray = new THREE.Vector3(x, y, 0).unproject(camera).sub(camera.position)
-      corners.expandByPoint(ray.multiplyScalar((z - camera.position.z) / ray.z).add(camera.position))
-    }
-    const size = corners.getSize(new THREE.Vector3())
-    const height = Math.max(size.y, size.x / ratio)
-    mesh.scale.set(height * ratio * (scale[0] ?? scale), height * (scale[1] ?? scale), 1)
-    const center = corners.getCenter(new THREE.Vector3())
-    center.x += offset[0]
-    center.y += offset[1]
-    center.z = z
+    const { center, size } = coverAt(THREE,camera,z,ratio,scale,offset)
+    mesh.scale.set(...size)
     mesh.name = role ?? 'layer'
     return { mesh, spec, center }
   })
@@ -181,13 +178,18 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
 
   const actors = figures.filter(f => f.actor)
   // Sample the sight line through transparent holes in foreground scenery.
-  const probe = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })
   const sight = new THREE.Raycaster()
+  const planes = new WeakMap()
   function alpha(map, x, y) {
     const image = map.image
-    probe.clearRect(0, 0, 1, 1)
-    probe.drawImage(image, Math.floor(x * image.width), Math.floor(y * image.height), 1, 1, 0, 0, 1, 1)
-    return probe.getImageData(0, 0, 1, 1).data[3] / 255
+    if (image.data) return coverage(image,x,y)
+    if (!planes.has(image)) {
+      const { width,height } = image
+      const probe = new OffscreenCanvas(width,height).getContext('2d')
+      probe.drawImage(image,0,0)
+      planes.set(image, maskPlane({ width, height, rgba: probe.getImageData(0, 0, width, height).data }, 'alpha'))
+    }
+    return coverage(planes.get(image),x,y)
   }
   const viewport = [0, 0, 100, 100]
   const whole = [0, 0, 1, 1]
@@ -211,8 +213,8 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
           object.material.blendDst !== THREE.OneMinusSrcAlphaFactor) continue
       seen.add(object)
       const cell = u.cell.value
-      const x = cell.x + uv.x * cell.z
-      const y = cell.y + (1 - uv.y) * cell.w
+      const x = cell.x + THREE.MathUtils.clamp(uv.x*cell.z,u.pixel.value.x/2,cell.z-u.pixel.value.x/2)
+      const y = cell.y + THREE.MathUtils.clamp((1-uv.y)*cell.w,u.pixel.value.y/2,cell.w-u.pixel.value.y/2)
       const coverage = u.opacity.value * alpha(u.art.value, x, y) * (u.masked.value ? alpha(u.mask.value, x, y) : 1)
       if (object === mesh) own = coverage
       else {
@@ -267,9 +269,7 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     const time = state.n * plan.fps.q / plan.fps.p
     const [day, dusk, night] = state.lighting
     for (const { mesh, spec, center } of layers) {
-      mesh.position.copy(center)
-      mesh.position.x += (state.camera.eye[0] - origin.eye[0]) * (1 - (spec.parallax ?? 1))
-      mesh.position.y += (state.camera.eye[1] - origin.eye[1]) * (1 - (spec.parallax ?? 1))
+      mesh.position.copy(parallaxAt(center,state.camera.eye,origin.eye,spec.parallax))
       const u = mesh.material.uniforms
       u.tint.value.set(1 - .38 * night, 1 - .15 * dusk - .26 * night, 1 - .28 * dusk - .04 * night)
       u.opacity.value = spec.opacity ?? 1

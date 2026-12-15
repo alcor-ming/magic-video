@@ -162,3 +162,55 @@ export function compilePaper(THREE, image, art) {
   const { vertices, indices } = triangulate(THREE, [...exterior, ...interior])
   return { width, height, feet, metresPerPixel, thickness, core, fringe: { vertices, indices }, mips: coverageMips(image) }
 }
+
+// Cut both skins and boundary segments on the same weight bands, including registered anchors.
+export function subdivide(mesh, bands) {
+  const vertices = mesh.vertices
+  for (const [axis, cut] of bands) {
+    const crossings = new Map()
+    const distance = i => vertices[2*i+axis] - cut
+    function crossing(i,j) {
+      if (i > j) [i,j] = [j,i]
+      const key = i + ':' + j
+      if (!crossings.has(key)) {
+        const a = distance(i), b = distance(j), index = vertices.length/2
+        const k = 1-axis, x = vertices[2*i+k], y = vertices[2*j+k]
+        const value = x + (y-x)*a/(a-b)
+        vertices.push(axis ? value : cut, axis ? cut : value)
+        crossings.set(key,index)
+      }
+      return crossings.get(key)
+    }
+    const triangles = []
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const tri = mesh.indices.slice(i,i+3)
+      if (!tri.some(j => distance(j) > 0) || !tri.some(j => distance(j) < 0)) {
+        triangles.push(...tri)
+        continue
+      }
+      for (const sign of [1,-1]) {
+        const polygon = []
+        for (let j = 0; j < 3; j++) {
+          const a = tri[j], b = tri[(j+1)%3]
+          if (sign*distance(a) >= 0) polygon.push(a)
+          if (distance(a)*distance(b) < 0) polygon.push(crossing(a,b))
+        }
+        for (let j = 2; j < polygon.length; j++) triangles.push(polygon[0],polygon[j-1],polygon[j])
+      }
+    }
+    mesh.indices = triangles
+    if (mesh.walls) {
+      const walls = []
+      for (let i = 0; i < mesh.walls.length; i += 2) {
+        const a = mesh.walls[i], b = mesh.walls[i+1]
+        walls.push(a)
+        if (distance(a)*distance(b) < 0) walls.push(crossing(a,b),crossing(a,b))
+        walls.push(b)
+      }
+      mesh.walls = walls
+    }
+  }
+  mesh.vertices = Float64Array.from(vertices)
+  mesh.indices = Uint32Array.from(mesh.indices)
+  if (mesh.walls) mesh.walls = Uint32Array.from(mesh.walls)
+}

@@ -5,7 +5,7 @@ const atmosphere = `
 ${cameraGLSL}
 uniform sampler2D radiance, scattering;
 uniform vec3 keyFlux;
-uniform vec2 size;
+uniform vec2 size, scatterSize;
 void main() {
   vec3 view = viewPoint(screenUV);
   vec3 point = (toWorld * vec4(view,1.)).xyz;
@@ -13,12 +13,12 @@ void main() {
   vec2 normal = normalXY(view);
   float extinction = opticalDepth(toWorld[3].y,point.y,length(view));
   vec3 color = texture(radiance, screenUV).rgb;
-  vec2 cell = screenUV * size * .5 - .5;
+  vec2 cell = screenUV * scatterSize - .5;
   vec2 weights = fract(cell);
   float energy = 0., total = 0.;
   for (int index = 0; index < 4; index++) {
     vec2 side = vec2(index % 2,index / 2);
-    vec4 sampleData = texture(scattering,(floor(cell) + side + .5) / (size * .5));
+    vec4 sampleData = texture(scattering,(floor(cell) + side + .5) / (scatterSize));
     vec2 blend = mix(1. - weights, weights, side);
     float weight = blend.x * blend.y * (1. - smoothstep(.025,.13,abs(depth - sampleData.y) / depth))
       / (1. + 3. * length(normal - sampleData.zw));
@@ -43,6 +43,9 @@ varying vec2 screenUV;
 uniform sampler2D source;
 uniform vec2 size;
 uniform int diagnostic;
+#ifdef PAPER_STAGE
+  uniform float dayWeight;
+#endif
 vec3 shoulder(vec3 color) {
   float exposure = dot(color,vec3(.2126,.7152,.0722));
   float mapped = exposure <= .8 ? exposure : .8 + .2 * (1. - exp(-5. * (exposure - .8)));
@@ -69,7 +72,14 @@ void main() {
     }
     color = mix(center.rgb,color / total,smoothstep(.72,1.6,radius));
   }
-  if (diagnostic == 0) color = shoulder(color * (1. - .13 * smoothstep(.35,.72,length(screenUV-.5))));
+  if (diagnostic == 0) {
+    vec3 graded = shoulder(color * (1. - .13 * smoothstep(.35,.72,length(screenUV-.5))));
+    #ifdef PAPER_STAGE
+      color = mix(graded,color,dayWeight);
+    #else
+      color = graded;
+    #endif
+  }
   gl_FragColor = vec4(color,1.);
   #include <colorspace_fragment>
 }`
@@ -77,17 +87,19 @@ void main() {
 export function finish(THREE, renderer, camera, resolved, rig, quality) {
   const { width, height } = resolved
   const hdr = { type: THREE.HalfFloatType, depthBuffer: false, colorSpace: THREE.LinearSRGBColorSpace }
-  const scattering = new THREE.WebGLRenderTarget(width / 2,height / 2,
+  const scattering = new THREE.WebGLRenderTarget(Math.ceil(width/2),Math.ceil(height/2),
     { ...hdr, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter })
   const composite = new THREE.WebGLRenderTarget(width,height,hdr)
   const uniforms = { ...rig.uniforms, inverseProjection: { value: camera.projectionMatrixInverse },
     toWorld: { value: camera.matrixWorld }, focus: { value: 0 }, radius: { value: quality.radius },
     strategy: { value: policies.indexOf(quality.beam) }, size: { value: new THREE.Vector2(width,height) },
     radiance: { value: resolved.texture }, depthMap: { value: resolved.depthTexture },
+    scatterSize: { value:new THREE.Vector2(scattering.width,scattering.height) },
     scattering: { value: scattering.texture }, source: { value: composite.texture } }
   const geometry = new THREE.PlaneGeometry(2,2)
   const passes = [beam, atmosphere, output].map(fragmentShader => {
     const mesh = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
+      defines: rig.uniforms.dayWeight && fragmentShader === output ? {PAPER_STAGE:1} : {},
       uniforms, vertexShader: `varying vec2 screenUV;
         void main(){ screenUV = uv; gl_Position = vec4(position.xy,0.,1.); }`, fragmentShader,
       toneMapped: false, depthTest: false, depthWrite: false, blending: THREE.NoBlending
@@ -96,14 +108,20 @@ export function finish(THREE, renderer, camera, resolved, rig, quality) {
     return mesh
   })
   const targets = [scattering, composite, null]
-  return { run(focus, comparison) {
+  return { run(focus, comparison, outputTarget = null) {
     uniforms.focus.value = focus
     uniforms.radius.value = comparison?.radius ?? quality.radius
     uniforms.strategy.value = policies.indexOf(comparison?.beam ?? quality.beam)
     if (uniforms.strategy.value < 0) throw Error('unknown beam strategy')
-    for (const [index, mesh] of passes.entries()) {
-      renderer.setRenderTarget(targets[index])
-      renderer.render(mesh,camera)
+    const previous = renderer.getRenderTarget()
+    try {
+      targets[2] = outputTarget
+      for (const [index, mesh] of passes.entries()) {
+        renderer.setRenderTarget(targets[index])
+        renderer.render(mesh,camera)
+      }
+    } finally {
+      renderer.setRenderTarget(previous)
     }
   }, dispose() {
     geometry.dispose()

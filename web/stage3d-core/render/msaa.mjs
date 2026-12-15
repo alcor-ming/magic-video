@@ -27,6 +27,7 @@ export function createTarget(THREE, renderer, width, height) {
   }
   complete()
   const samples = gl.getParameter(gl.SAMPLES)
+  if (samples !== 4) throw Error('expected 4 samples')
   renderer.setRenderTarget(resolved)
   complete()
   const destination = gl.getParameter(gl.FRAMEBUFFER_BINDING)

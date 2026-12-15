@@ -39,3 +39,16 @@ Node 和浏览器共享 `web/stage3d-core/evaluate/frame.mjs`。`evaluateFrame(p
 演员记录 id、speakerId、isLead、bodyRect、headRect、faceRect、eyeRect、faceHeightPct、calibrated、visible、visibilityRatio、occlusions 和绘制顺序 order。道具记录 id、bodyRect、order。当前说话人对应的演员优先作主角，缺省用首位演员。F 取额头与下巴中点间投影距离占画高的百分比，避免旋转后外接框虚增。无标定时用 faceBox。眼区和脸区各取九个采样点，按绘制顺序、当前图集帧、透明度和遮罩求可见比例，小道具另探测相交区中心。该比例为离散采样估计。
 
 开场主角标定后要求 F≥14%，旧样例 F≥10%。全片检查所有在画演员的脸与眼，保护字幕预留区、钩子、标题、品牌及前景物体间的可读性。两演员包围盒交宽达到较窄者 10% 且交高达到较矮者 20% 时判站位冲突。错误含帧号、对象对、部位、原因和交集；已获准的遮挡记入 exemptions。
+
+### Paper-stage / FrameState v1
+
+Work 增强计划专用的 paper 包含 speakerId、weights、active、actors、props、shot。
+n 为全局帧，呼吸、摆动、口型、眨眼、贴片混合步和弧度制 flipY / popUp 直接求值。
+Page 只提交 DOM。A 面在同一暂停时间线内完成世界、GPU fence、DOM 实测、全员投影检查和 confirm。
+脸高按真实额头和下巴两点的投影距离除以画高，框为视口百分比 xywh。
+独立深度与 ID 附件成对测量自身和全场的覆盖像素。眼区、开场主角和必读对象不接受遮挡豁免。
+
+final 使用真实 4× RGBA16F、DEPTH_COMPONENT24、2048/1024 双影、12 步体积光和最多 5 px 离焦。
+preview 仅内部降半分辨率，保留 DOM 和检测分辨率。挂载返回 paperEvidence 和硬件试绘结果。
+仅离线 inspection 挂载接受 A 面诊断，禁止叠加帧码。albedo、direct、indirect、shadow、
+contact、depth、volumetric、coc 的 rgba 从本上下文读回，顶行优先。final 为正常整页捕获。

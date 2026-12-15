@@ -6,7 +6,7 @@ const linear = Float64Array.from({ length: 256 }, (_, value) => {
 })
 export const luminance = ([red, green, blue]) => .2126729 * linear[red] + .7151522 * linear[green] + .072175 * linear[blue]
 
-function lab(pixel) {
+export function lab(pixel) {
   const [red, green, blue] = pixel.map(value => linear[value])
   const convert = value => value > 216 / 24389 ? Math.cbrt(value) : (24389 / 27 * value + 16) / 116
   const horizontal = convert((.4124564 * red + .3575761 * green + .1804375 * blue) / .95047)

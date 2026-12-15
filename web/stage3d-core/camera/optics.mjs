@@ -5,13 +5,18 @@ export const settings = {
   final: { scale: 1, shadow: 2048, beam: '12-step', radius: 5 }
 }
 
-export function frameCamera(camera, state) {
+export function frameCamera(camera, state, focusSpec) {
   camera.position.fromArray(state.camera.eye)
   camera.lookAt(...state.camera.aim)
   camera.fov = state.camera.fovY
   camera.updateProjectionMatrix()
   camera.updateMatrixWorld()
   const axial = point => -camera.position.clone().fromArray(point).applyMatrix4(camera.matrixWorldInverse).z
+  if (focusSpec) {
+    const z = axial(focusSpec)
+    if (!(z > camera.near && z < camera.far)) throw Error('invalid axial focus')
+    return z
+  }
   const smooth = (start, end) => {
     const amount = Math.min(1, Math.max(0, (state.n - start) / (end - start)))
     return amount * amount * (3 - 2 * amount)
@@ -43,3 +48,58 @@ float opticalDepth(float start, float end, float distanceToEye) {
   float integrated = (exp(-.56 * max(low,0.)) - exp(-.56 * max(high,0.))) / .56;
   return density * distanceToEye * (base + integrated) / delta;
 }`
+
+export function paperCamera(THREE,camera,plan,state,figures) {
+  const { shots } = plan.stage.paper
+  function endpoint(shot,i) {
+    const key = plan.camera[i], lead = figures.get(shot.lead)
+    const direction = new THREE.Vector3().fromArray(key.eye).sub(new THREE.Vector3().fromArray(state.anchors[key.aim])).normalize()
+    if (direction.lengthSq() === 0) throw Error('invalid camera at '+state.n)
+    const right = new THREE.Vector3().crossVectors(camera.up,direction).normalize()
+    const up = new THREE.Vector3().crossVectors(direction,right)
+    const points = []
+    let focus = lead.eyes.clone(), bottom = .80, top = .08
+    if (shot.preset === 'full') {
+      for (const f of figures.values()) points.push(...f.body)
+    } else {
+      for (const id of [shot.lead,shot.partner].filter(Boolean)) {
+        const f = figures.get(id)
+        points.push(...f.head,f.eyes.clone().lerp(f.sheet.group.position,.43))
+      }
+      if (shot.partner) focus.lerp(figures.get(shot.partner).eyes,.5)
+      if (shot.prop) points.push(...figures.get(shot.prop).body)
+    }
+    const tan = Math.tan(key.fovY*Math.PI/360)
+    const center = new THREE.Box3().setFromPoints(points).getCenter(new THREE.Vector3())
+    let distance = 0
+    for (const point of points) {
+      const delta = point.clone().sub(center)
+      distance = Math.max(distance,delta.dot(direction)+Math.max(Math.abs(delta.dot(right))/(.84*camera.aspect*tan),
+        Math.abs(delta.dot(up))/((bottom-top)*tan)))
+    }
+    if (shot.preset === 'full') distance *= 1.12
+    if (shot.preset === 'closeup-punch') {
+      const m = lead.pose.faceMetrics
+      const face = (m.chinY-m.foreheadY)*lead.art.height*lead.art.metresPerPixel
+      distance = Math.max(distance,face/(.48*tan))
+      center.copy(lead.eyes).addScaledVector(up,-.24*tan*distance).addScaledVector(right,.28*camera.aspect*tan*distance)
+    } else center.addScaledVector(up,-(1-bottom-top)*tan*distance)
+    if (shot.focus) focus.fromArray(state.anchors[shot.focus])
+    return { eye:center.clone().addScaledVector(direction,distance),aim:center,focus,fovY:key.fovY,radius:shot.radius ?? 5 }
+  }
+  let view = state.camera, radius = 5, focusPoint = view.aim
+  if (shots.length) {
+    const i = shots.indexOf(state.paper.shot), a = endpoint(shots[i],i)
+    if (i+1 < shots.length) {
+      const b = endpoint(shots[i+1],i+1)
+      const t = THREE.MathUtils.smoothstep(state.n,shots[i].frame,shots[i+1].frame)
+      for (const k of ['eye','aim','focus']) a[k].lerp(b[k],t)
+      for (const k of ['fovY','radius']) a[k] += (b[k]-a[k])*t
+    }
+    view = { eye:a.eye.toArray(),aim:a.aim.toArray(),fovY:a.fovY }
+    focusPoint = a.focus.toArray()
+    radius = a.radius
+  }
+  const focus = frameCamera(camera,{camera:view},focusPoint)
+  return { ...view,focus,radius,viewOffset:null }
+}

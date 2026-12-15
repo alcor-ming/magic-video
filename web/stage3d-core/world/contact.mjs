@@ -50,3 +50,23 @@ export function floorContacts(THREE, paper, floorMaterial) {
     floorMaterial.needsUpdate = true
   } }
 }
+
+export function createContacts(THREE, receiver, figures) {
+  const members = figures.filter(f => f.spec.receiver === receiver.id)
+  const count = members.reduce((n,f) => n + Math.max(...[f.spec,...(f.spec.states ?? [])].map(p=>p.feet.length)),0)
+  const feet = Array.from({length:count},()=>new THREE.Vector4())
+  const axes = feet.map(()=>new THREE.Vector2())
+  return { count, uniforms:{ footData:{value:feet},footAxes:{value:axes} }, update(enabled) {
+    let i = 0
+    for (const f of members) {
+      const matrix = f.sheet.group.matrixWorld, basis = matrix.elements
+      for (const anchor of f.sheet.anchors) {
+        const point = anchor.clone().applyMatrix4(matrix)
+        const strength = enabled ? 1-THREE.MathUtils.smoothstep(point.y-receiver.center[1],0,.18) : 0
+        feet[i].set(point.x,point.z,strength,Math.min(.165,f.pose.height*.27))
+        axes[i++].set(basis[0],basis[2]).normalize()
+      }
+    }
+    while (i<count) feet[i++].set(0,0,0,1)
+  } }
+}

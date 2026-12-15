@@ -12,7 +12,88 @@ function sample(keys, frame, project) {
   return blend(project(left), project(right), smooth((frame - left.frame) / (right.frame - left.frame)))
 }
 
-function pose(stage, frame) {
+const S = u => smooth(Math.min(1,Math.max(0,u)))
+const radians = Math.PI/180
+
+export function deformPoint([x,y,z], motion, pose, hand) {
+  if (pose) {
+    const w = S((y/pose.height-.04)/.6)
+    const { roll, sx, sy, talkYRatio } = motion
+    const c = Math.cos(roll), s = Math.sin(roll)
+    const dx = c*sx*x - s*sy*y, dy = s*sx*x + c*sy*y + talkYRatio*pose.height
+    const joint = pose.joint
+    let weight = 0
+    if (joint && hand) {
+      const [l,t,r,b] = joint.bounds, [u,v] = joint.pivot
+      const px = joint.scale
+      weight = S(Math.min((x-l)/Math.max(px,u-l),(r-x)/Math.max(px,r-u),
+        (y-b)/Math.max(px,v-b),(t-y)/Math.max(px,t-v))) * S(y/(.04*pose.height))
+    }
+    x = mix(x,dx,w)
+    y = mix(y,dy,w)
+    if (weight) {
+      x += hand[0]*weight
+      y += hand[1]*weight
+      z += hand[2]*weight
+    }
+  }
+  return [x,y,z]
+}
+
+function rotate([x,y,z], { popUp, flipY }) {
+  const c = Math.cos(popUp), s = Math.sin(popUp)
+  const v = y*s + z*c
+  return [x*Math.cos(flipY)+v*Math.sin(flipY),y*c-z*s,v*Math.cos(flipY)-x*Math.sin(flipY)]
+}
+
+function paperState(stage, n, t, seconds, actions) {
+  const { actors, voiced, shots, lightKeys } = stage.paper
+  const speech = voiced.find(row => active(row,n))
+  const key = lightKeys.findLast(k => k.frame <= n)
+  const weights = {}
+  if (key) {
+    const u = S((n-key.frame)/key.duration)
+    for (const id of Object.keys(actors)) {
+      const weight = mix(key.from[id] ?? 0,key.to[id] ?? 0,u)
+      if (weight) weights[id] = weight
+    }
+  }
+  const result = { speakerId:speech ? actors[speech.node].speakerId : null, weights,
+    active:Math.min(1,Object.values(weights).reduce((a,b)=>a+b,0)), actors:{}, props:{},
+    shot:shots.findLast(shot => shot.frame <= n) ?? null }
+  for (const { id } of stage.nodes) {
+    const flipY = (actions[id+'.flipY']?.[1] ?? 0)*radians
+    const popUp = ((actions[id+'.popUp']?.[0] ?? 0) - (stage.actions[id+'.popUp']?.delta[0] ?? 0))*radians
+    const actor = actors[id]
+    if (!actor) {
+      result.props[id] = { flipY,popUp }
+      continue
+    }
+    const { phase:[a,b,c,d], fb,ft, poses } = actor
+    const index = Math.max(0,poses.findIndex(pose => pose.span && active(pose,n)))
+    const pose = poses[index]
+    const beat = actor.beats.find(row => active(row,n))
+    const blink = pose.blink && (!beat || pose.expressionBlinks.includes(beat.expression)) ?
+      actor.blinks.find(row => active(row,n))?.level ?? 0 : 0
+    const face = { base:index-1, expression:beat?.expression ?? null, blink,
+      mouth:speech?.node === id ? speech.mouth : 0,
+      mixStep:beat ? Math.min(beat.mixFrames,n-beat.span[0]+1,beat.span[1]-n) : 0 }
+    let T = 0
+    if (speech?.node === id) {
+      let l = voiced.indexOf(speech), r = l
+      while (voiced[l-1]?.node === id && voiced[l-1].span[1] === voiced[l].span[0]) l--
+      while (voiced[r+1]?.node === id && voiced[r+1].span[0] === voiced[r].span[1]) r++
+      T = S((n-voiced[l].span[0])*seconds/.12)*S((voiced[r].span[1]-n)*seconds/.22)
+    }
+    const sin = (f,phase) => Math.sin(2*Math.PI*f*t+phase)
+    const breath = sin(fb,a)
+    result.actors[id] = { T,sx:1-.0025*breath,sy:1+.005*breath,
+      roll:radians*(.30*sin(.15,b)+.13*sin(.33,c)),talkYRatio:.0025*T*sin(ft,d),face,flipY,popUp }
+  }
+  return result
+}
+
+function pose(stage, frame, fps) {
   const anchors = Object.create(null)
   const positions = Object.create(null)
   const actions = Object.create(null)
@@ -26,15 +107,30 @@ function pose(stage, frame) {
       actions[channel] = action.delta.map(value => value * amount)
     }
   }
+  const seconds = fps.q/fps.p
+  const paper = stage.type === 'paper-stage' ? paperState(stage,frame,frame*seconds,seconds,actions) : null
   for (const node of stage.nodes) {
     const position = node.parent ? add(anchors[node.parent], node.at) : [...node.at]
+    const motion = paper?.actors[node.id] ?? paper?.props[node.id]
+    const config = paper && stage.paper.actors[node.id]
+    const pose = config?.poses[motion.face.base+1]
+    const move = paper && actions[node.id+'.move']
+    if (move) for (let i = 0; i < 3; i++) position[i] += move[i]
     positions[node.id] = position
     for (const [name, offset] of Object.entries(node.pivots)) {
       const channel = `${node.id}.${name}`
-      anchors[channel] = add(position, actions[channel] ? add(offset, actions[channel]) : offset)
+      const delta = actions[channel]
+      let point = offset
+      if (paper && ['flipY','popUp','move','glow'].includes(name)) continue
+      if (pose && (name === 'eyes' || name === pose.joint?.channel)) {
+        const hand = pose.joint && actions[node.id+'.'+pose.joint.channel]
+        point = deformPoint(offset,motion,pose,hand)
+      } else if (delta) point = add(offset,delta)
+      if (paper && (!pose || name === 'eyes' || name === pose.joint?.channel)) point = rotate(point,motion)
+      anchors[channel] = add(position,point)
     }
   }
-  return { positions, anchors, actions }
+  return { positions, anchors, actions, ...(paper && { paper }) }
 }
 
 export function intersects([left, top, width, height], [otherLeft, otherTop, otherWidth, otherHeight]) {
@@ -62,7 +158,7 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= plan.frames) throw RangeError(`invalid frame ${frame}`)
   const entry = plan.edit.find(item => active(item, frame))
   const { primarySurface, portrait } = entry
-  const world = pose(plan.stage, frame)
+  const world = pose(plan.stage, frame, plan.fps)
   const view = sample(plan.camera, frame, key => [...key.eye, ...world.anchors[key.aim], key.fovY])
   const camera = { eye: view.slice(0, 3), aim: view.slice(3, 6), fovY: view[6] }
   const lighting = sample(plan.lighting, frame, key => ['day', 'dusk', 'night'].map(name => Number(key.preset === name)))
@@ -118,7 +214,7 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
   function conflict(actor, occluder, region, area, reason) {
     const target = actor.id
     const rule = allowed.find(r => r.target === target && r.occluder === occluder && active(r, frame) && r.reason?.trim())
-    if (rule && region !== 'eye' && !(first && actor.isLead)) {
+    if (rule && !actor.required && region !== 'eye' && !(first && actor.isLead)) {
       report.exemptions.push({ target, occluder, region, area, reason: rule.reason })
       return
     }
@@ -127,6 +223,10 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
   }
 
   for (const actor of actors) {
+    if (actor.exemption) {
+      report.exemptions.push(actor.exemption)
+      continue
+    }
     for (const { id, rect } of dom) {
       for (const [region, box] of [['eye', actor.eyeRect], ['face', actor.faceRect], ['head', actor.headRect]]) {
         const area = overlap(box, rect)
@@ -146,7 +246,7 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
       }
     }
     for (const hit of actor.occlusions ?? []) {
-      conflict(actor, hit.id, hit.region, hit.area, 'stage occlusion')
+      conflict(actor, hit.id, hit.region, hit.area, 'stage occlusion ratio=' + hit.ratio)
     }
     if (!actor.visible && !actor.occlusions?.length) {
       conflict(actor, 'viewport', 'face', actor.faceRect, 'clipped or transparent')
@@ -160,6 +260,18 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
           area[3] < .2 * Math.min(a.bodyRect[3], other.bodyRect[3])) continue
       const [back, front] = a.order > other.order ? [other, a] : [a, other]
       conflict(back, front.id, 'body', area, 'significant horizontal overlap')
+    }
+  }
+  for (const item of [...props,...(data.gestures ?? [])]) {
+    if (!item.required) continue
+    const region = item.region ?? 'prop'
+    if (item.visibilityRatio < (region === 'prop' ? .95 : .9)) {
+      const hit = item.occlusions[0]
+      conflict(item,hit?.id ?? 'viewport',region,hit?.area ?? item.bodyRect,'visibility='+item.visibilityRatio)
+    }
+    for (const { id, rect } of dom) {
+      const area = overlap(rect,item.bodyRect)
+      if (area) conflict(item,id,region,area,'DOM occlusion')
     }
   }
   if (checkLead) {

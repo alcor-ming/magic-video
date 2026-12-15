@@ -1,0 +1,60 @@
+from importlib import import_module
+import unittest
+from contracts.generation.canonical import ContractError
+
+resources = import_module("core.media.import.inputs").resources
+
+
+class PaperResources(unittest.TestCase):
+    def test_strict_stage(self):
+        uri = "asset://work/art"
+        stage = dict(type="paper-stage", layers=[dict(id="wall", role="bg", uri=uri)],
+                     receivers=[dict(id="floor", kind="floor", center=[0, 0, 0], size=[3, 4], color="#abc")])
+        spec = dict(schema="ShowResources/v1", stages=dict(room=stage), actors=dict(old=dict(uri=uri)))
+        self.assertEqual(set(resources(spec)), {uri})
+        light = dict(enabled=True, key=1.1, listener=.68, background=.85)
+        wall = dict(stage["layers"][0], exteriorBox=[0, .1, .4, .9])
+        desk = dict(id="desk", role="mid", uri=uri, castShadow=True)
+        configured = dict(stage, speakerLight=light, layers=[wall, desk])
+        self.assertEqual(set(resources(dict(spec, stages=dict(room=configured)))), {uri})
+        for layer, field in [(dict(wall, exteriorBox=[0, .5, .5, .4]), "exteriorBox"),
+                             (dict(wall, exteriorBox=[0, 0, 1.1, 1]), "exteriorBox"),
+                             (dict(desk, exteriorBox=[0, 0, 1, 1]), "exteriorBox"),
+                             (dict(desk, castShadow=1), "castShadow"), (dict(wall, castShadow=True), "castShadow")]:
+            with self.assertRaisesRegex(ContractError, field):
+                layers = [layer] if layer["id"] == "wall" else [wall, layer]
+                resources(dict(spec, stages=dict(room=dict(stage, layers=layers))))
+        for bad in [dict(background=.85), dict(speakerLight=dict(background=.9)), dict(windowLight="projected"), dict(window=dict(maskUri=uri)), dict(gobo=True),
+                    dict(speakerLight=dict(enabled=False, listener=.8)), dict(shots=[dict(frame=True)])]:
+            with self.assertRaisesRegex(ContractError, "stages.room"):
+                resources(dict(spec, stages=dict(room=dict(stage, **bad))))
+        for mode in ("layered-stage", "paper-stage"):
+            stage["type"] = mode
+            stage["layers"][0]["maskChannel"] = "luma"
+            with self.assertRaisesRegex(ContractError, "maskChannel"):
+                resources(spec)
+
+    def test_pose_and_state_boundaries(self):
+        uri = "asset://work/sheet"
+        actor = dict(height=1, feet=[[32, 120], [64, 120]], visibleBounds=[8, 8, 88, 120],
+                     headBox=[.1, .1, .9, .6], faceBox=[.2, .2, .8, .5],
+                     faceMetrics=dict(eyeBox=[.3, .25, .7, .35], foreheadY=.2, chinY=.5))
+        sprite = dict(uri=uri, cols=2, rows=2, frames=4, fps=6)
+        pose = dict(actor, sprite=sprite, span=[12, 32])
+        host = dict(actor, uri=uri, receiver="floor", states=[pose])
+
+        def check(item):
+            return resources(dict(schema="ShowResources/v1", actors=dict(host=item)))
+
+        self.assertEqual(set(check(host)), {uri})
+        for invalid, field in [
+            (dict(thickness=.0019), "thickness"), (dict(thickness=.0051), "thickness"),
+            (dict(feet=[[32, 120], [64, 118]]), "feet"), (dict(bounce=0), "bounce"),
+            (dict(states=[dict(pose, speakerId="me")]), "speakerId"),
+            (dict(states=[dict(pose, uri=uri)]), "uri"),
+            (dict(states=[dict(pose, visibleBounds=[0, 1, 3, False])]), "visibleBounds"),
+            (dict(faceRig=dict(baseUri="asset://work/other", rect=[10, 10, 18, 24])), "baseUri"),
+            (dict(headBox=[.2, .3, .9, .6]), "faceBox")
+        ]:
+            with self.subTest(field=field), self.assertRaisesRegex(ContractError, field):
+                check(dict(host, **invalid))

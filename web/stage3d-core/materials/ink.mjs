@@ -18,7 +18,41 @@ uniform mat4 rimProjection;
 uniform highp sampler2DShadow rimMap;
 uniform vec3 fillSky, fillGround, rimFlux, rimPoint, footPoint, footFlux, wickPoint, soleLeft, soleRight;
 uniform vec3 ink;
+#ifdef PAPER_STAGE
+  uniform float dayWeight;
+  uniform vec3 ceilingPoint, ceilingFlux;
+  #ifdef EXTERIOR
+    uniform vec4 exteriorBox;
+  #endif
+  // A finite luminous area gives a broad pool without a singularity near the desk.
+  float softLamp(vec3 delta, vec3 normalW, float radius) {
+    float d2 = dot(delta,delta);
+    float facing = dot(normalW,delta) * inversesqrt(max(.0001,d2));
+    return max(0.,.45+.55*facing) / (d2+radius*radius);
+  }
+#endif
 uniform sampler2D artwork;
+#ifdef FRONT
+  uniform vec4 head;
+#endif
+#ifdef PATCH
+  uniform sampler2D patchMap;
+  uniform vec4 patchRect;
+#endif
+#ifdef LAYER
+  uniform float opacity;
+  #ifdef MASKED
+    uniform sampler2D layerMask;
+  #endif
+#endif
+#ifdef CONTACTS
+  uniform vec4 footData[CONTACTS];
+  uniform vec2 footAxes[CONTACTS];
+#endif
+#ifdef CAST
+  uniform vec4 beams[CAST];
+  uniform float weight, activeWeight, keyGain, dim;
+#endif
 uniform vec2 dye;
 uniform float fire, mood, lightScale;
 uniform int diagnostic;
@@ -48,6 +82,23 @@ void main() {
     #ifndef FRINGE
       base.a = 1.;
     #endif
+    #ifdef LAYER
+      base.a *= opacity;
+      #ifdef MASKED
+        base.a *= texture(layerMask,paperUV).r;
+      #endif
+      if (base.a <= 0.) discard;
+    #endif
+    #ifdef FRONT
+      protect = 1. - smoothstep(.8,1.,length((paperUV-head.xy)/head.zw));
+    #endif
+    #ifdef PATCH
+      vec2 pos = (paperUV-patchRect.xy)/patchRect.zw;
+      vec2 gx = dFdx(pos), gy = dFdy(pos);
+      if (all(greaterThanEqual(pos,vec2(0.))) && all(lessThanEqual(pos,vec2(1.)))) {
+        base.rgb = textureGrad(patchMap,pos,gx,gy).rgb;
+      }
+    #endif
     #ifdef HOST
       protect = 1. - smoothstep(.80,1.,length((paperUV - vec2(.485,.278)) / vec2(.211,.137)));
     #endif
@@ -58,6 +109,16 @@ void main() {
   float ambientVisibility = 1.;
   #ifdef FLOOR
     ambientVisibility -= max(contact(soleLeft), contact(soleRight));
+  #endif
+  #ifdef CONTACTS
+    float blocked = 0.;
+    for (int i=0; i<CONTACTS; ++i) {
+      vec4 f = footData[i];
+      vec2 axis = footAxes[i], d = worldPoint.xz-f.xy;
+      vec2 local = vec2(dot(d,axis),dot(d,vec2(-axis.y,axis.x)));
+      blocked = max(blocked,f.z*soleProfile(local/(f.w*vec2(1.,.44))));
+    }
+    ambientVisibility -= blocked;
   #endif
   vec3 indirect = mix(fillGround, fillSky, .5 + .5 * normalW.y);
   vec3 delta = keyPoint - worldPoint;
@@ -78,25 +139,62 @@ void main() {
   vec3 rim = rimFlux * aperture / max(.1,dot(back, back));
   float rimFacing = dot(normalW, normalize(back));
   vec3 frontRim = rim * max(0.,rimFacing);
-  vec3 foot = lamp(footFlux, footPoint - worldPoint, normalW, .45, 3.65);
+  #ifdef PAPER_STAGE
+    vec3 foot = ceilingFlux * softLamp(ceilingPoint-worldPoint,normalW,1.85)
+              + footFlux * softLamp(footPoint-worldPoint,normalW,1.65);
+    // Roll off hot spots on near-white cutouts before multiplying by the painted colors.
+    float peakLamp = foot.r / max(lightScale,.00001);
+    if (peakLamp > .92) foot *= (.92 + .18*tanh((peakLamp-.92)/.18)) / peakLamp;
+    #ifdef EXTERIOR
+      vec2 edge = min(paperUV-exteriorBox.xy,exteriorBox.zw-paperUV);
+      foot *= 1. - smoothstep(-.012,.012,min(edge.x,edge.y));
+    #endif
+  #else
+    vec3 foot = lamp(footFlux, footPoint - worldPoint, normalW, .45, 3.65);
+  #endif
   vec3 glow = lamp(vec3(.185,.064,.016) * fire, wickPoint - worldPoint, normalW, .225, 1.12);
   #ifdef LANTERN
     glow = vec3(0.);
   #endif
   vec3 reference = indirect + key + frontRim + foot + glow;
   vec3 direct = key * shade + frontRim * rimVisible + foot + glow;
+  #ifdef CAST
+    vec3 untracked = ambientVisibility*indirect+direct;
+    float spot = 0.;
+    for (int i=0; i<CAST; ++i) {
+      spot += beams[i].w*smoothstep(.956304756,.987688341,dot(-lightDir,beams[i].xyz));
+    }
+    float attenuation = 1.-(1.-dim)*(activeWeight-weight);
+    vec3 tracked = key*shade + foot + dayWeight*indirect*ambientVisibility;
+    direct = attenuation*(direct-glow) + (keyGain-1.)*spot*tracked + glow;
+    indirect *= attenuation;
+  #endif
   vec3 actual = ambientVisibility * indirect + direct;
   float refY = luminance(reference), energy = luminance(actual);
+  #ifdef CAST
+    float neutral = luminance(untracked);
+    energy = clamp(energy,neutral*.96,neutral*1.04);
+    actual = mix(actual,untracked,protect);
+  #endif
   vec3 tint = energy > 0. ? actual / energy - 1. : vec3(0.);
   float peak = max(max(abs(tint.x),abs(tint.y)),abs(tint.z));
   vec3 chroma = 1. + min(dye.x, dye.y / max(peak,.00001)) * tint;
-  vec3 face = base.rgb * chroma * protectedLight(refY, energy);
+  #ifdef CAST
+    float ratio = refY > 0. ? energy/refY : 0.;
+    vec3 face = base.rgb * chroma * protectedLight(mood,ratio * mood * lightScale);
+    actual = ambientVisibility*indirect + direct;
+  #else
+    vec3 face = base.rgb * chroma * protectedLight(refY, energy);
+  #endif
   vec3 diffuse = mix(base.rgb * actual, face, protect);
   float backlight = max(-rimFacing,0.) * rimVisible;
   float transmission = 0.;
   vec3 through = base.rgb * rim * backlight * vec3(1.,.82,.61);
   #ifdef ART
     transmission = .022 * backlight * smoothstep(.025,.72,luminance(base.rgb));
+  #endif
+  #ifdef PAPER_STAGE
+    transmission *= 1.-dayWeight;
   #endif
   #ifdef LANTERN
     float radial = length((worldPoint.xy - wickPoint.xy) / vec2(.187,.174));
@@ -132,20 +230,22 @@ void main() {
 
 export function inkFactory(THREE, rig) {
   const materials = new Map()
-  function ink(color, type = '', map) {
+  function ink(color, type = '', map, binding) {
     const key = `${color}/${type}/${map?.id}`
-    if (materials.has(key)) return materials.get(key)
+    if (!binding && materials.has(key)) return materials.get(key)
     const defines = Object.fromEntries(type.split(' ').filter(Boolean).map(name => [name, 1]))
+    if (rig.uniforms.dayWeight) defines.PAPER_STAGE = 1
+    Object.assign(defines,binding?.defines)
     const material = new THREE.ShaderMaterial({
-      defines, vertexShader, fragmentShader, uniforms: { ...rig.uniforms, ink: { value: new THREE.Color(color) },
+      defines, vertexShader, fragmentShader, uniforms: { ...rig.uniforms, ...binding?.uniforms, ink: { value: new THREE.Color(color) },
         artwork: { value: map ?? null } },
-      side: defines.FRINGE ? THREE.DoubleSide : THREE.FrontSide,
-      shadowSide: defines.FRINGE ? THREE.DoubleSide : THREE.FrontSide,
+      side: defines.FRINGE && !binding ? THREE.DoubleSide : THREE.FrontSide,
+      shadowSide: defines.FRINGE && !binding ? THREE.DoubleSide : THREE.FrontSide,
       alphaToCoverage: Boolean(defines.FRINGE), blending: THREE.NoBlending, toneMapped: false
     })
     if (map) material.map = map
     material.onBeforeRender = rig.bindMaps
-    materials.set(key, material)
+    materials.set(binding ? material.id : key, material)
     return material
   }
   return { ink, dispose() { for (const material of materials.values()) material.dispose() } }

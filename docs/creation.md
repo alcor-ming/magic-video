@@ -75,3 +75,58 @@ variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 
 用 `magic preview --dev --dev-root "$(pwd -P)" --root "$SYNTHETIC" --work sample --variant wide --frames 24 --watch --json`。SYNTHETIC 是系统临时目录下以 magic-synthetic- 开头的独立实体目录。sample/wide 内只需合成 show.yaml、alignment.yaml 和含 schema 为 SyntheticWork/v1、audioId 与对齐一致的 synthetic.json。参见 [实测夹具](../tests/draft/hot.test.mjs)。
 
 开发根必须是当前开发代码根，不接受 --generation。--watch 每 50 ms 检测获准文件并逐行输出，Ctrl-C 退出。省略时返回指定帧。只在源模块图变化时重建离线包，时间输入变化只重编计划。同一浏览器进程使用独立临时配置、内存缓存和隔离页面，按 buildSeq 换整份草稿，丢弃迟到结果。失败时保持上一份成功画面、显示已过期及错误。DOM 水印和响应均带 DRAFT，模式 dev-draft、draft 为真、deliveryEligible 为假。开发会话只暴露 seek 和 changed，不写作品或注册正式服务。
+
+### 双人纸雕舞台
+
+在开发根离线运行下例。它用两人共用底稿、独立表情、可翻桌牌、灰度窗格和合成字体，
+从 Show/v1 与 ShowResources/v1 编译 360 帧，并输出所选帧和实际投影。输出目录须为新目录。
+
+```sh
+node --input-type=module <<'JS'
+import { paperBuild } from './tests/stage3d/paper_fixture.mjs'
+import { withBrowser } from './web/host/cdp.mjs'
+import { mkdirSync,writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const out = join(process.env.OUT,'paper-example')
+mkdirSync(out)
+const build = await paperBuild()
+await withBrowser(open=>build.open(open,{},async session=>{
+  for (const n of [0,90,132,165,210,270,359]) {
+    const {png,state}=await session.capture(n)
+    writeFileSync(join(out,n+'.png'),png)
+    console.log(n,state.projectionReport)
+  }
+}))
+JS
+```
+
+作者按新建分版、导入主 WAV 和可选独立干声、导入图像与字体、Show 和资源、对齐、
+导入对应 voiceId 的 RMS 包络、plan、preview、check、封面和人工接受的顺序操作。
+替换干声要重新对齐并导入匹配包络。只换灯光、镜头、贴片或同 URI 资源须重新检查画面。
+
+* stage.set 指向 type 为 paper-stage 的资源。layers 至少含一个不透明 bg，receivers 至少含一个 floor。
+  center 是米制 xyz，size 是宽、深。windowLight 默认 baked，禁止再给 window；
+  projected 配 window.maskUri，使用无烘焙窗纹的底图和无透明度 8 位灰度 PNG。
+  普通 maskUri 仅无透明度灰度 8 位默认 luma，其他默认 alpha，也可显式 maskChannel。
+* day 保留原画亮度、接触影和景深，关闭暗角、亮部压缩与舞台灯。dusk 从左上方打入金色侧光，
+  projected 时窗格与体积光共用同一投影。night 用暖白顶灯和桌面反光照亮室内。
+  可在 bg 层写 `"exteriorBox": [0.08, 0.05, 0.46, 0.6]`，按原图左上原点的归一化 xyxy
+  指定窗外范围。夜间该区只留深蓝天光，边缘柔化，坐标随图层移动。省略时整层按室内处理。
+  exteriorBox 独立于 windowLight，烘焙和投影两种底图均可用。
+* mid 默认只接收阴影，适合前排桌沿和茶具剪影。fg 默认投影。两者都可用布尔值 castShadow 覆盖。
+* 正面原图为非交错 RGBA8 PNG，四周留五个透明像素。visibleBounds 取 alpha≥128 的紧框，
+  feet 为脚底下一行的 [列,行]。height 按可见高度计米，thickness 为 0.002–0.005 米。
+  backUri 的 alpha 必须逐像素相同，背字预镜像。headBox、faceBox、eyeBox 均为原图左上原点的归一化 xyxy。
+  faceRig.rect 用整数像素，部件留两像素透明边。每个 states 项须重给本姿态标定。
+* 省略 speakerLight.enabled 时，追光随黄昏或夜间权重渐入，白天不压暗听者与背景。
+  显式设为 true 时白天也追光，false 全程关闭。主讲 key 1.05–1.12，听者 listener 0.55–0.70，背景 0.85，
+  handoff 0.18–0.25 秒，停顿保持阈值 0.35 秒。shots 逐项对应 camera，full 取全员，
+  two-shot-prop 指定 lead、partner 和 prop，closeup-punch 指定 lead，radius 取 0–5 像素。
+
+| 报错 | 排查 |
+|---|---|
+| paper-plan-required | 使用同一修订的 Work 增强计划和 StageBundle |
+| invalid-resources / kind-mismatch | 按字段路径检查说话人、包络、媒体类型、标定和支点 |
+| visibleBounds / floor boundary / unsafe patch | 核对真实像素边界、脚线和实心区 |
+| composition unreadable | 按帧号、对象对和区域调整镜头或遮挡物，眼区禁止豁免 |
+| bad paper key/version | 重新从同一闭包准备，拒绝跨修订混用 |

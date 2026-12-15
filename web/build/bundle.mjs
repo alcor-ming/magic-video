@@ -12,6 +12,9 @@ export function verifyGraph(meta, root) {
   const found = new Set()
   for (const [input, info] of Object.entries(meta.inputs)) {
     const path = normalized(relative(root, resolve(web, input)))
+    if (/^(node:|esbuild)|(?:^|\/)(?:compile\/node|render\/bundle|build\/bundle)\.mjs$/.test(normalized(input))) {
+      throw Error('Node entry in browser bundle: ' + input)
+    }
     if (/[?#]/.test(input)) throw Error(`module alias: ${input}`)
     if (!path.startsWith('../') && !/^[A-Z]:/i.test(path)) {
       if (![main, core, addon].includes(path) || found.has(path)) throw Error(`unexpected Three module: ${input}`)
