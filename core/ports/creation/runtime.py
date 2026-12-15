@@ -83,21 +83,42 @@ def offline(**request):
     return strict_json(proc.stdout)
 
 
+def require_formal_preview(args):
+    require(args.dev_root is None and not args.watch and getattr(args, "draft_root", None) is None, "dev-isolation")
+
+
+def managed_directory(path, works):
+    root = directory(path, separate_from=works)
+    temporary = Path(tempfile.gettempdir()).resolve()
+    require(root != temporary and root.is_relative_to(temporary) and
+            re.fullmatch(r"magic-draft-[a-zA-Z0-9_-]+", root.name), "draft-error", "dev isolation")
+    return directory(root, separate_from=ROOT)
+
+
 def preview_dev(args):
-    require(args.dev_root and not args.generation, "dev-isolation")
-    dev_root = directory(args.dev_root)
-    require(dev_root == ROOT, "dev-root-mismatch")
-    root = directory(args.root)
-    require(root.parent == Path(tempfile.gettempdir()).resolve() and
-            re.fullmatch(r"magic-synthetic-[a-zA-Z0-9_-]+", root.name), "draft-error", "dev isolation")
+    draft_root = getattr(args, "draft_root", None)
+    managed = draft_root is not None
+    require(bool(args.generation) if managed else args.dev_root and not args.generation, "dev-isolation")
+    dev_root = directory(args.dev_root) if args.dev_root is not None else None
+    require(dev_root is None or dev_root == ROOT, "dev-root-mismatch")
+    if managed:
+        root = managed_directory(draft_root, args.root)
+    else:
+        root = directory(args.root)
+        require(root.parent == Path(tempfile.gettempdir()).resolve() and
+                re.fullmatch(r"magic-synthetic-[a-zA-Z0-9_-]+", root.name), "draft-error", "dev isolation")
     work, variant = handle(args.work), handle(args.variant)
     folder = directory(root / work / variant)
-    for name in ("synthetic.json", "show.yaml", "alignment.yaml"):
+    for name in ("draft.json" if managed else "synthetic.json", "show.yaml", "alignment.yaml"):
         path = folder / name
         exact_name(path)
         regular(path.lstat(), False)
-    command = [node(), ROOT / "web/dev/preview.mjs", str(dev_root), str(root), work, variant,
+    command = [node(), ROOT / "web/dev/preview.mjs", str(dev_root) if dev_root else "", str(root), work, variant,
                sys.executable, *map(str, args.frames)]
+    if managed:
+        command += ["--managed", str(Path(args.generation).absolute()), str(directory(args.root))]
+    if (sheet := getattr(args, "feed_sheet", None)) is not None:
+        command += ["--feed-sheet", str(sheet)]
     if args.watch:
         return subprocess.call(command + ["--watch"], cwd=ROOT)
     proc = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=90)

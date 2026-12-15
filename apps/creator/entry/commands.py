@@ -65,12 +65,15 @@ def commands():
         elif verb == "preview":
             p.add_argument("--dev", action="store_true")
             p.add_argument("--dev-root")
+            p.add_argument("--draft-root")
             p.add_argument("--watch", action="store_true")
             p.add_argument("--frames", type=int, nargs="+", default=[0])
         elif verb == "check":
             p.add_argument("--final", action="store_true")
             p.set_defaults(frames=[])
-        elif verb == "adopt":
+        if verb in ("preview", "check"):
+            p.add_argument("--feed-sheet", type=str)
+        if verb == "adopt":
             mode = p.add_mutually_exclusive_group()
             mode.add_argument("--dry-run", action="store_true")
             mode.add_argument("--apply", action="store_true")

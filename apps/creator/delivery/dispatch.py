@@ -1,5 +1,5 @@
 from apps.creator.workflow import changes, creator
-from contracts.generation.canonical import require, strict_json
+from contracts.generation.canonical import plain, require, strict_json
 from contracts.generation.view import WorkPin
 from contracts.receipt.chain import ref
 from contracts.work.model import handle
@@ -26,7 +26,7 @@ def execute(args):
     if verb == "preview":
         if args.dev:
             return creator.preview_dev(args)
-        require(not args.dev_root and not args.watch, "dev-isolation")
+        creator.require_formal_preview(args)
     require(args.generation, "generation-missing")
     final = (verb == "render" or getattr(args, "final", False) or getattr(args, "target", "") == "final")
     executable = final or verb in ("doctor", "preview", "check") or getattr(args, "check", False) or (
@@ -127,5 +127,12 @@ def query(store, args, gen, item, rev, key):
             result["check"] = creator.review(store, args, gen, item, rev, True)
         return result
     if verb == "check" and args.final:
-        return inspect_final(store, args, gen, item, rev)
+        protected = (store.path.parent, args.generation)
+        sheet = creator.feed_target(getattr(args, "feed_sheet", None), *protected)
+        result = inspect_final(store, args, gen, item, rev)
+        if sheet:
+            snap, _ = formal(store, args.variant, gen, expected_rev=rev)
+            request = creator.review_request(store, item, gen, plain(snap.plan))
+            result["feedSheet"] = creator.capture_feed(sheet, request, protected)
+        return result
     return creator.review(store, args, gen, item, rev, verb == "check")

@@ -1,12 +1,18 @@
+import json
 import os
+import sys
+from pathlib import Path
 
 from contracts.generation.canonical import plain, require
 from contracts.generation.view import WorkPin
-from contracts.work.model import handle
+from contracts.work.model import encode, handle
 from core.domain.work.plan import formal, stage_bundle
-from core.ports.creation.runtime import media_tools, offline, preview_dev
-from core.store.works.files import directory
+from core.ports.creation.draft import generation_location
+from core.ports.creation.runtime import media_tools, offline, preview_dev as run_draft, require_formal_preview
+from core.store.catalog.files import regular
+from core.store.works.files import child, directory, publish, staged
 from core.store.works.store import WorkStore
+from . import review_sheet
 from .changes import adopt, align, create, fork, import_input
 from .generation import open_generation
 
@@ -35,7 +41,59 @@ def catalog(view, slot):
                 assets={uri: plain(asset) for uri, asset in view.assets.items() if not slot or uri in selected})
 
 
+def feed_target(value, *protected):
+    if value is None:
+        return None
+    path = Path(value).absolute()
+    require(".." not in path.parts and path.suffix.lower() != ".json", "feed-sheet-path")
+    parent = directory(path.parent)
+    require(not any(path == root or path.is_relative_to(root) for root in map(directory, protected)), "feed-sheet-path")
+    for name in (path.name, path.with_suffix(".json").name):
+        target = child(parent, name)
+        if os.path.lexists(target):
+            regular(target.lstat(), False)
+    return path
+
+
+def write_feed(path, plan, images, protected=()):
+    data, result = review_sheet.build_feed_sheet(path, plan["fps"], plan["frames"], images)
+    path = feed_target(path, *protected)
+    sidecar = path.with_suffix(".json")
+    with staged(path, data) as png, staged(sidecar, encode(result)) as metadata:
+        publish(png, path)
+        publish(metadata, sidecar)
+    return result
+
+
+def capture_feed(path, request, protected=()):
+    plan = request["plan"]
+    frames = sorted({n for _, n in review_sheet.sample_frames(plan["fps"], plan["frames"])})
+    result = offline(**{**request, "frames": frames, "check": False})
+    return write_feed(path, plan, result["images"], protected)
+
+
+def preview_dev(args):
+    if getattr(args, "feed_sheet", None) is not None:
+        draft = getattr(args, "draft_root", None)
+        require(bool(args.generation) if draft is not None else args.dev_root and not args.generation, "dev-isolation")
+        protected = [args.root]
+        if draft is not None:
+            protected += [draft, generation_location(args.generation)[0]]
+        args.feed_sheet = feed_target(args.feed_sheet, *protected)
+    return run_draft(args)
+
+
+def review_request(store, variant, generation, plan):
+    request = dict(code=generation.code.decode(), plan=plan)
+    bundle = stage_bundle(store, variant, generation)
+    if bundle is not None:
+        request["bundle"] = bundle
+    return request
+
+
 def review(store, args, generation, variant, rev, check):
+    protected = (store.path.parent, args.generation)
+    sheet = feed_target(getattr(args, "feed_sheet", None), *protected)
     snap, report = formal(store, args.variant, generation, expected_rev=rev)
     plan = plain(snap.plan)
     master, fps = variant["master"], plan["fps"]
@@ -46,11 +104,10 @@ def review(store, args, generation, variant, rev, check):
         frames = sorted(set([0, plan["frames"] - 1] + [cut["span"][0] for cut in plan["edit"]]))
         require(not generation.view.rules.contradictions, "rule-contradictions")
         require(len(frames) > 1 and plan["assets"], "missing-content")
-    request = dict(code=generation.code.decode(), plan=plan, frames=frames, check=check)
-    bundle = stage_bundle(store, variant, generation)
-    if bundle is not None:
-        request["bundle"] = bundle
-    result = offline(**request)
+    request = review_request(store, variant, generation, plan)
+    result = offline(**request, frames=frames, check=check)
+    if sheet:
+        result["feedSheet"] = capture_feed(sheet, request, protected)
     return dict(schema="Check/v1" if check else "Review/v1", deliveryEligible=False, snapshot=snap.snapshot,
                 revision=snap.revision, pin=snap.pin, closure=snap.closure, report=report,
                 boundaries=generation.view.rules.boundaries, master=master,
@@ -62,7 +119,7 @@ def execute(args):
     if verb == "preview":
         if args.dev:
             return preview_dev(args)
-        require(not args.dev_root and not args.watch, "dev-isolation")
+        require_formal_preview(args)
     require(args.generation, "generation-missing")
     generation = open_generation(args.generation, args.root)
     root = directory(args.root)
@@ -112,3 +169,16 @@ def execute(args):
         if not args.apply:
             return dict(rev=rev, dryRun=True, **result)
     return {**result, **store.commit(rev, variants)}
+
+
+if __name__ == "__main__":
+    request = json.load(sys.stdin)
+    plan = request["plan"]
+    if "path" in request:
+        protected = tuple(generation_location(p["generation"])[0] if isinstance(p, dict) else Path(p)
+                          for p in request["protected"])
+        target = feed_target(request["path"], *protected)
+        result = write_feed(target, plan, request["images"], protected)
+    else:
+        result = sorted({n for _, n in review_sheet.sample_frames(plan["fps"], plan["frames"])})
+    print(json.dumps(result))

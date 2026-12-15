@@ -9,6 +9,7 @@ import { withBrowser } from '../host/cdp.mjs'
 const root = dirname(web)
 const device = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const marks = Object.freeze({ mode: 'dev-draft', draft: true, watermark: 'DRAFT', deliveryEligible: false })
+const staleMark = 'DRAFT · 已过期'
 
 function freeze(value) {
   if (value && typeof value === 'object') {
@@ -54,16 +55,49 @@ function synthetic({ devRoot, directory, work, variant }) {
   return { files: ['show.yaml', 'alignment.yaml'].map(name => join(path, name)), audioId: descriptor.audioId }
 }
 
-function compile(python, files, audioId) {
-  const [show, alignment] = files.map(input)
+function compile(python, request) {
   try {
     return JSON.parse(execFileSync(python, ['-B', '-m', 'core.ports.creation.draft'], {
-      cwd: root, input: JSON.stringify({ show, alignment, audioId }), encoding: 'utf8',
-      stdio: 'pipe', timeout: 10000, maxBuffer: 8 << 20
+      cwd: root, input: JSON.stringify(request), encoding: 'utf8',
+      stdio: 'pipe', timeout: 30000, maxBuffer: 96 << 20
     }))
   } catch (error) {
     throw Error(error.stderr?.trim() || error.message)
   }
+}
+
+function managed(options) {
+  const { devRoot, directory, work, variant } = options
+  if (devRoot) validateRoot(devRoot)
+  const base = realpathSync.native(tmpdir())
+  const within = relative(base, directory)
+  if (directory.split(/[\\/]/).includes('..') || !within || within.startsWith('..') || parse(within).root ||
+      !/^magic-draft-[a-zA-Z0-9_-]+$/.test(parse(directory).base) ||
+      ![work, variant].every(id => typeof id === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(id) && !device.test(id))) {
+    throw Error('dev isolation')
+  }
+  const folder = join(directory, work, variant)
+  physical(parse(directory).root, folder)
+  const descriptor = join(folder, 'draft.json')
+  return {
+    files() {
+      const paths = [descriptor, ...['show.yaml', 'alignment.yaml', 'resources.json'].map(name => join(folder, name))]
+      try {
+        const { assets, audioFile, envelopeFile } = JSON.parse(input(descriptor))
+        for (const path of [...Object.values(assets ?? {}), audioFile, envelopeFile]) {
+          if (typeof path === 'string' && path.split('/').every(part => part && !/^[.]|[\\:]/.test(part))) {
+            paths.push(join(folder, path))
+          }
+        }
+      } catch { /* The descriptor's own signature triggers compilation errors and recovery. */ }
+      return paths
+    },
+    compile: pin => compile(options.python, { ...options, draft_folder: folder, pin }),
+  }
+}
+
+function staleSnapshot(snapshot, error, managed) {
+  return freeze({ ...snapshot, stale: Boolean(error), error, ...(managed && error ? { watermark: staleMark } : {}) })
 }
 
 export function revisions() {
@@ -76,7 +110,9 @@ export function revisions() {
       try {
         const next = await make()
         if (requested !== buildSeq) return false
-        current = freeze({ schema: 'DraftSnapshot/v1', buildSeq, ...marks, plan: next.plan, code: next.code })
+        const { code, bundle, clock } = next
+        const snapshot = freeze({ schema: 'DraftSnapshot/v1', buildSeq, ...marks, plan: next.plan })
+        current = { snapshot, code, bundle, clock }
         error = undefined
       } catch (failure) {
         if (requested !== buildSeq) return false
@@ -86,49 +122,64 @@ export function revisions() {
       return true
     },
     snapshot() {
-      const { code, ...snapshot } = current
-      return { code, snapshot: freeze({ ...snapshot, stale: Boolean(error), error }) }
+      const { snapshot, code, bundle, clock } = current
+      return { code, bundle, clock, snapshot: staleSnapshot(snapshot, error, bundle !== undefined) }
     }
   })
 }
 
-async function present(open, { code, snapshot }, n) {
-  return open(code, snapshot.plan, { opening: false }, async ({ evaluate, capture, evidence }) => {
+async function present(open, { code, snapshot, bundle, clock }, n, inspectAudio) {
+  return open(code, snapshot.plan, { opening: false, bundle }, async ({ evaluate, capture, evidence }) => {
     await evaluate("(() => { const badge = document.createElement('strong'); badge.id='draft';" +
       "badge.style.cssText='position:fixed;top:0;left:0;padding:.5vw 1vw;background:#ae0053;" +
       "color:white;font:bold 3vw monospace;z-index:2147483647';badge.textContent=" +
-      JSON.stringify(snapshot.stale ? 'DRAFT · 已过期' : 'DRAFT') + "; document.body.append(badge) })()")
+      JSON.stringify(snapshot.stale ? staleMark : 'DRAFT') + "; document.body.append(badge) })()")
     const { png, state } = await capture(n)
-    return freeze({ ...marks, n: state.n, snapshot, stale: snapshot.stale, error: snapshot.error,
+    const mediaElements = inspectAudio ? await evaluate("document.querySelectorAll('audio,video').length") : undefined
+    if (mediaElements) throw Error('draft host must be silent')
+    return freeze({ ...marks, watermark: snapshot.watermark, n: state.n, snapshot,
+      stale: snapshot.stale, error: snapshot.error, ...(inspectAudio ? { mediaElements, clock } : {}),
       png: png.toString('base64'), renderer: evidence.gl.renderer, pid: evidence.host.pid })
   })
 }
 
 export async function withDraft(options, run) {
-  const { files, audioId } = synthetic(options)
+  const fixed = Boolean(options.generation)
+  const source = fixed ? managed(options) : synthetic(options)
+  const inputFiles = fixed ? source.files : () => source.files
+  const compileInputs = fixed ? source.compile : () => {
+    const [show, alignment] = inputFiles().map(input)
+    const result = compile(options.python, { show, alignment, audioId: source.audioId, withClock: Boolean(options.audioSync) })
+    return options.audioSync ? result : { plan: result }
+  }
   const builds = revisions()
   let modules = []
-  let code, plan, sources, graph, last, frame = 0
+  let code, compiled, pin, sources, graph, last, frame = 0
   function signature(paths, inspect) {
     return paths.map(path => {
       try { return inspect(path) } catch { return 'unavailable' }
     }).join(',')
   }
-  const version = () => signature(files, syntheticStamp) + ',' + signature(modules, moduleStamp)
+  const inputSignature = () => JSON.stringify(inputFiles().map(file => [file, signature([file], syntheticStamp)]))
+  const version = () => inputSignature() + ',' + signature(modules, moduleStamp)
   async function rebuild() {
-    const inputKey = signature(files, syntheticStamp)
+    const inputKey = inputSignature()
     const moduleKey = signature(modules, moduleStamp)
     let next, bundleCode = code, paths = modules, nextGraph = graph
     const accepted = await builds.build(async () => {
-      next = inputKey === sources ? plan : compile(options.python, files, audioId)
-      if (!code || moduleKey !== graph) {
+      next = inputKey === sources ? compiled : compileInputs(pin)
+      if (fixed && !options.devRoot) {
+        bundleCode = next.code
+        nextGraph = moduleKey
+      } else if (!code || moduleKey !== graph) {
         const result = await bundle()
         paths = result.paths
         nextGraph = paths.map(moduleStamp).join(',')
         if (signature(modules, moduleStamp) !== moduleKey) throw Error('source changed during build')
         bundleCode = result.code
       }
-      return { code: bundleCode, plan: next }
+      if (inputSignature() !== inputKey) throw Error('draft inputs changed during build')
+      return { ...next, code: bundleCode }
     })
     if (!accepted) return
     if (!builds.snapshot().snapshot.stale) {
@@ -136,7 +187,8 @@ export async function withDraft(options, run) {
       code = bundleCode
       graph = nextGraph
       sources = inputKey
-      plan = next
+      pin = next.pin
+      compiled = next
       last = inputKey + ',' + graph
     } else {
       last = inputKey + ',' + moduleKey
@@ -144,7 +196,7 @@ export async function withDraft(options, run) {
   }
   await rebuild()
   return withBrowser(async open => {
-    let displayed, request = 0
+    let displayed, rejected, request = 0
     async function seek(n = frame) {
       const id = ++request
       for (;;) {
@@ -152,12 +204,16 @@ export async function withDraft(options, run) {
         if (id !== request) throw Error('superseded draft seek')
         let pending = builds.snapshot()
         let result
+        const fallback = error => ({ ...displayed, snapshot: staleSnapshot(displayed.snapshot, error, fixed) })
         try {
-          result = await present(open, pending, n)
+          if (rejected?.seq === pending.snapshot.buildSeq) pending = fallback(pending.snapshot.error ?? rejected.error)
+          result = await present(open, pending, n, fixed || options.audioSync)
         } catch (error) {
-          if (!displayed || n !== frame || pending.snapshot.buildSeq === displayed.snapshot.buildSeq) throw error
-          pending = { code: displayed.code, snapshot: freeze({ ...displayed.snapshot, stale: true, error: error.message }) }
-          result = await present(open, pending, n)
+          if (id !== request || !displayed || (!fixed && n !== frame) ||
+              pending.snapshot.buildSeq === displayed.snapshot.buildSeq) throw error
+          if (fixed) rejected = { seq: pending.snapshot.buildSeq, error: error.message }
+          pending = fallback(error.message)
+          result = await present(open, pending, n, fixed || options.audioSync)
         }
         if (id !== request) throw Error('superseded draft seek')
         if (version() !== last) continue
