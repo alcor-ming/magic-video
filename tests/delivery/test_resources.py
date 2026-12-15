@@ -1,0 +1,49 @@
+from contracts.work.model import encode
+from tests.work.test_resources import WORK, png
+from .fixture import Managed
+
+
+class StageDelivery(Managed):
+    def test_offline_resources(self):
+        self.ready()
+        art = self.base / "art.png"
+        art.write_bytes(png())
+        self.add("media", art, "--uri", WORK)
+        manifest = self.base / "resources.json"
+        manifest.write_bytes(encode({
+            "schema": "ShowResources/v1",
+            "texts": {"opening": "小剧场", "lineOne": "开场了"},
+            "speakers": {"mei": {"displayName": "阿梅", "voiceProfile": "test-profile", "portrait": WORK, "background": "#773443"}},
+            "brand": {"text": "纸艺 · 01", "dots": ["#448899", "#dd7733"]},
+            "stages": {"window-theatre": {"type": "layered-stage", "layers": []}},
+            "actors": {"paper-host": {"uri": WORK, "speakerId": "mei", "faceBox": [.3, .14, .64, .44]}},
+            "props": {"red-lantern": {"uri": WORK}},
+            "pages": {"lantern-cutaway": {"type": "card-page", "title": "纸偶", "subtitle": "分层",
+                                          "cards": [{"title": "背景", "body": "窗光"}]}}
+        }))
+        self.add("resources", manifest)
+        self.cli("align", "--file", self.alignfile)
+        self.assertIn(WORK, self.cli("plan")["formal"]["closure"])
+        preview = self.cli("preview", "--frames", "0", "4", "0")["images"]
+        self.assertEqual(preview[0], preview[2])
+        check = self.cli("check")
+        self.assertEqual((check["opening"], check["checkedFrames"]), (4, 8))
+        self.assertNotIn("test-profile", str(check))
+        report = preview[0]["projectionReport"]
+        self.assertEqual(report["schema"], "ProjectionReport/v1")
+        self.assertEqual(report, check["images"][0]["projectionReport"])
+        self.assertEqual(report["actors"][0]["id"], "host")
+        self.assertEqual(report["props"][0]["id"], "lamp")
+        self.assertIn("brand", [b["id"] for b in report["dom"]])
+        self.cli("check", "--final", error="cover-required")
+        self.accept_cover()
+        review = self.approve()
+        evidence = review["evidence"]["display"]
+        self.assertFalse(any((self.store.objects / frame["sha256"]).exists() for frame in evidence["frames"]))
+        result = self.cli("render")["receipt"]
+        self.assertEqual(result["frames"], [row["sha256"] for row in evidence["frames"]])
+        self.assertEqual(len(result["frames"]), 8)
+        self.assertEqual(result["video"], review["video"])
+        self.assertEqual(result["videoMeta"], review["videoMeta"])
+        archived = self.cli("archive", "--out", self.out)
+        self.assertEqual(self.verify()["result"], archived)

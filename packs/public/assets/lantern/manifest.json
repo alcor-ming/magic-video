@@ -1,0 +1,23 @@
+{
+  "schema": "LanternPublicArt/v1",
+  "assets": [
+    {
+      "file": "paper-host.png",
+      "sha256": "30d117137da6281f93a8cb6fb1a10deac2479dac740f6ac66517f36df07ab21a",
+      "origin": "synthetic",
+      "recipe": "draw-host.mjs",
+      "format": "sRGB straight RGBA8",
+      "width": 1024,
+      "height": 1536,
+      "metresPerPixel": 0.001,
+      "thickness": 0.004,
+      "feet": [[380, 1480], [612, 1480]]
+    }
+  ],
+  "procedural": [
+    {"id":"window-theatre","origin":"synthetic","recipe":"theatre.mjs"},
+    {"id":"red-lantern","origin":"synthetic","recipe":"theatre.mjs","thickness":0.004},
+    {"id":"reference-chart","origin":"synthetic","recipe":"theatre.mjs"},
+    {"id":"host-sleeve","origin":"synthetic","recipe":"sleeve.mjs","source":"paper-host.png"}
+  ]
+}

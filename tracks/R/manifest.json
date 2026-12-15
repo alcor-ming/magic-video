@@ -1,0 +1,110 @@
+{
+  "pack": "public-r",
+  "rules": {
+    "boundaries": [
+      {
+        "id": "distribution",
+        "allow": [
+          "public"
+        ],
+        "deny": [
+          "overlay",
+          "work"
+        ]
+      },
+      {
+        "id": "delivery.manual",
+        "required": true
+      }
+    ],
+    "defaults": [
+      {
+        "id": "language",
+        "type": "str",
+        "value": "zh",
+        "enum": [
+          "zh",
+          "en"
+        ],
+        "overridable": true
+      },
+      {
+        "id": "preview.scale",
+        "type": "int",
+        "value": 100,
+        "min": 25,
+        "max": 100,
+        "overridable": true
+      },
+      {
+        "id": "offline",
+        "type": "bool",
+        "value": true,
+        "overridable": false
+      }
+    ],
+    "slots": [
+      {
+        "id": "set.backdrop",
+        "interface": "backdrop",
+        "majors": [
+          1,
+          1
+        ],
+        "open": true,
+        "requires": [
+          "stage"
+        ],
+        "binding": {
+          "id": "standard",
+          "interface": "backdrop",
+          "major": 1,
+          "provides": [
+            "stage"
+          ],
+          "asset": "asset://public/stage/terrace"
+        }
+      }
+    ],
+    "sections": [
+      {
+        "id": "review",
+        "scene": "delivery",
+        "text": "正式交付前由人工核准。"
+      }
+    ]
+  },
+  "records": [
+    {
+      "path": "frame.mjs",
+      "uri": "asset://public/runtime/frame",
+      "domain": "public",
+      "pack_id": "public-r",
+      "version": "1",
+      "sha256": "173805f435ebb5ea0920403584b668f9c2ff0df1dff640018caf136dcceaceaa",
+      "size": 20173,
+      "kind": "mjs",
+      "source": "web/stage3d-core/evaluate/frame.mjs",
+      "author": "Magic Video contributors",
+      "license": "Apache-2.0",
+      "owner": "Magic Video contributors",
+      "allowedPurposes": [
+        "preview",
+        "final-render",
+        "public-pack-distribute"
+      ]
+    }
+  ],
+  "approvals": [],
+  "provides": {
+    "protocol": "magic/v1",
+    "show": "Show/v1",
+    "stage": "FrameState/v1",
+    "three": "0.187.0",
+    "capabilities": [
+      "stage",
+      "page",
+      "portrait"
+    ]
+  }
+}

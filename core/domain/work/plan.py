@@ -1,0 +1,493 @@
+import base64
+from dataclasses import fields
+from fractions import Fraction
+from importlib import import_module
+from math import ceil, tau
+from types import MappingProxyType
+
+from contracts.assets.model import ResolvedAsset
+from contracts.generation.canonical import plain, require, strict_json
+from contracts.generation.view import WorkPin
+from contracts.work.model import FormalSnapshot, alignment_track, encode, envelope
+from core.domain.timeline.compiler import compile_show
+from core.domain.timeline.pages import bind_pages
+from core.store.catalog.resolver import Catalog, resolve_closure
+
+
+def context(store, variant, catalog):
+    assets, content, auth = dict(catalog.assets), dict(catalog.content), set(catalog.authorization)
+    for uri, record in variant["media"].items():
+        asset = ResolvedAsset(**record)
+        require(asset.domain == "work" and uri == asset.uri and asset.pack_id == store.work
+                and asset.allowedPurposes == ("preview", "final-render"), "invalid-work-asset")
+        assets[uri] = asset
+        content[uri] = store.get(asset.sha256)
+        auth.update((catalog.generation_id, catalog.policy_version, "work", uri, p) for p in asset.allowedPurposes)
+    return Catalog(catalog.generation_id, catalog.policy_version, MappingProxyType(assets),
+                   MappingProxyType(content), frozenset(auth))
+
+
+# Partial bundles may override the public example within its own kind only.
+BUILTINS = dict(stages={"window-theatre"}, actors={"paper-host"}, props={"red-lantern"},
+                pages={"lantern-cutaway"}, speakers={"mei", "lin"},
+                texts={"opening", "stageLabel", "lineOne", "lineTwo", "lineThree", "lineFour"})
+
+
+def check_bindings(spec, plan):
+    inputs = import_module("core.media.import.inputs")
+    config = spec.get("stages", {}).get(plan["stage"]["stageId"], {})
+    bind_pages(spec, plan, inputs.valid)
+    custom = bool(config)
+    selected = {node["asset"] for node in plan["stage"]["nodes"]}
+    for key, asset in plan["assets"].items():
+        section = "speakers" if asset["kind"] == "portrait" else asset["kind"] + "s"
+        at = f"$.{section}.{key}"
+        inputs.handle(key, at)
+        required = custom and section in ("actors", "props") and (config["type"] != "paper-stage" or key in selected)
+        item = spec.get(section, {}).get(key)
+        inputs.valid(item is not None or not required and key in BUILTINS[section], at)
+        if required and section == "actors":
+            inputs.valid("faceBox" in item, at + ".faceBox")
+            if "speakerId" in item:
+                inputs.valid(item["speakerId"] in plan["speakers"], at + ".speakerId")
+    for key in plan["speakers"]:
+        at = "$.speakers." + key
+        inputs.handle(key, at)
+        speaker = spec.get("speakers", {}).get(key, {})
+        inputs.valid(key in BUILTINS["speakers"] or "displayName" in speaker or "name" in speaker, at + ".displayName")
+    nodes = {node["id"]: plan["assets"][node["asset"]]["kind"] for node in plan["stage"]["nodes"]}
+    scenery = {row["id"] for group in ("layers", "receivers") for row in config.get(group, [])
+               if config.get("type") == "paper-stage"}
+    for i, rule in enumerate(spec.get("allowedOcclusions", [])):
+        at = f"$.allowedOcclusions[{i}]"
+        inputs.valid(nodes.get(rule["target"]) == "actor", at + ".target")
+        inputs.valid(rule["occluder"] in nodes or rule["occluder"] in scenery or
+                     rule["occluder"] in ("brand", "hook", "label", "subtitle"), at + ".occluder")
+
+
+def load_resources(store, variant, catalog, plan=None):
+    spec = strict_json(store.get(variant["inputs"]["resources"]))
+    media = import_module("core.media.import.inputs")
+    uris = media.resources(spec)
+    if plan is not None:
+        check_bindings(spec, plan)
+    if catalog is not None:
+        for uri, path in uris.items():
+            require(uri in catalog.assets, "missing-asset", path)
+        media.validate_fonts(spec, catalog)
+    for speaker in spec.get("speakers", {}).values():
+        speaker.pop("voiceProfile", None)
+    return spec, uris
+
+
+def stage_bundle(store, variant, generation, purpose="preview"):
+    if "resources" not in variant["inputs"]:
+        return None
+    catalog = context(store, variant, generation.catalog)
+    resources, uris = load_resources(store, variant, catalog)
+    closure = resolve_closure(uris, catalog, purpose)
+    assets = {uri: dict(kind=catalog.assets[uri].kind,
+                        base64=base64.b64encode(catalog.content[uri]).decode("ascii")) for uri in closure}
+    return dict(schema="StageBundle/v1", resources=resources, assets=assets)
+
+
+def references(view, variant, store=None, catalog=None, plan=None, *, loaded=None):
+    uris = set(variant["references"])
+    if store is not None and "resources" in variant["inputs"]:
+        uris.update((loaded or load_resources(store, variant, catalog, plan))[1])
+    pending, seen = list(variant["slots"]), set()
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        slot = view.rules.slots.get(key)
+        require(slot and "binding" in slot, "missing-slot", key)
+        if "asset" in slot["binding"]:
+            uris.add(slot["binding"]["asset"])
+        pending.extend(slot["binding"].get("depends", ()))
+    return uris
+
+
+def dependencies(view, variant, catalog, purpose="preview", *, store=None, plan=None, loaded=None):
+    return resolve_closure(references(view, variant, store, catalog, plan, loaded=loaded), catalog, purpose)
+
+
+def compile_revision(store, variant, view, catalog, purpose="preview"):
+    inputs = variant["inputs"]
+    require("audio" in inputs and "show" in inputs, "missing-input")
+    require("alignment" in variant["derived"], "realign-required")
+    table = strict_json(store.get(variant["derived"]["alignment"]))
+    media = import_module("core.media.import.inputs")
+    master = media.audio(store.get(inputs["audio"]))
+    track = media.audio(store.get(inputs["voice"])) if "voice" in inputs else master
+    require(master == variant["master"] and track == alignment_track(variant)
+            and all(table[k] == track[k] for k in ("audioId", "samples", "sampleRate")), "realign-required")
+    require(all(master[k] == track[k] for k in ("sampleRate", "samples")), "voice-master-mismatch")
+    for name, key in inputs.items():
+        if name not in ("audio", "voice", "show", "resources", "envelope"):
+            store.get(key)
+    plan, report = compile_show(store.get(inputs["show"]).decode("utf-8-sig"), table, track["audioId"])
+    if "envelope" in inputs:
+        values = envelope(store.get(inputs["envelope"]), track)
+        plan = dict(plan, voiceEnvelope=dict(sampleRate=track["sampleRate"], stepSamples=values["stepSamples"],
+                                             rms=values["rms"]))
+    canvas = variant["canvas"]
+    fps = plan["fps"]
+    require(all(plan[k] == canvas[k] for k in ("width", "height")) and
+            (fps["p"], fps["q"]) == tuple(canvas["fps"]), "canvas-mismatch")
+    catalog = context(store, variant, catalog)
+    loaded = None
+    require("resources" in inputs or not plan.get("shellRuns"), "invalid-resources", "$.shells")
+    require("resources" in inputs or not any("carrier" in e.get("via", {}) for e in plan["edit"]),
+            "invalid-resources", "$.props")
+    if "resources" in inputs:
+        loaded = load_resources(store, variant, catalog, plan)
+        plan = bind_paper(loaded[0], plan, table, catalog)
+    closure = dependencies(view, variant, catalog, purpose, store=store, plan=plan, loaded=loaded)
+    return plain(plan), report, dict(closure)
+
+
+def formal(store, name, generation, purpose="preview", *, expected_rev=None):
+    rev, key, variants = store.load()
+    require(expected_rev is None or expected_rev == rev, "cas-conflict")
+    require(name in variants, "unknown-variant")
+    catalog, view = generation.catalog, generation.view
+    require(catalog.generation_id == view.generation_id and catalog.policy_version == view.policy_version
+            and catalog.assets == view.assets, "catalog-mismatch")
+    variant = variants[name]
+    pin = WorkPin(**variant["pin"])
+    pin.validate(generation.view, store.work, name)
+    plan, report, closure = compile_revision(store, variant, generation.view, generation.catalog, purpose)
+    return FormalSnapshot(rev, key, plain(pin), plan, closure), report
+
+
+FORMAL_FIELDS = frozenset(field.name for field in fields(FormalSnapshot))
+
+
+def validate_formal_snapshot(store, name, generation, payload):
+    require(isinstance(payload, (dict, FormalSnapshot)), "uncommitted-snapshot")
+    envelope = plain(payload)
+    require(envelope.keys() == FORMAL_FIELDS and envelope["schema"] == "FormalSnapshot/v1", "uncommitted-snapshot")
+    # Plan keys include user IDs. Verify the full plan against the committed compilation below.
+    expected, _ = formal(store, name, generation, "final-render")
+    require(encode(payload) == encode(expected), "uncommitted-snapshot")
+    return expected
+
+
+def assert_delivery_eligible(store, name, generation, payload, *, action):
+    require(action in ("accept", "render"), "invalid-action")
+    return validate_formal_snapshot(store, name, generation, payload)
+
+
+def intersects(a, b):
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def seed(node, channel):
+    x = 71
+    for byte in (channel + ":" + node).encode():
+        x = (1664525*x + 1013904223 + byte) % 2**32
+    return x / 2**32
+
+
+def blinks(node, fps, frames, turns):
+    length = round(.22*fps)
+    if length < 3:
+        return []
+    edge = max(1, round(length/4))
+    start, result = 0, []
+    while start + ceil(2.2*fps) + length <= frames:
+        lo, hi = start + ceil(2.2*fps), start + int(4.6*fps)
+        ideal = round(lo + (hi-lo)*seed(node, "blink" + str(start)))
+        candidates = (r for t in turns for r in [t["span"][1]] if lo <= r <= hi)
+        start = min(candidates, key=lambda x: abs(x-ideal), default=ideal)
+        if start + length > frames:
+            break
+        for a, b, level in [(0, edge, 1), (edge, length-edge, 2), (length-edge, length, 1)]:
+            result.append(dict(span=[start+a, start+b], level=level))
+    return result
+
+
+def performance(plan, table, cast, light):
+    valid = import_module("core.media.import.inputs").valid
+    p, q = plan["fps"]["p"], plan["fps"]["q"]
+    rate = table["sampleRate"]
+    env = plan.get("voiceEnvelope")
+    def quantize(s):
+        return -(-s*p // (rate*q))
+    cursor, turns, values = 0, [], []
+    for i, cue in sorted(enumerate(table["cues"]), key=lambda pair: pair[1]["start"]):
+        at = f"$.cues[{i}]"
+        speaker = cue["speaker"]
+        valid(speaker in plan["speakers"], at + ".speaker")
+        valid(cue["start"] >= cursor, at + ".start")
+        cursor = cue["end"]
+        span = [quantize(cue[k]) for k in ("start", "end")]
+        if span[0] == span[1]:
+            continue
+        turns.append(dict(speakerId=speaker, span=span))
+        node = cast.get(speaker)
+        on_stage = any(e["primarySurface"]["kind"] == "Stage" and intersects(e["span"], span)
+                       for e in plan["edit"])
+        valid(node or not on_stage, at + ".speaker")
+        if not node:
+            continue
+        valid(env, "$.voiceEnvelope")
+        step, rms = env["stepSamples"], env["rms"]
+        support = []
+        for char in cue.get("chars", [cue]):
+            if not char.get("aligned", True):
+                continue
+            if support and char["start"] == support[-1][1]:
+                support[-1][1] = char["end"]
+            else:
+                support.append([char["start"], char["end"]])
+        for left, right in support:
+            def neighbour(j):
+                return rms[j] if 0 <= j < len(rms) and left <= j*step < right and rms[j] >= 256 else 0
+            gate_end = 0
+            for n in range(quantize(left), quantize(right)):
+                j = n*q*rate // p // step
+                if rms[j] >= 256:
+                    value = (neighbour(j-1) + 2*rms[j] + neighbour(j+1))/4
+                    if j >= gate_end:
+                        first, gate_end = j, j+1
+                        while first*step > left and rms[first-1] >= 256:
+                            first -= 1
+                        while gate_end*step < right and rms[gate_end] >= 256:
+                            gate_end += 1
+                    values.append((n, node, value, max(left, first*step), min(right, gate_end*step)))
+    thresholds = {}
+    for name in cast.values():
+        samples = sorted(v for _, actor, v, *_ in values if actor == name)
+        if samples:
+            lo, hi = (samples[ceil(len(samples)*k/100)-1] for k in (35, 85))
+            thresholds[name] = (lo, hi) if hi-lo >= 128 else (1024, 4096)
+    voiced, targets = [], {}
+    last_end = 0
+    for n, node, value, start, end in values:
+        lo, hi = thresholds[node]
+        mouth = int(value >= lo) + int(value >= hi)
+        if not voiced or voiced[-1]["node"] != node or voiced[-1]["span"][1] != n:
+            if voiced and (start-last_end)*100 >= 35*rate:
+                targets[voiced[-1]["span"][1]] = {}
+            targets[n] = {node: 1}
+        if voiced and voiced[-1]["node"] == node and voiced[-1]["mouth"] == mouth and voiced[-1]["span"][1] == n:
+            voiced[-1]["span"][1] += 1
+        else:
+            voiced.append(dict(node=node, mouth=mouth, span=[n, n+1]))
+        last_end = end
+    if voiced:
+        targets[voiced[-1]["span"][1]] = {}
+    duration = ceil(Fraction(str(light.get("handoff", .2)))*p/q)
+    keys = []
+    if light.get("enabled", True):
+        for n, target in targets.items():
+            source = target if n == 0 else {}
+            if keys:
+                prev = keys[-1]
+                if target == prev["to"]:
+                    continue
+                u = min(1, (n-prev["frame"])/duration)
+                s = u*u*(3-2*u)
+                for actor in cast.values():
+                    weight = (1-s)*prev["from"].get(actor, 0) + s*prev["to"].get(actor, 0)
+                    if weight:
+                        source[actor] = weight
+            keys.append({"frame": n, "from": source, "to": target, "duration": duration})
+    return turns, voiced, keys
+
+
+def bind_paper(spec, plan, table, catalog=None):
+    media = import_module("core.media.import.inputs")
+    valid = media.valid
+    stage, frames = plan["stage"], plan["frames"]
+    config = spec.get("stages", {}).get(stage["stageId"], {})
+    boards = {}
+    for node in stage["nodes"]:
+        if plan["assets"][node["asset"]]["kind"] != "prop":
+            continue
+        art = spec.get("props", {}).get(node["asset"], {})
+        if art.get("type") == "hinged-board":
+            media.hinged_board(art, "$.props."+node["asset"])
+            valid(config, "$.stage.set")
+            boards[node["id"]] = {k: v for k, v in art.items() if k not in ("textures", "receiver")}
+    for i, edit in enumerate(plan["edit"]):
+        via = edit.get("via", {})
+        if via.get("kind") == "portal":
+            name, surface = via["carrier"].split(".")
+            rect = boards.get(name, {}).get("surfaces", {}).get(surface)
+            at = f"$.edit[{i}].via.carrier"
+            valid(rect, at)
+            w, h = rect["size"]
+            valid(abs(w/h-plan["width"]/plan["height"]) < 1e-6, at+".aspect")
+    if boards:
+        stage = dict(stage, boards=boards)
+        plan = dict(plan, stage=stage)
+    if config.get("type") != "paper-stage":
+        if plan.get("shellRuns"):
+            return bind_shell_cast(spec, plan, table)
+        return plan
+    root = "$.stages." + stage["stageId"]
+    actors, props, cast, arts, anchors = {}, set(), {}, {}, set()
+    receivers = {r["id"] for r in config["receivers"]}
+    ids = receivers | {l["id"] for l in config["layers"]}
+    fps = plan["fps"]["p"]/plan["fps"]["q"]
+
+    def images(item, at):
+        if catalog:
+            uris = {}
+            media.inspect_tree(item, at, uris)
+            for uri, path in uris.items():
+                require(catalog.assets[uri].kind in ("png", "image", "image/png"), "kind-mismatch", path)
+
+    images(config, root)
+    for i, node in enumerate(stage["nodes"]):
+        name, key = node["id"], node["asset"]
+        here = f"$.stage.nodes[{i}]"
+        media.handle(name, here + ".id")
+        valid(name not in ids, here + ".id")
+        actor = plan["assets"][key]["kind"] == "actor"
+        section = "actors" if actor else "props"
+        at = f"$.{section}.{key}"
+        art = spec.get(section, {}).get(key)
+        valid(art, at)
+        if name not in boards:
+            media.paper_art(art, at, actor)
+        images(art, at)
+        if "receiver" in art:
+            valid(art["receiver"] in receivers, at + ".receiver")
+        if not actor:
+            valid("parent" not in node or node["parent"] in anchors, here + ".parent")
+            props.add(name)
+        else:
+            speaker = art.get("speakerId")
+            if speaker:
+                valid(speaker in plan["speakers"] and speaker not in cast, at + ".speakerId")
+                cast[speaker] = name
+            actors[name] = dict(speakerId=speaker, phase=[tau*seed(name, str(j)) for j in range(4)],
+                                fb=.22+.06*seed(name, "fb"), ft=.5+.3*seed(name, "ft"), beats=[])
+        arts[name] = art, at
+        for pose, path in [(art, at), *media.rows(art, "states", at)]:
+            if "span" in pose:
+                valid(pose["span"][1] <= frames, path + ".span")
+            if "joint" in pose:
+                channel = pose["joint"]["channel"]
+                valid(channel in node["pivots"] and channel not in ("flipY", "popUp", "move", "eyes", "glow"),
+                      path + ".joint.channel")
+        for pivot, offset in node["pivots"].items():
+            ref = name + "." + pivot
+            if pivot in ("flipY", "popUp"):
+                valid(not any(offset), here + ".pivots." + pivot)
+                if ref in stage["actions"]:
+                    x, y, z = stage["actions"][ref]["delta"]
+                    valid((not x and abs(y) == 180 and not z) if pivot == "flipY" else
+                          (0 < x <= 90 and not y and not z), "$.stage.actions." + ref + ".delta")
+            elif pivot not in ("move", "glow"):
+                anchors.add(ref)
+    valid(actors, "$.stage.nodes")
+    for i, key in enumerate(plan["camera"]):
+        valid(key["aim"] in anchors, f"$.camera[{i}].aim")
+    if "lamp" in config:
+        lamp = config["lamp"]
+        valid(lamp["wick"] in anchors, root + ".lamp.wick")
+        valid(lamp["glow"] == lamp["wick"].split(".")[0]+".glow" and lamp["glow"] in stage["actions"],
+              root + ".lamp.glow")
+    shots = config.get("shots", [])
+    if "shots" in config:
+        valid(len(shots) == len(plan["camera"]) and shots[0]["frame"] == 0, root + ".shots")
+    for i, shot in enumerate(shots):
+        at = f"{root}.shots[{i}]"
+        frame = shot["frame"]
+        mapped = frame - sum(max(0, min(frame, b)-a) for a, b in stage.get("hold", ()))
+        valid(mapped == plan["camera"][i]["frame"] and not any(a < frame < b for a, b in stage.get("hold", ())),
+              at + ".frame")
+        valid(shot["lead"] in actors, at + ".lead")
+        if "partner" in shot:
+            valid(shot["partner"] in actors and shot["partner"] != shot["lead"], at + ".partner")
+        if "prop" in shot:
+            valid(shot["prop"] in props, at + ".prop")
+        if "focus" in shot:
+            valid(shot["focus"] in anchors, at + ".focus")
+    for rule, at in media.rows(spec, "allowedOcclusions", "$"):
+        valid(rule["span"][1] <= frames, at + ".span")
+    turns, voiced, keys = performance(plan, table, cast, config.get("speakerLight", {}))
+    for name, actor in actors.items():
+        art, at = arts[name]
+        states = art.get("states", [])
+        actor["poses"] = []
+        for pose in [art, *states]:
+            rig = pose.get("faceRig", {})
+            joint = pose.get("joint")
+            if joint:
+                scale = pose["height"]/(pose["visibleBounds"][3]-pose["visibleBounds"][1])
+                pivot = next(n for n in stage["nodes"] if n["id"] == name)["pivots"][joint["channel"]]
+                x, y = joint["pivot"]
+                l, t, r, b = joint["bounds"]
+                left, right = sorted((pivot[0]+(u-x)*scale*(-1 if art.get("flipX") else 1) for u in (l, r)))
+                joint = dict(channel=joint["channel"], scale=scale, pivot=list(pivot[:2]),
+                             bounds=[left, pivot[1]+(y-t)*scale, right, pivot[1]+(y-b)*scale])
+            actor["poses"].append(dict(height=pose["height"], span=pose.get("span"), blink="blink" in rig,
+                                       joint=joint, flipX=art.get("flipX", False),
+                                       expressionBlinks=[k for k, v in rig.get("expressions", {}).items() if "blink" in v]))
+        actor["blinks"] = blinks(name, fps, frames, turns)
+        for turn in turns:
+            if actor["speakerId"] != turn["speakerId"]:
+                continue
+            a, b = turn["span"]
+            covered = 0
+            for j, pose in enumerate(states):
+                left, right = pose["span"]
+                if intersects([a, b], pose["span"]):
+                    valid("mouth" in pose.get("faceRig", {}), f"{at}.states[{j}].faceRig.mouth")
+                    covered += min(right, b)-max(left, a)
+            if covered < b-a:
+                valid("mouth" in art.get("faceRig", {}), at + ".faceRig.mouth")
+    for group in ("beats", "nonFrontal"):
+        seen = {}
+        for event, at in media.rows(config, group, root):
+            name, span = event["node"], event["span"]
+            valid(name in actors, at + ".node")
+            prior = seen.setdefault(name, [])
+            valid(span[1] <= frames and not any(intersects(span, x) for x in prior), at + ".span")
+            prior.append(span)
+            speaking = any(t["speakerId"] == actors[name]["speakerId"] and intersects(t["span"], span)
+                           for t in turns)
+            if group == "beats":
+                art = arts[name][0]
+                pose = art
+                for alt in art.get("states", []):
+                    if intersects(span, alt["span"]):
+                        valid(alt["span"][0] <= span[0] and span[1] <= alt["span"][1], at + ".span")
+                        pose = alt
+                expr = pose.get("faceRig", {}).get("expressions", {}).get(event["expression"])
+                valid(expr and (not speaking or "mouth" in expr), at + ".expression")
+                actors[name]["beats"].append(dict(event, mixFrames=event.get("mixFrames", 4)))
+            else:
+                valid(not speaking and any(name+"."+k in stage["actions"] for k in ("flipY", "popUp")), at + ".node")
+                if not shots:
+                    valid(name != next(iter(actors)) or span[0] >= ceil(2*fps), at + ".span")
+                for j, shot in enumerate(shots):
+                    end = shots[j+1]["frame"] if j+1 < len(shots) else frames
+                    if intersects(span, [shot["frame"], end]):
+                        valid(shot["preset"] != "full" and name not in (shot["lead"], shot.get("partner")), at + ".span")
+    shots = [dict(s, frame=plan["camera"][i]["frame"]) for i, s in enumerate(shots)]
+    paper = dict(version=1, shots=shots, actors=actors, turns=turns, voiced=voiced, lightKeys=keys,
+                 nonFrontal=config.get("nonFrontal", []))
+    return dict(plan, stage=dict(stage, type="paper-stage", paper=paper))
+
+
+def bind_shell_cast(spec, plan, table):
+    cast = {run["speakerId"] for run in plan["shellRuns"]}
+    if "voiceEnvelope" in plan:
+        turns, voiced, _ = performance(plan, table, {k: k for k in plan["speakers"]}, {"enabled": False})
+    else:
+        turns, voiced = plan["captions"], []
+    actors = {}
+    for who in sorted(cast):
+        art = spec["actors"][spec["speakers"][who]["actorRef"]]
+        fps = plan["fps"]["p"]/plan["fps"]["q"]
+        actors[who] = dict(beats=[], blinks=blinks(who, fps, plan["frames"], turns),
+                           poses=[dict(blink="blink" in art.get("faceRig", {}))])
+    return dict(plan, shellCast=dict(actors=actors, voiced=voiced))

@@ -1,0 +1,384 @@
+import * as THREE from 'three'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { resources } from '../../packs/public/examples/lantern-contract/resources.mjs'
+import { createContext } from '../stage3d-core/contract/context.mjs'
+import { evaluateFrame, globalFrame, checkComposition, shellRects, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
+import { createLayeredStage } from '../stage3d-core/world/layered-stage.mjs'
+import { createPaperStage } from '../stage3d-core/world/paper-stage.mjs'
+import { preparePaper } from '../stage3d-core/compile/prepare.mjs'
+import { decodePaperPNG, pngInfo } from '../stage3d-core/compile/png.mjs'
+import { maskPlane } from '../stage3d-core/compile/mask.mjs'
+import { diagnosticIndex } from '../stage3d-core/inspect/channels.mjs'
+import { inspectContext } from './gpu.mjs'
+import { createPage, surfacePool } from '../stage3d-core/pages/page.mjs'
+import { calibrationPage } from '../stage3d-core/render/grid.mjs'
+import { pagePass } from '../stage3d-core/render/page-pass.mjs'
+import { portraitSources, shellAtlas } from '../stage3d-core/render/shell.mjs'
+import { layers, stampWorld } from './layers.mjs'
+import { installSync } from './sync.mjs'
+
+function freeze(value) {
+  if (value && typeof value === 'object') {
+    Object.values(value).forEach(freeze)
+    Object.freeze(value)
+  }
+  return value
+}
+
+function fence(gl) {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+  gl.flush()
+  const until = performance.now() + 4000
+  return new Promise((resolve, reject) => {
+    function poll() {
+      const status = gl.clientWaitSync(sync, 0, 0)
+      if (status === gl.TIMEOUT_EXPIRED && performance.now() < until) return setTimeout(poll, 1)
+      gl.deleteSync(sync)
+      if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) resolve()
+      else reject(Error('GPU fence failed or timed out'))
+    }
+    poll()
+  })
+}
+
+const sections = { shell:'shells', font: 'fonts', text: 'texts', portrait: 'speakers', actor: 'actors', prop: 'props', stage: 'stages', page: 'pages' }
+
+function handle(id, section) {
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id) || id === 'prototype' || Object.hasOwn(Object.prototype, id)) {
+    throw Error(`invalid handle $.${section}.${id}`)
+  }
+}
+
+// Adapt the trusted flat example once. User keys never enter a shared namespace.
+function bindingsFor(spec = {}) {
+  const bindings = Object.fromEntries(Object.values(sections).map(key => [key, Object.create(null)]))
+  for (const [id, item] of Object.entries(resources)) {
+    const section = typeof item === 'function' ? 'stages' : item.evaluate ? 'pages' :
+      item === 'actor' ? 'actors' : item === 'prop' ? 'props' : typeof item === 'string' ? 'texts' : 'speakers'
+    bindings[section][id] = item
+  }
+  for (const [section, entries] of Object.entries(spec)) {
+    if (['schema', 'brand', 'allowedOcclusions'].includes(section)) continue
+    if (!Object.hasOwn(bindings, section) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+      throw Error(`invalid $.${section}`)
+    }
+    for (const [id, item] of Object.entries(entries)) {
+      handle(id, section)
+      if (section === 'texts' ? typeof item !== 'string' : !item || typeof item !== 'object' || Array.isArray(item)) {
+        throw Error(`invalid $.${section}.${id}`)
+      }
+      if (section === 'speakers') {
+        const { displayName, name, background, accent, actorRef, portraitCrop } = item
+        bindings.speakers[id] = { displayName: displayName ?? name ?? bindings.speakers[id]?.name, background, accent, actorRef, portraitCrop }
+      } else bindings[section][id] = item
+    }
+  }
+  if (spec.brand) {
+    const { text, textRef, dots } = spec.brand
+    const title = textRef ? bindings.texts[textRef] : text
+    if (Boolean(text) === Boolean(textRef) || typeof title !== 'string' || !title.trim() ||
+        !Array.isArray(dots) || dots.length !== 2 || !dots.every(c => CSS.supports('color', c))) {
+      throw Error('invalid $.brand')
+    }
+    bindings.brand = { text: title, dots }
+  }
+  return bindings
+}
+
+async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspection, packet) {
+  const { resources: spec, assets } = bundle
+  if (spec.schema !== 'ShowResources/v1') throw Error('expected ShowResources/v1')
+  const { actors, props } = bindings
+  const selected = spec.stages?.[plan.stage.stageId]
+  const paper = selected?.type === 'paper-stage'
+  const masks = new Map()
+  if (paper !== (plan.stage.type === 'paper-stage')) throw Error('paper-plan-required')
+  for (const [id, stage] of Object.entries(spec.stages ?? {})) {
+    if (stage.type === 'paper-stage') {
+      if (id === plan.stage.stageId) {
+        const prepared = await preparePaper(THREE,plan,bundle,{packet})
+        bindings.stages[id] = context => createPaperStage(context,stage,spec,plan,prepared,mode,inspection)
+      }
+      continue
+    }
+    if (stage.type !== 'layered-stage') throw Error(`unsupported stage ${id}`)
+    bindings.stages[id] = context => createLayeredStage(context, stage, actors, props, bitmaps, plan, masks)
+  }
+  for (const {shell} of plan.edit) {
+    if (!shell) continue
+    const theme = bindings.shells[shell.shellRef]
+    if (!theme || !bindings.texts[theme.brandTextRef] || theme.dots?.length!==2 ||
+        bindings.brand && bindings.brand.text!==bindings.texts[theme.brandTextRef]) throw Error('invalid shell brand')
+    bindings.brand = {text:bindings.texts[theme.brandTextRef],dots:theme.dots,anchor:theme.anchor ?? [100,56]}
+  }
+  const sources = new Map()
+  const portraits = new Set(Object.values(spec.speakers ?? {}).flatMap(s=>[s.portrait,s.iconUri]))
+  for (const uri of portraitSources(plan,spec)) portraits.add(uri)
+  const maskSpecs = paper || !selected ? [] : [...selected.layers,...plan.stage.nodes.flatMap(node=>{
+    const art = (plan.assets[node.asset].kind==='prop' ? props : actors)[node.asset]
+    return [art,...(art?.states ?? [])]
+  })]
+  for (const [uri, { kind, base64 }] of Object.entries(assets)) {
+    if (!/^(?:image|(?:image\/)?(?:png|jpe?g))$/i.test(kind)) continue
+    if (paper && !portraits.has(uri)) continue
+    const bytes = Uint8Array.fromBase64(base64)
+    const type = bytes[0] === 137 ? 'image/png' : 'image/jpeg'
+    const bitmap = await createImageBitmap(new Blob([bytes], { type }), { premultiplyAlpha: 'premultiply' })
+    bitmaps.set(uri, bitmap)
+    let decoded
+    for (const row of maskSpecs) {
+      if (row?.maskUri !== uri) continue
+      const key = uri + ':' + (row.maskChannel ?? 'auto')
+      if (masks.has(key)) continue
+      if (!decoded) {
+        const info = type === 'image/png' && pngInfo(bytes)
+        if (info.depth === 8 && !bytes[28]) decoded = await decodePaperPNG(bytes)
+        else {
+          const { width,height } = bitmap
+          const probe = new OffscreenCanvas(width,height).getContext('2d')
+          probe.drawImage(bitmap,0,0)
+          decoded = {width,height,rgba:probe.getImageData(0,0,width,height).data}
+        }
+      }
+      masks.set(key,maskPlane(decoded,row.maskChannel))
+    }
+    sources.set(uri, `data:${type};base64,${base64}`)
+  }
+  for (const [id, speaker] of Object.entries(spec.speakers ?? {})) {
+    for (const role of ['portrait', 'iconUri']) {
+      const uri = speaker[role] ?? speaker[role === 'portrait' ? 'iconUri' : 'portrait']
+      if (!uri) continue
+      if (!bitmaps.has(uri)) throw Error(`missing portrait ${uri}`)
+      const image = new Image()
+      image.src = sources.get(uri)
+      await image.decode()
+      image.alt = ''
+      icons.set(id + '.' + role, image)
+    }
+  }
+}
+
+async function preloadFonts(root, fonts, assets, loaded) {
+  for (const [id, { uri, family, weight = 400, style = 'normal' }] of Object.entries(fonts)) {
+    const asset = assets[uri]
+    if (asset?.kind !== 'font' || typeof family !== 'string' || !/^[\p{L}\p{N}_ -]{1,128}$/u.test(family)) {
+      throw Error(`invalid font $.fonts.${id}`)
+    }
+    const bytes = Uint8Array.fromBase64(asset.base64)
+    const face = new FontFace(family, bytes, { weight: String(weight), style })
+    await face.load()
+    document.fonts.add(face)
+    loaded.push(face)
+  }
+  if (loaded.length) {
+    root.style.fontFamily = [...new Set(loaded.map(face => JSON.stringify(face.family)))].join(', ')
+    root.style.fontSynthesis = 'none'
+    await document.fonts.ready
+  }
+}
+
+function subtitleBlockers(root,layout) {
+  for (const element of root.querySelectorAll('#caption .plate,#caption .paper-line')) {
+    if (element.closest('[aria-hidden="true"]') ||
+        !element.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
+    const {x,y,width,height} = element.getBoundingClientRect()
+    const pad = 8 + innerWidth*.005
+    layout.blockers.push({id:'subtitle',part:element.className,rect:[
+      (x-pad)*100/innerWidth,(y-pad)*100/innerHeight,(width+2*pad)*100/innerWidth,(height+2*pad)*100/innerHeight]})
+  }
+}
+
+function inspectOptions(options,enabled) {
+  const keys = Object.keys(options).filter(k=>k !== 'timeout' && k !== 'delay')
+  if (!keys.length) return
+  if (!enabled || keys.some(k=>!['inspect','calibration','lightScale','comparison'].includes(k))) {
+    throw Error('inspection not allowed')
+  }
+  if (('inspect' in options && !options.inspect) || ('comparison' in options && (!options.comparison ||
+      typeof options.comparison !== 'object' || Array.isArray(options.comparison)))) throw Error('invalid inspection')
+  diagnosticIndex(options)
+  if (('calibration' in options && typeof options.calibration !== 'boolean') ||
+      ('lightScale' in options && !(Number.isFinite(options.lightScale) && options.lightScale>=0 && options.lightScale<=1))) {
+    throw Error('invalid calibration')
+  }
+  for (const [key,value] of Object.entries(options.comparison ?? {})) {
+    if (key === 'radius' ? !(Number.isFinite(value) && value>=0 && value<=5) :
+      !['speakerLight','contacts','ambient','keyOnly','linear'].includes(key) || typeof value !== 'boolean') throw Error('invalid comparison')
+  }
+}
+
+window.mount = async function mount(plan, { diagnostics = false, reserved = [], opening = true, bundle,
+  preparedPaper, mode = 'final', inspection = false } = {}) {
+  const root = document.querySelector('main')
+  if (root.dataset.compositionId) throw Error('composition already mounted')
+  if (plan.schema !== 'ShowPlan/v1') throw Error('expected ShowPlan/v1')
+  freeze(plan)
+  const bindings = bindingsFor(bundle?.resources)
+  const bitmaps = new Map()
+  const icons = new Map()
+  const paper = plan.stage.type === 'paper-stage'
+  if (preparedPaper !== undefined && !paper) throw Error('unexpected preparedPaper')
+  if (!['final','preview'].includes(mode) || (paper && !bundle?.resources) ||
+      (inspection && (diagnostics || !paper || inspection !== true))) throw Error('invalid mount options')
+  const fonts = [], started = performance.now()
+  const instances = Object.create(null)
+  let pool, compositor, stage, canvas, lost = false, disposed = false
+  const onLoss = () => { lost = true }
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    canvas?.removeEventListener('webglcontextlost',onLoss)
+    for (const page of Object.values(instances)) page.dispose()
+    compositor?.dispose()
+    pool?.dispose()
+    stage?.dispose()
+    stage?.renderer.forceContextLoss()
+    for (const bitmap of bitmaps.values()) bitmap.close()
+    bitmaps.clear()
+    icons.clear()
+    for (const face of fonts) document.fonts.delete(face)
+  }
+  try {
+    if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons, mode, inspection, preparedPaper)
+    const preparedAt = performance.now()
+    for (const [name, asset] of Object.entries(plan.assets)) {
+      const section = sections[asset.kind]
+      handle(name, section)
+      if (!Object.hasOwn(bindings[section], name)) throw Error(`missing ${asset.kind} resource ${name}`)
+      if (asset.kind === 'page') bindings.pages[name] = { ...bindings.pages[name], inputs: { reserved } }
+    }
+    for (const id of Object.keys(plan.speakers)) {
+      handle(id, 'speakers')
+      const speaker = bindings.speakers[id]
+      if (!(speaker?.displayName ?? speaker?.name)) throw Error(`missing $.speakers.${id}.displayName`)
+    }
+    await preloadFonts(root, bindings.fonts, bundle?.assets, fonts)
+    freeze(bindings)
+    root.dataset.compositionId = plan.id
+    const { canvas:world, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
+    canvas = world
+    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true })
+    if (!gl) throw Error('WebGL2 unavailable for stage')
+    canvas.addEventListener('webglcontextlost',onLoss)
+    const gpu = inspectContext(gl)
+    const { context, verify } = createContext(THREE, RoundedBoxGeometry, gl)
+    stage = bindings.stages[plan.stage.stageId](context)
+    const identity = verify(stage)
+    const check = () => {
+      if (window.__deliveryMediaClean?.() === false) throw Error('page media prohibited')
+      if (lost || gl.isContextLost()) throw Error('stage context lost')
+      verify(stage)
+      if (document.querySelectorAll('canvas').length !== 1) throw Error('second canvas forbidden')
+    }
+    const family = getComputedStyle(root).fontFamily
+    const cards = {...bindings.pages,instances}
+    const atlas = plan.shellRuns && shellAtlas(THREE,plan,bindings,bitmaps,family)
+    compositor = pagePass(THREE,stage.renderer,plan.width,plan.height,atlas,
+      !bundle?.resources?.stages?.[plan.stage.stageId])
+    for (const [i,{primarySurface:source,shell,span,via}] of plan.edit.entries()) {
+      if (source.kind!=='Page') continue
+      const spec = bindings.pages[source.cardId]
+      const next=plan.edit[i+1]?.via
+      const texture=[via,next].some(t=>['portal','disc'].includes(t?.kind))
+      if (typeof spec.evaluate==='function' && !shell && !texture) continue
+      if (spec.type==='card-page' && [spec.background,...spec.cards.map(c=>c.accent)]
+        .some(c=>c!=null && !CSS.supports('color',c))) throw Error('invalid card color')
+      pool ??= surfacePool(THREE,plan.width,plan.height)
+      const inputs = freeze({family,shell,fonts:Object.keys(bindings.fonts),brand:bindings.brand,
+        reserved:[...reserved,subtitleRect,...(brandRect?[brandRect]:[]),...(shell?Object.values(shellRects):[])],
+        instanceId:source.instanceId,frames:plan.assets[source.cardId].frames,beats:plan.beats ?? [],
+        offset:source.sourceIn-source.inFrame})
+      const factory=spec.type==='calibration-grid' ? calibrationPage : createPage
+      const page = instances[source.instanceId] = factory(spec,inputs,pool)
+      await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d')},
+        [source.sourceIn-(via?.path?.prerollFrames ?? 0),source.sourceIn+span[1]-span[0]+(next?.path?.postrollFrames ?? 0)])
+    }
+    const sample = frame => evaluateFrame(plan, frame, cards, brandRect)
+    await document.fonts.ready
+    const warmup = new THREE.WebGLRenderTarget(32, 18)
+    try {
+      compositor.warmup(warmup,()=>{
+        if (paper) {
+          const state=sample(0)
+          for (const lighting of [[1,0,0],[0,1,0],[0,0,1]]) stage.render({...state,lighting},{warmup:true})
+        } else for (const key of plan.lighting) {
+          stage.render(sample(globalFrame(plan.stage,key.frame,plan.frames)),{warmup:true})
+        }
+      })
+      await fence(gl)
+    } finally { warmup.dispose() }
+    check()
+    let worldSubmissions=0, pagePasses=0, compositePasses=0
+    async function commit(frame,guard,options) {
+      const state=sample(frame)
+      guard()
+      inspectOptions(options,inspection && state.primarySurface.kind==='Stage')
+      let projection,verifiedPageBytes
+      const t=state.transition, world=state.primarySurface.kind==='Stage'
+      const faces=t?.faces ?? []
+      if (world && t?.carrier) faces.push(t)
+      if (!world && !t?.faces && state.page.texts) {
+        faces.push({source:state.primarySurface,localFrame:state.localFrame})
+      }
+      const leases=[]
+      try {
+        for (const [i,{source,localFrame,frame:n}] of faces.entries()) {
+          if (source.kind==='Stage') {
+            const still=sample(n)
+            delete still.transition
+            projection=compositor.world(()=>stage.render(still,options))
+            worldSubmissions++
+          } else {
+            const lease=instances[source.instanceId].textureFrame(localFrame)
+            leases.push(lease)
+            verifiedPageBytes=compositor.draw(lease,diagnostics,i)
+            pagePasses++
+          }
+        }
+        if (world && !t?.faces) {
+          projection=compositor.world(()=>stage.render(state,options))
+          worldSubmissions++
+        }
+        if (world || faces.length) await fence(gl)
+      } finally {
+        for (const lease of leases) lease.release()
+      }
+      guard()
+      return ()=>{
+        guard()
+        if (world || faces.length) {
+          compositor.present(state,projection?.screen,stage.mask)
+          if (faces.length) compositePasses++
+          if (diagnostics && world) stampWorld(gl,frame)
+          gl.finish()
+        }
+        const layout = compose(state)
+        if (paper && projection) subtitleBlockers(root,layout)
+        const projectionReport = checkComposition(plan, frame, { ...layout, ...projection },
+          bundle?.resources?.allowedOcclusions, opening)
+        if (inspection && diagnosticIndex(options)) {
+          const {width,height} = canvas
+          const rgba = new Uint8Array(width*height*4)
+          gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,rgba)
+          const stride = width*4, row = new Uint8Array(stride)
+          for (let y=0; y<Math.floor(height/2); y++) {
+            const a = y*stride, b = (height-1-y)*stride
+            row.set(rgba.subarray(a,a+stride))
+            rgba.copyWithin(a,b,b+stride)
+            rgba.set(row,b)
+          }
+          projection.rgba = rgba.toBase64()
+        }
+        return { ...state, projection, projectionReport, layout, worldSubmissions, pagePasses, compositePasses, verifiedPageBytes, ...(paper && {losses:Number(lost)}) }
+      }
+    }
+    window.bridge = installSync(root, plan, commit, check, dispose, diagnostics)
+    return { gpu, identity, width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+      ...(paper && {paperEvidence:{...stage.evidence,prepareMs:preparedAt-started,warmupMs:performance.now()-preparedAt}}) }
+  } catch (error) {
+    dispose()
+    delete root.dataset.compositionId
+    root.replaceChildren()
+    throw error
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "interruption": {"speaker": "lin"},
+  "absent": {"portrait": null},
+  "wrong": {"portrait": {"speakerId": "lin", "assetHandle": "lin", "identifiesSpeaker": true}},
+  "decoration": {"portrait": {"speakerId": "mei", "assetHandle": "mei", "identifiesSpeaker": false}},
+  "move": {"reserved": [[76, 5, 20, 21]]},
+  "blocked": {"reserved": [[76, 5, 20, 21], [5, 5, 20, 21]]},
+  "second": {"entry": {"span": [300, 330], "primarySurface": {"kind": "Page", "instanceId": "again", "cardId": "lantern-cutaway", "inFrame": 300, "sourceIn": 7}}}
+}

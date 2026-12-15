@@ -1,0 +1,17 @@
+schema: Show/v1
+id: study
+canvas: {width: 1920, height: 1080, fps: 30, frames: 1}
+assets:
+  - {id: studio, kind: stage}
+  - {id: figure, kind: actor}
+stage:
+  set: studio
+  nodes:
+    - {id: actor, asset: figure, at: [0, 0, 0], pivots: {eyes: [0, 1, 0]}}
+  actions: []
+lighting: [{frame: 0, preset: day}]
+camera: [{frame: 0, eye: [0, 1, 6], aim: actor.eyes, fovY: 32}]
+edit: [{span: [0, 1], surface: A}]
+speakers: []
+captions: []
+titles: []

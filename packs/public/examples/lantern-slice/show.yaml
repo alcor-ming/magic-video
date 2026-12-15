@@ -1,0 +1,45 @@
+schema: Show/v1
+id: lantern-slice
+canvas: {width: 1920, height: 1080, fps: 30, frames: 360}
+assets:
+  - {id: window-theatre, kind: stage}
+  - {id: paper-host, kind: actor}
+  - {id: red-lantern, kind: prop}
+  - {id: lantern-cutaway, kind: page, frames: 60}
+  - {id: mei, kind: portrait}
+  - {id: opening, kind: text}
+  - {id: stageLabel, kind: text}
+  - {id: lineOne, kind: text}
+  - {id: lineTwo, kind: text}
+  - {id: lineThree, kind: text}
+  - {id: lineFour, kind: text}
+speakers:
+  - {id: mei, side: left}
+stage:
+  set: window-theatre
+  nodes:
+    - {id: host, asset: paper-host, at: [-0.36, 0, 0], pivots: {eyes: [-0.005, 1.234, 0.002], handR: [0.33, 1.107, -0.007], wide: [0.34, 0.765, 0]}}
+    - {id: lamp, asset: red-lantern, parent: host.handR, at: [0.142, -0.258, 0.012], pivots: {wick: [0, 0, 0.017]}}
+  actions:
+    - {target: host.handR, span: ["@cue:lift.start", "@cue:lift.end - 30f"], delta: [0.085, 0.254, 0.038], after: hold}
+    - {target: lamp.glow, keys: [{frame: "@cue:explain.start + 15f", value: 0}, {frame: "@cue:explain.end - 0.5s", value: 1}]}
+lighting:
+  - {frame: 0, preset: day}
+  - {frame: "@cue:lift.start", preset: day}
+  - {frame: "@cue:lift.start + 45f", preset: dusk}
+  - {frame: "@cue:explain.start + 15f", preset: dusk}
+  - {frame: "@cue:explain.end - 0.5s", preset: night}
+camera:
+  - {frame: 0, eye: [0, 1.43, 4.85], aim: host.wide, fovY: 32}
+  - {frame: "@cue:lift.start", eye: [0, 1.43, 4.85], aim: host.wide, fovY: 32}
+  - {frame: "@cue:lift.end - 30f", eye: [0.41, 1.29, 3.25], aim: lamp.wick, fovY: 30}
+  - {frame: "@cue:explain.end - 0.5s", eye: [0.41, 1.29, 3.25], aim: lamp.wick, fovY: 30}
+  - {frame: 345, eye: [-0.32, 1.52, 4.62], aim: host.wide, fovY: 32}
+edit:
+  - {span: [0, "@cue:explain.start + 15f"], surface: A}
+  - {span: ["@cue:explain.start + 15f", "@cue:explain.end - 0.5s"], surface: B, id: section, page: lantern-cutaway, sourceIn: 0, portrait: {speakerId: mei, assetHandle: mei, identifiesSpeaker: true}}
+  - {span: ["@cue:explain.end - 0.5s", 360], surface: A}
+titles:
+  - {span: [0, 60], role: hook, text: opening}
+  - {span: [60, 360], role: label, text: stageLabel}
+captions: [intro, lift, explain, reveal]
