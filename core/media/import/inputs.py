@@ -7,6 +7,7 @@ from pathlib import Path
 
 from contracts.assets.model import FONT_HEADERS, URI
 from contracts.generation.canonical import named, require, strict_json
+from contracts.show.pages import validate_page
 from contracts.work.model import digest
 from core.domain.timeline.source import Source
 from core.domain.timeline.timebase import ID, LIMIT, alignment_detail
@@ -89,7 +90,7 @@ def alignment(path, master):
     return table, ambiguous
 
 
-SECTIONS = {"fonts", "texts", "speakers", "stages", "actors", "props", "pages"}
+SECTIONS = {"fonts", "texts", "speakers", "stages", "actors", "props", "pages", "shells"}
 RESERVED = {"__proto__", "constructor", "prototype", "toString", "toLocaleString", "valueOf",
             "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "__defineGetter__",
             "__defineSetter__", "__lookupGetter__", "__lookupSetter__"}
@@ -375,7 +376,22 @@ def resources(value):
                 face = family.casefold(), int(weight), style
                 valid(face not in faces, path)
                 faces.add(face)
+            elif section == "shells":
+                shape(item, path, "brandTextRef dots", "anchor")
+                handle(item["brandTextRef"], path+".brandTextRef")
+                valid(item["brandTextRef"] in value.get("texts", {}), path+".brandTextRef")
+                valid(isinstance(item["dots"], list) and len(item["dots"]) == 2, path+".dots")
+                for dot in item["dots"]:
+                    color(dot, path+".dots")
+                vector(item.get("anchor", [100, 56]), 2, path+".anchor")
+                if "brand" in value:
+                    valid(isinstance(value["brand"], dict) and value["brand"].get("textRef") == item["brandTextRef"],
+                          path+".brandTextRef")
             elif section == "speakers":
+                if "actorRef" in item:
+                    handle(item["actorRef"], path+".actorRef")
+                if "portraitCrop" in item:
+                    box(item["portraitCrop"], path+".portraitCrop")
                 for field in ("displayName", "name", "voiceProfile"):
                     if field in item:
                         valid(named(item[field]), path + "." + field)
@@ -419,7 +435,16 @@ def resources(value):
                 if item["type"] == "paper-stage":
                     paper_stage(item, path)
             elif section == "pages":
-                valid(item.get("type") == "card-page", path + ".type")
+                rects = item.get("protectedRects", [])
+                valid(isinstance(rects, list), path + ".protectedRects")
+                for i, rect in enumerate(rects):
+                    vector(rect, 4, f"{path}.protectedRects[{i}]")
+                    x, y, w, h = rect
+                    valid(min(x, y) >= 0 and min(w, h) > 0 and x+w <= 100 and y+h <= 100, path+".protectedRects")
+                if item.get("type") != "card-page":
+                    validate_page(item, path, valid=valid, shape=shape, handle=handle, rows=rows,
+                                  vector=vector, number=number)
+                    continue
                 valid(item.get("cards"), path + ".cards")
                 for card, at in [(item, path), *rows(item, "cards", path)]:
                     for field in ("title", "body", "subtitle", "badge"):
@@ -427,10 +452,6 @@ def resources(value):
                             valid(named(card[field]), at + "." + field)
                     n = card.get("enterFrame", 0)
                     valid(type(n) is int and 0 <= n <= LIMIT, at + ".enterFrame")
-                rects = item.get("protectedRects", [])
-                valid(isinstance(rects, list), path + ".protectedRects")
-                for i, rect in enumerate(rects):
-                    vector(rect, 4, f"{path}.protectedRects[{i}]")
     if "brand" in value:
         b = value["brand"]
         valid(isinstance(b, dict) and set(b) in ({"text", "dots"}, {"textRef", "dots"}), "$.brand")

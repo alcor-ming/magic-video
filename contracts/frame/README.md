@@ -44,7 +44,7 @@ Node 和浏览器共享 `web/stage3d-core/evaluate/frame.mjs`。`evaluateFrame(p
 
 Work 增强计划专用的 paper 包含 speakerId、weights、active、actors、props、shot。
 n 为全局帧，呼吸、摆动、口型、眨眼、贴片混合步和弧度制 flipY / popUp 直接求值。
-Page 只提交 DOM。A 面在同一暂停时间线内完成世界、GPU fence、DOM 实测、全员投影检查和 confirm。
+内置灯笼矢量样例无壳时沿用 DOM。资源页只提交页面与合成 pass。A 面在同一暂停时间线内完成世界、GPU fence、DOM 实测、全员投影检查和 confirm。
 脸高按真实额头和下巴两点的投影距离除以画高，框为视口百分比 xywh。
 独立深度与 ID 附件成对测量自身和全场的覆盖像素。眼区、开场主角和必读对象不接受遮挡豁免。
 
@@ -52,3 +52,25 @@ final 使用真实 4× RGBA16F、DEPTH_COMPONENT24、2048/1024 双影、12 步�
 preview 仅内部降半分辨率，保留 DOM 和检测分辨率。挂载返回 paperEvidence 和硬件试绘结果。
 仅离线 inspection 挂载接受 A 面诊断，禁止叠加帧码。albedo、direct、indirect、shadow、
 contact、depth、volumetric、coc 的 rgba 从本上下文读回，顶行优先。final 为正常整页捕获。
+
+### Page 与 SurfaceLease
+
+每个剪辑实例只持有一套冻结输入。prepare(handles,range,signal) 异步绑定离线测量句柄与本地半开帧段，
+evaluate(localFrame,immutableInputs) 直接求值。textureFrame(localFrame,view) 同步借出该状态的
+满幅纹理，目前 view 仅允许 full。dispose() 可重复。缓存只保留本次挂载、本实例、本输入的最近帧。
+
+页面状态保留 pagePrimitives、labels、protectedRects，另给 transforms、texts、evidenceRefs、assetUses。
+texts 每项含 textId、source、role、span、bounds、readIntent、size、weight。span 为局部阅读区间，
+bounds 是实测百分比 xywh。未另给阅读窗时按实例范围登记，在当前状态只列出已绘制的文字。
+机理板按键间 smoothstep 移动同一 ID，连线取当前轮廓端点。模拟页始终给出 simulated 和 cursor。
+
+借出值含 texture、width、height、origin=top-left、colorSpace=srgb、alpha=false、release()。
+同一 OffscreenCanvas 2D 栅格先经唯一 renderer 写入等大隔离目标，按像素中心取第零层，只翻转一次 Y，
+直接传输 sRGB 字节。第二次提交合成壳，品牌、头像与字幕不进入借出的纹理。宿主逐次恢复目标、
+视口、裁剪、清屏和阴影状态，fence 后归还。worldSubmissions、pagePasses、compositePasses
+分别累计，诊断模式 verifiedPageBytes 给出借出源与隔离目标逐字节核对的长度。
+
+FrameState 可含 shell 数组，每侧给出 speakerId、side、rect、progress、roll、speaking 和 face。
+纸雕舞台与两角读取同一全局帧面部状态。可见同人接管身份时 hideSpeakerPlate 为真，第三人发言恢复
+唯一字幕层名牌。页面事先收到双下角、品牌和字幕保留区，保护区与必读字越界在合成时阻断。
+页内文字只栅格一次，离线字体检查用同字重、同字号的不可见字形探针对照 CDP 字体清单。

@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { resources } from '../../packs/public/examples/lantern-contract/resources.mjs'
 import { createContext } from '../stage3d-core/contract/context.mjs'
-import { evaluateFrame, checkComposition } from '../stage3d-core/evaluate/frame.mjs'
+import { evaluateFrame, checkComposition, shellRects, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
 import { createLayeredStage } from '../stage3d-core/world/layered-stage.mjs'
 import { createPaperStage } from '../stage3d-core/world/paper-stage.mjs'
 import { preparePaper } from '../stage3d-core/compile/prepare.mjs'
@@ -10,7 +10,10 @@ import { decodePaperPNG, pngInfo } from '../stage3d-core/compile/png.mjs'
 import { maskPlane } from '../stage3d-core/compile/mask.mjs'
 import { diagnosticIndex } from '../stage3d-core/inspect/channels.mjs'
 import { inspectContext } from './gpu.mjs'
-import { cardPage, layers, stampWorld } from './layers.mjs'
+import { createPage, surfacePool } from '../stage3d-core/pages/page.mjs'
+import { pagePass } from '../stage3d-core/render/page-pass.mjs'
+import { portraitSources, shellAtlas } from '../stage3d-core/render/shell.mjs'
+import { layers, stampWorld } from './layers.mjs'
 import { installSync } from './sync.mjs'
 
 function freeze(value) {
@@ -37,7 +40,7 @@ function fence(gl) {
   })
 }
 
-const sections = { font: 'fonts', text: 'texts', portrait: 'speakers', actor: 'actors', prop: 'props', stage: 'stages', page: 'pages' }
+const sections = { shell:'shells', font: 'fonts', text: 'texts', portrait: 'speakers', actor: 'actors', prop: 'props', stage: 'stages', page: 'pages' }
 
 function handle(id, section) {
   if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id) || id === 'prototype' || Object.hasOwn(Object.prototype, id)) {
@@ -64,8 +67,8 @@ function bindingsFor(spec = {}) {
         throw Error(`invalid $.${section}.${id}`)
       }
       if (section === 'speakers') {
-        const { displayName, name, background, accent } = item
-        bindings.speakers[id] = { displayName: displayName ?? name ?? bindings.speakers[id]?.name, background, accent }
+        const { displayName, name, background, accent, actorRef, portraitCrop } = item
+        bindings.speakers[id] = { displayName: displayName ?? name ?? bindings.speakers[id]?.name, background, accent, actorRef, portraitCrop }
       } else bindings[section][id] = item
     }
   }
@@ -100,14 +103,16 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspecti
     if (stage.type !== 'layered-stage') throw Error(`unsupported stage ${id}`)
     bindings.stages[id] = context => createLayeredStage(context, stage, actors, props, bitmaps, plan, masks)
   }
-  for (const [id, page] of Object.entries(spec.pages ?? {})) {
-    if (page.type !== 'card-page') throw Error(`unsupported page ${id}`)
-    const colors = [page.background, ...page.cards.map(card => card.accent)]
-    if (colors.some(color => color != null && !CSS.supports('color', color))) throw Error('invalid card color')
-    bindings.pages[id] = { evaluate: frame => cardPage(page, frame, bindings.brand) }
+  for (const {shell} of plan.edit) {
+    if (!shell) continue
+    const theme = bindings.shells[shell.shellRef]
+    if (!theme || !bindings.texts[theme.brandTextRef] || theme.dots?.length!==2 ||
+        bindings.brand && bindings.brand.text!==bindings.texts[theme.brandTextRef]) throw Error('invalid shell brand')
+    bindings.brand = {text:bindings.texts[theme.brandTextRef],dots:theme.dots,anchor:theme.anchor ?? [100,56]}
   }
   const sources = new Map()
   const portraits = new Set(Object.values(spec.speakers ?? {}).flatMap(s=>[s.portrait,s.iconUri]))
+  for (const uri of portraitSources(plan,spec)) portraits.add(uri)
   const maskSpecs = paper || !selected ? [] : [...selected.layers,...plan.stage.nodes.flatMap(node=>{
     const art = (node.parent ? props : actors)[node.asset]
     return [art,...(art?.states ?? [])]
@@ -215,12 +220,16 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   if (!['final','preview'].includes(mode) || (paper && !bundle?.resources) ||
       (inspection && (diagnostics || !paper || inspection !== true))) throw Error('invalid mount options')
   const fonts = [], started = performance.now()
-  let stage, canvas, lost = false, disposed = false
+  const instances = Object.create(null)
+  let pool, compositor, stage, canvas, lost = false, disposed = false
   const onLoss = () => { lost = true }
   function dispose() {
     if (disposed) return
     disposed = true
     canvas?.removeEventListener('webglcontextlost',onLoss)
+    for (const page of Object.values(instances)) page.dispose()
+    compositor?.dispose()
+    pool?.dispose()
     stage?.dispose()
     for (const bitmap of bitmaps.values()) bitmap.close()
     bitmaps.clear()
@@ -258,7 +267,28 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       verify(stage)
       if (document.querySelectorAll('canvas').length !== 1) throw Error('second canvas forbidden')
     }
-    const sample = frame => evaluateFrame(plan, frame, bindings.pages, brandRect)
+    const family = getComputedStyle(root).fontFamily
+    const cards = {...bindings.pages,instances}
+    for (const {primarySurface:source,shell,span} of plan.edit) {
+      if (source.kind!=='Page') continue
+      const spec = bindings.pages[source.cardId]
+      if (typeof spec.evaluate==='function' && !shell) continue
+      if (spec.type==='card-page' && [spec.background,...spec.cards.map(c=>c.accent)]
+        .some(c=>c!=null && !CSS.supports('color',c))) throw Error('invalid card color')
+      if (!pool) {
+        pool = surfacePool(THREE,plan.width,plan.height)
+        const atlas = plan.shellRuns && shellAtlas(THREE,plan,bindings,bitmaps,family)
+        compositor = pagePass(THREE,stage.renderer,plan.width,plan.height,atlas)
+      }
+      const inputs = freeze({family,shell,fonts:Object.keys(bindings.fonts),brand:bindings.brand,
+        reserved:[...reserved,subtitleRect,...(brandRect?[brandRect]:[]),...(shell?Object.values(shellRects):[])],
+        instanceId:source.instanceId,frames:plan.assets[source.cardId].frames,beats:plan.beats ?? [],
+        offset:source.sourceIn-source.inFrame})
+      const page = instances[source.instanceId] = createPage(spec,inputs,pool)
+      await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d')},
+        [source.sourceIn,source.sourceIn+span[1]-span[0]])
+    }
+    const sample = frame => evaluateFrame(plan, frame, cards, brandRect)
     await document.fonts.ready
     const warmup = new THREE.WebGLRenderTarget(32, 18)
     try {
@@ -273,19 +303,34 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       warmup.dispose()
     }
     check()
-    let worldSubmissions = 0
+    let worldSubmissions = 0, pagePasses = 0, compositePasses = 0
     async function commit(frame, guard, options) {
       const state = sample(frame)
       if (diagnostics && options.delay) await new Promise(done => setTimeout(done, options.delay))
       guard()
       inspectOptions(options,inspection && state.primarySurface.kind === 'Stage')
-      let projection
+      let projection, verifiedPageBytes
       if (state.primarySurface.kind === 'Stage') {
         projection = stage.render(state,options)
         worldSubmissions++
         if (diagnostics) stampWorld(gl, frame)
         await fence(gl)
         guard()
+      } else if (state.page.texts) {
+        const page = instances[state.primarySurface.instanceId]
+        const lease = page.textureFrame(state.localFrame)
+        try {
+          verifiedPageBytes = compositor.draw(lease,diagnostics)
+          pagePasses++
+          await fence(gl)
+          guard()
+          compositor.present(state)
+          compositePasses++
+          await fence(gl)
+          guard()
+        } finally {
+          lease.release()
+        }
       }
       const layout = compose(state)
       if (paper && projection) subtitleBlockers(root,layout)
@@ -304,7 +349,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
         }
         projection.rgba = rgba.toBase64()
       }
-      return { ...state, projection, projectionReport, layout, worldSubmissions, ...(paper && {losses:Number(lost)}) }
+      return { ...state, projection, projectionReport, layout, worldSubmissions, pagePasses, compositePasses, verifiedPageBytes, ...(paper && {losses:Number(lost)}) }
     }
     window.bridge = installSync(root, plan, commit, check, dispose)
     return { gpu, identity, width: innerWidth, height: innerHeight, dpr: devicePixelRatio,

@@ -79,7 +79,7 @@ cues:
 
 ## ShowResources/v1
 
-UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/actors/props/stages/pages` 分别绑定 text、portrait 与说话人、actor、prop、stage、page。另可给 `fonts`、`brand` 和 `allowedOcclusions`，拒绝其他顶层键。同域键唯一，遵守 Show ID 语法且禁用 Object 原型成员和 prototype。跨域可重名，引用仅在目标类型内解析。允许按类型补充纸灯内置项。分层舞台的演员和道具须提供实际图像资源。
+UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/actors/props/stages/pages/shells` 分别绑定 text、portrait 与说话人、actor、prop、stage、page、演示外壳。另可给 `fonts`、`brand` 和 `allowedOcclusions`，拒绝其他顶层键。同域键唯一，遵守 Show ID 语法且禁用 Object 原型成员和 prototype。跨域可重名，引用仅在目标类型内解析。允许按类型补充纸灯内置项。分层舞台的演员和道具须提供实际图像资源。
 
 - fonts 以句柄映射到 `{uri, family, weight?, style?}`。只接受字体资产，family 由字母、数字、空格、下划线或短横线组成，weight 为 1 至 1000 的整数或十进制整数字符串，style 为 normal、italic 或 oblique。默认 400 和 normal。同族同字重同样式不得重复。
 - 文本为非空字符串。说话人公开名依次取 `displayName`、旧 `name`。可选 `voiceProfile` 只记录在创作输入里，舞台包移除该字段。头像和名牌图分别取 `portrait` 和 `iconUri`。
@@ -100,3 +100,41 @@ Work 在校验修订、用途和媒体后由 bind_paper 生成 stage.type 与 st
 popUp 从 −θ 绕脚线立起，再绕 Y 翻面。move 为整体米制位移。均沿用编译器半开 span、after 和时间引用。
 shots 在资源内按 frame 逐项绑定原镜头。整段缺省时使用原轨。表情 beats、替代姿态 states、
 非正面声明 nonFrontal 均用全局帧，发声由对齐表全部 cue 和绑定干声包络决定，独立于字幕可见性。
+
+### 双角壳与导演拍点
+
+Show/v1 可声明顶层 `shell: {shellRef: club, left: mei, right: lin}`。B 段可完整覆盖、用
+`shell: false` 关闭或继承。左右 ID 必须对应 speakers 的 side。有效 shell 与该段 portrait
+互斥。ShowPlan/v1 在有壳的 edit 中保留绑定，并生成 `shellRuns[]`，每项含 side、speakerId、
+span、enter、exit。每侧独立合并连续同人段。入退各取 0.2 秒向上取整，最长半段。
+
+ShowResources/v1 增加可选 shells 映射。每项有指向 texts 的 brandTextRef、两个十六进制颜色 dots，
+可给以 1920×1080 为基准的左上 anchor，默认 [100,56]。同一演出共享品牌文字。
+出镜的 speakers 项使用 displayName、actorRef（actors 键）、可选 portraitCrop、accent、background。
+portraitCrop 使用原图归一化 xyxy，缺省取 headBox，须包含眼中点及额头至下巴的范围。
+纸雕演员带 faceRig 的口型、眨眼及表情沿用全局帧。私有 voiceProfile 在 StageBundle 前移除。
+
+可选顶层 beats 是列表。每条必填唯一 beatId、action、anchor。anchor 和可选 readWindow 的两个
+端点均走 Clock，支持整数、cue、word 和偏移。duration 是正整数帧，默认 1。可选 sceneId、who
+（说话人）、intent、shot、screenIds（B 实例 ID 列表）、evidenceRefs（证据 ID 列表）、sfxEvent
+（声音句柄）、cardId。CompileReport 保留原字段位置和依赖。ShowPlan.beats 按 anchor 排序并给出
+半开 span，sfxEvents 每项为 beatId、frame、sfxEvent。变更配音后重编即可同步重定位，不在宿主播放声音。
+
+* hook-burst 的 intent 取 pop、flip、impact、extrude、cut、draw、place、stamp 或 sweep。
+  也可用物理 action 和 `intent: hook-burst`。动作全部落在前两秒内。
+* 实物卡以 cardId 分组，按声明顺序完整经历 draw、place、stamp、sweep。阶段不可重叠，
+  仅 place、stamp 可给阅读窗，必须在动作结束后且不越过下一阶段。
+* 页内事件以 frame（局部整数帧）或 beatId 二选一。拍点动作须与事件匹配，若同时给 duration
+  则两端一致。换算用 `anchor - inFrame + sourceIn`。readWindow 不越过页面，sim-ui 禁绑证据。
+
+### 资源页
+
+pages 中旧 card-page 保留。新页只接受声明式数据，坐标 bounds 采用设计平面 xywh，
+protectedRects 采用视口百分比 xywh。标题 title 可选，save-card 必填。节点或纸条的 id 在页内唯一。
+
+| type | 输入 |
+|---|---|
+| blueprint-board | board 取 chalkboard 或 cork。nodes 每项含 id、text、可选 color 和非空 keys。键给 bounds 和 frame 或 morph 的 beatId。links 每项用 from、to 引用节点。|
+| desk-machine | strips 每项含 id、text、可选 color。events 每项给 action、target、时间，可给 duration。window-extrude 容量 capacity 为 1–4，动作 insert 或 extrude。drawer 支持 open、close、store、retrieve 和实物卡四阶段。cutter 支持 insert、cut。|
+| sim-ui | nodes 每项含 id、kind、text、bounds，可给 color。kind 取 chat、setting、card、toast 或 input。events 指向 target，支持 point、click、scroll（dy）、error、retry、undo、input（text）。固定 SIM 标记。|
+| save-card | points 为至多三条短句。必须在片尾展示至少三秒，按有理帧率向上取整。实际测得的结论字高至少为画高的 7%。|

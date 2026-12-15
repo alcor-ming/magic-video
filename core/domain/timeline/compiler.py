@@ -2,6 +2,7 @@ from fractions import Fraction
 from types import MappingProxyType
 
 from .captions import compile_captions
+from .director import direct, shell
 from .source import Source
 from .timebase import Clock, LIMIT, fields, identifier, integer, rows
 
@@ -25,7 +26,7 @@ def vector(source, path, value):
 class Compiler:
     def __init__(self, show, voice, audio_id):
         self.show, self.data = show, show.data
-        fields(show, "$", self.data, "schema id canvas assets stage lighting camera edit speakers captions titles")
+        fields(show, "$", self.data, "schema id canvas assets stage lighting camera edit speakers captions titles", "shell beats")
         if self.data["schema"] != "Show/v1":
             show.fail("$.schema", "expected Show/v1")
         self.clock = Clock(show, voice, audio_id)
@@ -138,7 +139,8 @@ class Compiler:
 
     def edit(self):
         result, instances, cursor = [], set(), 0
-        for path, item in rows(self.show, "$.edit", self.data["edit"], "span surface", "id page sourceIn portrait"):
+        default = shell(self.show, self.speakers, self.data.get("shell", False), "$.shell")
+        for path, item in rows(self.show, "$.edit", self.data["edit"], "span surface", "id page sourceIn portrait shell"):
             start, end = self.clock.span(item["span"], path + ".span")
             if start != cursor:
                 self.show.fail(path + ".span[0]", "surface gap" if start > cursor else "surface overlap")
@@ -148,7 +150,7 @@ class Compiler:
                 fields(self.show, path, item, "span surface")
                 surface = dict(kind="Stage", stageId=self.stage_id)
             elif item["surface"] == "B":
-                fields(self.show, path, item, "span surface id page sourceIn", "portrait")
+                fields(self.show, path, item, "span surface id page sourceIn", "portrait shell")
                 instance = self.unique(path, item, instances)
                 instances.add(instance)
                 card = self.resource(path + ".page", item["page"], "page")
@@ -156,6 +158,11 @@ class Compiler:
                 if offset + end - start > self.assets[card]["frames"]:
                     self.show.fail(path + ".sourceIn", "page source overflow")
                 surface = dict(kind="Page", instanceId=instance, cardId=card, inFrame=start, sourceIn=offset)
+                selected = shell(self.show, self.speakers, item["shell"], path+".shell") if "shell" in item else default
+                if selected:
+                    if "portrait" in item:
+                        self.show.fail(path+".portrait", "shell conflicts with portrait")
+                    entry["shell"] = selected
                 if "portrait" in item:
                     portrait = item["portrait"]
                     fields(self.show, path + ".portrait", portrait, "speakerId assetHandle identifiesSpeaker")
@@ -229,6 +236,7 @@ class Compiler:
                 self.show.fail(path + ".role", "unknown title role")
             plan["titles"].append(item)
         plan["titles"].sort(key=lambda item: (item["span"], item["role"]))
+        direct(self.show, clock, plan)
         report = dict(schema="CompileReport/v1", lines={self.show.name: self.show.lines,
                                                        clock.voice.name: clock.voice.lines},
                       positions=clock.positions, dependencies=clock.dependencies)

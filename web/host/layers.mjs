@@ -39,7 +39,7 @@ line-height:1.2;font-weight:800;white-space:nowrap}
 font-size:1.8vw;letter-spacing:.12vw;border-radius:.2vw .65vw .65vw .2vw;padding:.68vw 1.35vw}
 #portrait img{width:100%;height:100%;object-fit:contain}
 #portrait span{bottom:0;padding:.34vw;background:#352331db}
-#labels .card-text{white-space:pre-line;overflow-wrap:anywhere;line-height:1.23;text-align:center}
+.type-proof{position:fixed;left:-200vw;top:0;white-space:pre;opacity:0;pointer-events:none}
 `
 
 const karaoke = `
@@ -55,49 +55,6 @@ padding:.24vw 1vw .24vw .3vw;border-radius:2.6vw;border:.16vw solid #ffe0a4;box-
 background:#ffe3b5;border:.12vw solid #fff4de}
 .plate i{position:relative;overflow:hidden}
 `
-
-export function cardPage(spec, frame, brand) {
-  const { cards, protectedRects = [] } = spec
-  const labels = []
-  const pagePrimitives = []
-  function rect(x, y, width, height, fill, rx = 0, opacity = 1) {
-    pagePrimitives.push({ type: 'rect', x, y, width, height, fill, rx, opacity })
-  }
-  function label(text, x, y, width, size, color, opacity = 1, weight = 800) {
-    if (text) labels.push({ role: 'card-text', text, top: y / 10.8, left: x / 19.2, width: width / 19.2,
-      size: size / 19.2, color, opacity, weight })
-  }
-  rect(0, 0, 1920, 1080, spec.background ?? '#f8ecd6')
-  rect(96, 65, 1728, 3, '#c39a61')
-  if (!brand && spec.badge) {
-    rect(796, 35, 328, 60, '#853e33', 30)
-    label(spec.badge, 800, 43, 320, 34, '#fff5dc')
-  }
-  label(spec.title, 450, 114, 1020, 79, '#392332')
-  label(spec.subtitle, 450, 226, 1020, 42, '#6c4940', 1, 600)
-  const columns = Math.min(cards.length, 3)
-  const rows = Math.ceil(cards.length / columns)
-  const width = 1728 / columns - 28
-  const height = 500 / rows - 26
-  cards.forEach((card, index) => {
-    const t = Math.max(0, Math.min(1, (frame - (card.enterFrame ?? index * 6) + 1) / 12))
-    if (!t) return
-    const a = 1 - (1 - t) ** 3
-    const x = 110 + index % columns * (width + 28)
-    const y = 316 + Math.floor(index / columns) * (height + 26) + (1 - a) * 38
-    const accent = card.accent ?? '#944137'
-    rect(x, y + 10, width, height, '#e3cba8', 32, a)
-    rect(x, y, width, height, '#fffaf0', 32, a)
-    rect(x + width / 2 - 54, y, 108, 11, accent, 6, a)
-    if (rows === 1) {
-      rect(x + width / 2 - 48, y + 46, 96, 96, accent, 48, a)
-      label(String(index + 1).padStart(2, '0'), x, y + 66, width, 45, '#fffaf0', a)
-    }
-    label(card.title, x + 24, y + (rows === 1 ? 180 : 26), width - 48, 54, '#392332', a)
-    label(card.body, x + 34, y + (rows === 1 ? 282 : 104), width - 68, 41, '#60483e', a, 600)
-  })
-  return { pagePrimitives, labels, protectedRects: [...protectedRects, [23, 3, 54, 24], [5, 29, 90, 49]] }
-}
 
 function element(parent, tag, id) {
   const node = document.createElement(tag)
@@ -229,21 +186,28 @@ export function layers(root, plan, resources, diagnostics, icons) {
   if (brand) {
     const plate = element(root, 'div')
     plate.className = 'brand'
+    if (brand.anchor) {
+      plate.style.left = brand.anchor[0]/19.2+'%'
+      plate.style.top = brand.anchor[1]/10.8+'%'
+    }
     for (const color of brand.dots) element(plate, 'i').style.backgroundColor = color
     plate.append(brand.text)
     brandRect = bounds(plate)
-    if (brandRect[0] + brandRect[2] > 98) throw Error('brand overflow')
+    if (brandRect[0]<0 || brandRect[1]<0 || brandRect[1]+brandRect[3]>81 || brandRect[0] + brandRect[2] > 98) throw Error('brand overflow')
   }
   const labels = element(root, 'section', 'labels')
+  // Keep rotated hook antialiasing on the same layer before and after a texture cut.
+  if (resources.pages && Object.values(resources.pages).some(p=>p.type)) labels.style.willChange = 'transform'
   const caption = plan.captions.length ? element(root, 'div', 'caption') : null
   caption?.setAttribute('role', 'status')
   function compose(state) {
     const { n, overlaySlot, primarySurface } = state
     const isPage = primarySurface.kind === 'Page'
-    canvas.hidden = isPage
-    page.hidden = !isPage
+    const textured = Boolean(state.page?.texts)
+    canvas.hidden = isPage && !textured
+    page.hidden = !isPage || textured
     page.replaceChildren()
-    if (isPage) {
+    if (isPage && !textured) {
       svg(page, state.page.pagePrimitives, '0 0 1920 1080')
       if (icons) page.querySelector('svg').setAttribute('preserveAspectRatio', 'none')
       if (diagnostics) stamp(page, n, 1)
@@ -252,12 +216,11 @@ export function layers(root, plan, resources, diagnostics, icons) {
     portrait.replaceChildren()
     if (overlaySlot) portraitIcon(portrait, overlaySlot, speakers, icons)
     labels.replaceChildren()
-    for (const label of state.labels) {
+    if (textured && diagnostics) stamp(labels,n,1)
+    for (const label of textured ? [] : state.labels) {
       const node = element(labels, 'div')
       node.className = label.role
       if (label.top !== undefined) node.style.top = `${label.top}%`
-      if (label.role === 'card-text') Object.assign(node.style, { left: `${label.left}%`, width: `${label.width}%`,
-        color: label.color, fontSize: `${label.size}vw`, opacity: label.opacity, fontWeight: label.weight })
       node.textContent = isPage ? label.text : texts[label.text]
     }
     if (diagnostics) stamp(labels, n, 2)
@@ -266,19 +229,47 @@ export function layers(root, plan, resources, diagnostics, icons) {
       if (diagnostics) stamp(caption, n, 3)
     }
     const hook = labels.querySelector('.hook')
+    const burst = state.beats?.find(b=>b.action==='hook-burst' || b.intent==='hook-burst')
+    if (hook && burst) {
+      const [start,end] = burst.span
+      const kick = Math.sin(Math.PI*(n-start+.5)/(end-start))
+      hook.style.transform = `rotate(${-2+3*kick}deg) translateY(${-9*kick}px)`
+    }
     const blockers = [...labels.querySelectorAll('div:not(.hook)')].map(node => ({ id: node.className, rect: bounds(node) }))
     if (brandRect) blockers.push({ id: 'brand', rect: brandRect })
-    if (overlaySlot) blockers.push({ id: 'portrait', rect: bounds(portrait) })
-    if (isPage && icons) {
-      const areas = [subtitleRect, ...blockers.filter(b => b.id !== 'card-text').map(b => b.rect)]
-      for (const node of labels.querySelectorAll('.card-text')) {
-        const rect = bounds(node)
-        if (rect[1] + rect[3] > 100 || areas.some(other => intersects(rect, other))) {
-          throw Error(`card text overlaps at ${n}`)
+    if (textured) {
+      const entries = [...state.page.texts]
+      for (const member of state.shell ?? []) {
+        blockers.push({id:member.side,rect:member.rect})
+        entries.push({source:speakers[member.speakerId].displayName,size:35,weight:700})
+      }
+      if (Object.keys(resources.fonts).length) {
+        // CDP verifies glyph coverage for the exact runs baked into the texture.
+        for (const {source,size,weight} of entries) {
+          const probe = element(labels,'span')
+          probe.className = 'type-proof'
+          probe.setAttribute('aria-hidden','true')
+          probe.style.fontSize = size+'px'
+          probe.style.fontWeight = weight
+          probe.textContent = source
         }
+      }
+      const areas = [subtitleRect,...blockers.map(b=>b.rect)]
+      if (overlaySlot) areas.push(bounds(portrait))
+      const plate = caption?.querySelector('.plate')
+      if (plate) {
+        const area = bounds(plate)
+        if (state.shell && state.page.protectedRects.some(rect=>intersects(rect,area))) throw Error('page plate collision at '+n)
+        areas.push(area)
+      }
+      for (const {bounds:rect,readIntent,role} of state.page.texts) {
+        if (readIntent!=='required') continue
+        if (areas.some(other=>intersects(rect,other))) throw Error('page text overlaps at '+n)
         areas.push(rect)
+        blockers.push({id:role,rect})
       }
     }
+    if (overlaySlot) blockers.push({id:'portrait',rect:bounds(portrait)})
     root.getBoundingClientRect()
     return { hook: hook && hook.checkVisibility() && bounds(hook),
       overflow: hook && (hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),

@@ -10,6 +10,7 @@ from contracts.generation.canonical import plain, require, strict_json
 from contracts.generation.view import WorkPin
 from contracts.work.model import FormalSnapshot, alignment_track, encode, envelope
 from core.domain.timeline.compiler import compile_show
+from core.domain.timeline.pages import bind_pages
 from core.store.catalog.resolver import Catalog, resolve_closure
 
 
@@ -35,6 +36,7 @@ BUILTINS = dict(stages={"window-theatre"}, actors={"paper-host"}, props={"red-la
 def check_bindings(spec, plan):
     inputs = import_module("core.media.import.inputs")
     config = spec.get("stages", {}).get(plan["stage"]["stageId"], {})
+    bind_pages(spec, plan, inputs.valid)
     custom = bool(config)
     selected = {node["asset"] for node in plan["stage"]["nodes"]}
     for key, asset in plan["assets"].items():
@@ -136,6 +138,7 @@ def compile_revision(store, variant, view, catalog, purpose="preview"):
             (fps["p"], fps["q"]) == tuple(canvas["fps"]), "canvas-mismatch")
     catalog = context(store, variant, catalog)
     loaded = None
+    require("resources" in inputs or not plan.get("shellRuns"), "invalid-resources", "$.shells")
     if "resources" in inputs:
         loaded = load_resources(store, variant, catalog, plan)
         plan = bind_paper(loaded[0], plan, table, catalog)
@@ -300,6 +303,8 @@ def bind_paper(spec, plan, table, catalog=None):
     stage, frames = plan["stage"], plan["frames"]
     config = spec.get("stages", {}).get(stage["stageId"], {})
     if config.get("type") != "paper-stage":
+        if plan.get("shellRuns"):
+            return bind_shell_cast(spec, plan, table)
         return plan
     root = "$.stages." + stage["stageId"]
     actors, props, cast, arts, anchors = {}, set(), {}, {}, set()
@@ -443,3 +448,18 @@ def bind_paper(spec, plan, table, catalog=None):
     paper = dict(version=1, shots=shots, actors=actors, turns=turns, voiced=voiced, lightKeys=keys,
                  nonFrontal=config.get("nonFrontal", []))
     return dict(plan, stage=dict(stage, type="paper-stage", paper=paper))
+
+
+def bind_shell_cast(spec, plan, table):
+    cast = {run["speakerId"] for run in plan["shellRuns"]}
+    if "voiceEnvelope" in plan:
+        turns, voiced, _ = performance(plan, table, {k: k for k in plan["speakers"]}, {"enabled": False})
+    else:
+        turns, voiced = plan["captions"], []
+    actors = {}
+    for who in sorted(cast):
+        art = spec["actors"][spec["speakers"][who]["actorRef"]]
+        fps = plan["fps"]["p"]/plan["fps"]["q"]
+        actors[who] = dict(beats=[], blinks=blinks(who, fps, plan["frames"], turns),
+                           poses=[dict(blink="blink" in art.get("faceRig", {}))])
+    return dict(plan, shellCast=dict(actors=actors, voiced=voiced))

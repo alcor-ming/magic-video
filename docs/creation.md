@@ -130,3 +130,47 @@ JS
 | visibleBounds / floor boundary / unsafe patch | 核对真实像素边界、脚线和实心区 |
 | composition unreadable | 按帧号、对象对和区域调整镜头或遮挡物，眼区禁止豁免 |
 | bad paper key/version | 重新从同一闭包准备，拒绝跨修订混用 |
+
+## 制作连续演示段
+
+先按[演出契约](../contracts/show/README.md)声明 page 资产、帧数及 B 段。每次剪入同一个资源都给新实例 ID。
+壳只在 B 段生效，给已有 portrait 的片段加 `shell: false` 可以保留单头像。下例约定
+mei 在左、lin 在右，资源 shells.club 的 brandTextRef 指到本集系列牌，演员有完整眼口贴片。
+
+```yaml
+shell: {shellRef: club, left: mei, right: lin}
+beats:
+  - {beatId: kick, action: hook-burst, intent: impact, anchor: 6, duration: 9}
+  - {beatId: push, sceneId: memory, action: insert, anchor: "@word:explain.name.start", screenIds: [window], duration: 6, sfxEvent: tick, readWindow: ["@word:explain.name.start + 6f", "@word:explain.name.start + 36f"]}
+```
+
+用资源 pages 绑定窗口。下面的第四条在 push 到达时入画，第一条被推出，侧边计数变为 1。
+安排 push 在本段第 30 帧以后，阅读结束前不要切走。
+
+```json
+{
+  "type": "desk-machine",
+  "mode": "window-extrude",
+  "title": "窗口只能装三条",
+  "capacity": 3,
+  "strips": [
+    {"id": "day", "text": "周一"},
+    {"id": "place", "text": "社团教室"},
+    {"id": "task", "text": "做纸灯"},
+    {"id": "name", "text": "阿梅"}
+  ],
+  "events": [
+    {"frame": 0, "action": "insert", "target": "day"},
+    {"frame": 10, "action": "insert", "target": "place"},
+    {"frame": 20, "action": "insert", "target": "task"},
+    {"beatId": "push", "action": "insert", "target": "name"}
+  ]
+}
+```
+
+要讲同一对象的位置和大小变化，用 blueprint-board 给一个节点写多组 bounds，保持 id 和 color。
+要演示操作，用 sim-ui 的事件表记录输入、点击和撤回。SIM 标识常驻，模拟画面不用于真实操作举证。
+片尾留足三秒给 save-card，只放一句结论和至多三条要点。先看 480×270 缩略图，再检查原尺寸。
+文字溢出时改短文案或移动对象，避开字幕、系列牌与两角。离线字体还要覆盖 SIM、缺失计数数字和姓名。
+可参考[合成夹具](../tests/host/pages_fixture.mjs)，设置 B099_REVIEW 为隔离产物目录后运行
+`node --test tests/host/pages.test.mjs` 导出关键帧。

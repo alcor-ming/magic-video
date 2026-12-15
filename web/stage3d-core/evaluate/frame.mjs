@@ -4,7 +4,7 @@ const blend = (left, right, amount) => left.map((value, index) => mix(value, rig
 const add = (left, right) => left.map((value, index) => value + right[index])
 const smooth = amount => amount * amount * (3 - 2 * amount)
 
-function sample(keys, frame, project) {
+export function sample(keys, frame, project) {
   const index = keys.findIndex(key => key.frame > frame)
   if (index <= 0) return project(index === 0 ? keys[0] : keys.at(-1))
   const left = keys[index - 1]
@@ -46,6 +46,16 @@ function rotate([x,y,z], { popUp, flipY }) {
   return [x*Math.cos(flipY)+v*Math.sin(flipY),y*c-z*s,v*Math.cos(flipY)-x*Math.sin(flipY)]
 }
 
+export function faceAt(actor,n,mouth,index) {
+  const pose = actor.poses[index]
+  const beat = actor.beats.find(row => active(row,n))
+  const blink = pose.blink && (!beat || pose.expressionBlinks.includes(beat.expression)) ?
+    actor.blinks.find(row => active(row,n))?.level ?? 0 : 0
+  return { base:index-1, expression:beat?.expression ?? null, blink,
+    mouth,
+    mixStep:beat ? Math.min(beat.mixFrames,n-beat.span[0]+1,beat.span[1]-n) : 0 }
+}
+
 function paperState(stage, n, t, seconds, actions) {
   const { actors, voiced, shots, lightKeys } = stage.paper
   const speech = voiced.find(row => active(row,n))
@@ -71,13 +81,7 @@ function paperState(stage, n, t, seconds, actions) {
     }
     const { phase:[a,b,c,d], fb,ft, poses } = actor
     const index = Math.max(0,poses.findIndex(pose => pose.span && active(pose,n)))
-    const pose = poses[index]
-    const beat = actor.beats.find(row => active(row,n))
-    const blink = pose.blink && (!beat || pose.expressionBlinks.includes(beat.expression)) ?
-      actor.blinks.find(row => active(row,n))?.level ?? 0 : 0
-    const face = { base:index-1, expression:beat?.expression ?? null, blink,
-      mouth:speech?.node === id ? speech.mouth : 0,
-      mixStep:beat ? Math.min(beat.mixFrames,n-beat.span[0]+1,beat.span[1]-n) : 0 }
+    const face = faceAt(actor,n,speech?.node === id ? speech.mouth : 0,index)
     let T = 0
     if (speech?.node === id) {
       let l = voiced.indexOf(speech), r = l
@@ -141,6 +145,26 @@ export function intersects([left, top, width, height], [otherLeft, otherTop, oth
 export const slots = { right: [78, 6, 16, 19], left: [6, 6, 16, 19] }
 export const subtitleRect = [6, 81, 88, 14]
 
+export const shellRects = { left:[104/19.2,600/10.8,240/19.2,244/10.8],
+  right:[1576/19.2,600/10.8,240/19.2,244/10.8] }
+
+function shellAt(plan,frame,world,speaker) {
+  return (plan.shellRuns ?? []).filter(run => active(run,frame)).map(run => {
+    const {side,speakerId,enter,exit} = run
+    const phase = Math.min((frame-enter[0]+1)/Math.max(1,enter[1]-enter[0]),
+      (exit[1]-frame)/Math.max(1,exit[1]-exit[0]))
+    const id = plan.stage.nodes.find(node => plan.stage.paper?.actors[node.id]?.speakerId === speakerId)?.id
+    const speaking = (world.paper?.speakerId ?? speaker) === speakerId
+    const actor = plan.shellCast?.actors[speakerId]
+    const voice = plan.shellCast?.voiced.find(row=>row.node===speakerId && active(row,frame))
+    const face = world.paper?.actors[id]?.face ?? (actor ? faceAt(actor,frame,voice?.mouth ?? 0,0) :
+      {base:-1,expression:null,mixStep:0,mouth:0,blink:0})
+    const mixFrames = plan.stage.paper?.actors[id]?.beats.find(beat=>active(beat,frame))?.mixFrames
+    return { side,speakerId,face,mixFrames,rect:shellRects[side],progress:S(phase),speaking,
+      roll:speaking ? 0 : (side === 'left' ? 1 : -1)*radians }
+  })
+}
+
 function plateAt(plan, frame) {
   const event = plan.speakerPlates?.find(item => item.on <= frame && frame < item.off)
   if (!event) return null
@@ -168,22 +192,35 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   const plate = plateAt(plan, frame)
   const activeSpeakerId = caption?.speakerId ?? null
   const speakerSide = activeSpeakerId ? plan.speakers[activeSpeakerId] : null
+  const shell = entry.shell ? shellAt(plan,frame,world,activeSpeakerId) : []
   let localFrame = null
   let page = null
   let overlaySlot = null
   if (primarySurface.kind === 'Page') {
     localFrame = primarySurface.sourceIn + (frame - primarySurface.inFrame)
-    const card = cards[primarySurface.cardId]
+    const card = cards.instances?.[primarySurface.instanceId] ?? cards[primarySurface.cardId]
     if (card) page = card.evaluate(localFrame, card.inputs)
     const blocked = [subtitleRect, ...(page?.protectedRects ?? [])]
     if (brandRect) blocked.push(brandRect)
+    if (shell.length || page?.texts) {
+      const reserved = card?.textureFrame ? card.inputs.reserved : [subtitleRect,...shell.map(item=>item.rect),
+        ...(brandRect ? [brandRect] : [])]
+      const required = page?.texts?.filter(t => t.readIntent === 'required').map(t => t.bounds) ?? []
+      for (const rect of [...(page?.protectedRects ?? []),...required]) {
+        if (reserved.some(other => intersects(rect,other))) throw Error(`page reserved collision at ${frame}: ${rect}`)
+      }
+    }
     const safeSlot = Object.keys(slots).find(slot => blocked.every(rect => !intersects(rect, slots[slot])))
     if (portrait && safeSlot) overlaySlot = { kind: 'Portrait', ...portrait, safeSlot }
   }
-  const hideSpeakerPlate = Boolean(overlaySlot?.identifiesSpeaker && overlaySlot.speakerId === (plate?.speakerId ?? activeSpeakerId))
+  const identity = activeSpeakerId ?? plate?.speakerId
+  const hideSpeakerPlate = shell.some(item => item.speakerId === identity && item.progress > 0) ||
+    Boolean(overlaySlot?.identifiesSpeaker && overlaySlot.speakerId === identity)
+  const fallback = shell.length && activeSpeakerId ? {speakerId:activeSpeakerId,progress:1,opacity:1} : null
   const labels = primarySurface.kind === 'Stage' ? plan.titles.filter(item => active(item, frame)) : page?.labels ?? []
   return { schema: 'FrameState/v1', n: frame, primarySurface, overlaySlot, localFrame, page, labels, caption,
-    speakerPlate: hideSpeakerPlate ? null : plate,
+    ...(shell.length && {shell}), ...(plan.beats && {beats:plan.beats.filter(b => active(b,frame))}),
+    speakerPlate: hideSpeakerPlate ? null : fallback ?? plate,
     captionContext: { activeSpeakerId, speakerSide, hideSpeakerPlate }, camera, lighting, ...world }
 }
 
