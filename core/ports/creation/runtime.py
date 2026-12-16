@@ -76,9 +76,16 @@ def media_tools():
     return dict(ffmpeg=encoder, ffprobe=probe, available=bool(encoder and probe))
 
 
+def _offline_timeout(request):
+    if request.get("check"):
+        frames = int(request["plan"]["frames"])
+        return 120 + max(0, frames) // 4
+    return 120 + len(request.get("frames") or ()) * 2
+
+
 def offline(**request):
     proc = subprocess.run([node(), Path(__file__).with_name("offline.mjs")], input=encode(request),
-                          capture_output=True, timeout=120)
+                          capture_output=True, timeout=_offline_timeout(request))
     require(proc.returncode == 0, "runtime-error", proc.stderr.decode(errors="replace").strip())
     return strict_json(proc.stdout)
 

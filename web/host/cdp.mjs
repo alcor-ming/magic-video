@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { browserRecipe, checkBrowser } from '../../distribution/runtime/recipe.mjs'
 import { hardwareEvidence } from './gpu.mjs'
 
+const MOUNT_CHUNK = 8 * 1024 * 1024
+
 function endpoint(child) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(Error('Chrome startup timeout')), 12000)
@@ -47,15 +49,40 @@ function connection(socket) {
     }
     pending.clear()
   })
-  return (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+  return (method, params = {}, sessionId, timeoutMs = 15000) => new Promise((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) throw Error(`Chrome disconnected during ${method}`)
     const id = ++counter
+    socket.send(JSON.stringify({ id, method, params, sessionId }))
     const timer = setTimeout(() => {
       pending.delete(id)
       reject(Error(`${method} timeout`))
-    }, 15000)
+    }, timeoutMs)
     pending.set(id, { method, resolve, reject, timer })
-    socket.send(JSON.stringify({ id, method, params, sessionId }))
   })
+}
+
+async function mountPage(evaluate, plan, options) {
+  const params = JSON.stringify(options)
+  const planJSON = JSON.stringify(plan)
+  if (params.length <= MOUNT_CHUNK) {
+    return evaluate(`mount(${planJSON},JSON.parse(${JSON.stringify(params)}))`, 60000)
+  }
+
+  const chunks = 'globalThis.__magicMountChunks'
+  try {
+    await evaluate(`void (${chunks} = [])`)
+    for (let offset = 0; offset < params.length; offset += MOUNT_CHUNK) {
+      const chunk = params.slice(offset, offset + MOUNT_CHUNK)
+      await evaluate(`${chunks}.push(${JSON.stringify(chunk)})`, 30000)
+    }
+    return await evaluate(`(() => {
+      try { return mount(${planJSON}, JSON.parse(${chunks}.join(''))) }
+      finally { delete ${chunks} }
+    })()`, 120000)
+  } catch (error) {
+    await evaluate(`delete ${chunks}`).catch(() => {})
+    throw error
+  }
 }
 
 async function system(send) {
@@ -90,19 +117,20 @@ export async function withBrowser(run, recipe = browserRecipe()) {
     const host = { ...recipe, os: release(), pid: child.pid, node: process.version }
     return await run(async (code, plan, options, visit) => {
       const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
+      let completed = false
       try {
         const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
-        const command = (method, params) => send(method, params, sessionId)
+        const command = (method, params, timeoutMs) => send(method, params, sessionId, timeoutMs)
         let page = command
         if (Object.keys(options.bundle?.resources?.fonts ?? {}).length) {
           await command('DOM.enable')
           await command('CSS.enable')
           // Preview and delivery share this capture boundary.
-          page = (method, params) => method === 'Page.captureScreenshot'
-            ? verifyFonts(command).then(() => command(method, params)) : command(method, params)
+          page = (method, params, timeoutMs) => method === 'Page.captureScreenshot'
+            ? verifyFonts(command).then(() => command(method, params, timeoutMs)) : command(method, params, timeoutMs)
         }
-        const evaluate = async expression => {
-          const reply = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+        const evaluate = async (expression, timeoutMs) => {
+          const reply = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, timeoutMs)
           if (reply.exceptionDetails) throw Error(reply.result.description || reply.exceptionDetails.text)
           return reply.result.value
         }
@@ -117,8 +145,7 @@ export async function withBrowser(run, recipe = browserRecipe()) {
           <body><main></main><script type="module">${code.replace(/<\/script/gi, '<\\/script')}</script></body></html>`
         await page('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
         await evaluate(`document.readyState === 'complete' || new Promise(done => addEventListener('load', () => done(true), {once:true}))`)
-        const params = JSON.stringify(options)
-        const initial = await evaluate(`mount(${JSON.stringify(plan)},JSON.parse(${JSON.stringify(params)}))`)
+        const initial = await mountPage(evaluate, plan, options)
         const evidence = hardwareEvidence(host, initial.gpu, await system(send))
         let busy = false
         const capture = async (frame, config = {}) => {
@@ -142,9 +169,14 @@ export async function withBrowser(run, recipe = browserRecipe()) {
           throw Error('GPU process or adapter changed')
         }
         await evaluate('bridge.dispose()')
+        completed = true
         return result
       } finally {
-        await send('Target.closeTarget', { targetId })
+        if (socket.readyState === WebSocket.OPEN) {
+          await send('Target.closeTarget', { targetId }).catch(error => {
+            if (completed) throw error
+          })
+        }
       }
     })
   } finally {
