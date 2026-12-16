@@ -35,6 +35,7 @@ def bind_pages(spec, plan, valid):
             targets = [event["target"] for event in page["events"]]
             valid(len(targets) == len(set(targets)), path+".events")
         tracks = [page.get("events", [])] + [node["keys"] for node in page.get("nodes", []) if "keys" in node]
+        tracks.extend(page[key] for key in ("keys", "camera") if key in page)
         for track in tracks:
             last = -1
             for event in track:

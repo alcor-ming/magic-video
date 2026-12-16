@@ -26,7 +26,7 @@ export function bundleStage(entry, image, art, attachment) {
     try {
       const result = await esbuild.build({ absWorkingDir: web, entryPoints: [entry], bundle: true, format: 'esm',
         platform: 'browser', write: false, metafile: true, minify: true, logLevel: 'silent', plugins: [locked] })
-      verifyGraph(result.metafile, root)
+      verifyGraph(result.metafile, root, true)
       return { code: result.outputFiles[0].text, paper }
     } finally {
       await esbuild.stop()

@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process'
 import {paperFixture,png} from '../stage3d/paper_fixture.mjs'
 
-export function spatialFixture({pre=12,layered=false}={}) {
+export function spatialFixture({pre=12,layered=false,change}={}) {
   const {pack}=paperFixture()
   const {resources:r}=pack
   delete r.fonts
@@ -38,6 +38,7 @@ export function spatialFixture({pre=12,layered=false}={}) {
     delete r.props.device.receiver
   }
   r.pages={one:{type:'calibration-grid'},two:{type:'calibration-grid',background:'#612d50'}}
+  change?.(r,pack.assets)
   const show=`schema: Show/v1
 id: optics
 canvas: {width: 960, height: 540, fps: 30, frames: 360}

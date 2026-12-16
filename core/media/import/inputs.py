@@ -5,6 +5,7 @@ import struct
 from fractions import Fraction
 from pathlib import Path
 
+from contracts.assets.evidence import validate_clip
 from contracts.assets.model import FONT_HEADERS, URI
 from contracts.generation.canonical import named, require, strict_json
 from contracts.show.pages import validate_page
@@ -378,6 +379,20 @@ def hinged_board(item, path):
         valid(right[0]*up[1]-right[1]*up[0] > 0, at+".normal")
 
 
+def validate_teaching_assets(spec, catalog):
+    for name, prop in spec.get("props", {}).items():
+        if prop.get("type") == "glb":
+            valid(catalog.assets[prop["uri"]].kind in ("glb", "model/gltf-binary"), "$.props."+name+".uri")
+    for name, page in spec.get("pages", {}).items():
+        if page["type"] != "evidence-inset":
+            continue
+        asset = catalog.assets[page["uri"]]
+        valid(asset.kind == "json" and asset.size <= 65536, "$.pages."+name+".uri")
+        clip = strict_json(catalog.content[asset.uri])
+        validate_clip(clip, catalog.assets, asset.dependencies)
+        valid(all(k["sourceFrame"] < clip["frames"] for k in page.get("keys", [])), "$.pages."+name+".keys")
+
+
 def resources(value):
     valid(isinstance(value, dict) and value.get("schema") == "ShowResources/v1", "$.schema")
     uris = {}
@@ -425,6 +440,15 @@ def resources(value):
                 for field in ("displayName", "name", "voiceProfile"):
                     if field in item:
                         valid(named(item[field]), path + "." + field)
+            elif section == "props" and item.get("type") in ("paper-model", "glb"):
+                glb = item["type"] == "glb"
+                shape(item, path, "type height "+("uri" if glb else "shape"), "receiver yaw color")
+                valid(number(item["height"]) and .01 <= item["height"] <= 3, path+".height")
+                valid(number(item.get("yaw", 0)), path+".yaw")
+                if not glb:
+                    valid(item["shape"] in ("crystal", "section-box", "fold"), path+".shape")
+                if "receiver" in item:
+                    handle(item["receiver"], path+".receiver")
             elif section == "props" and item.get("type") == "hinged-board":
                 hinged_board(item, path)
             elif section in ("actors", "props"):
@@ -478,6 +502,11 @@ def resources(value):
                 if item.get("type") != "card-page":
                     validate_page(item, path, valid=valid, shape=shape, handle=handle, rows=rows,
                                   vector=vector, number=number)
+                    if item.get("type") == "diorama-3d":
+                        for node in item["nodes"]:
+                            valid(isinstance(value.get("props"), dict), path+".nodes.prop")
+                            prop = value["props"].get(node["prop"])
+                            valid(isinstance(prop, dict) and prop.get("type") in ("paper-model", "glb"), path+".nodes.prop")
                     continue
                 valid(item.get("cards"), path + ".cards")
                 for card, at in [(item, path), *rows(item, "cards", path)]:
@@ -514,7 +543,10 @@ def load(kind, path):
         require(suffix == ".wav", "unknown-format")
         return data, audio(data)
     if kind == "media":
-        require(suffix in (".png", ".jpg", ".jpeg", ".wav") or suffix[1:] in FONT_HEADERS, "unknown-format")
+        require(suffix in (".png", ".jpg", ".jpeg", ".wav", ".glb") or suffix[1:] in FONT_HEADERS, "unknown-format")
+        if suffix == ".glb":
+            from .model import clean_model
+            data = clean_model(data)
         size = inspect_media(Path(path).name, data, 8_000_000)
         if suffix[1:] in FONT_HEADERS:
             return data, dict(kind="font")

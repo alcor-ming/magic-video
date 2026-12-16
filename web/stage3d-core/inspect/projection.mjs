@@ -36,7 +36,7 @@ export function inspector(THREE,renderer,plan,objects) {
         fragmentShader:`varying vec2 p; uniform sampler2D art,mask; uniform float opacity; uniform vec3 tag; uniform vec4 cell; uniform bool masked;
           void main(){float a=opacity;
           ${layered ? 'vec2 uv=cell.xy+vec2(p.x,1.-p.y)*cell.zw;a*=texture(art,uv).a;if(masked)a*=texture(mask,uv).r;' : ''}
-          ${defines.ART ? 'a*=texture(art,p).a;' : ''}
+          ${defines.ART && !defines.MODEL ? 'a*=texture(art,p).a;' : ''}
           ${defines.MASKED ? 'a*=texture(mask,p).r;' : ''}
           if(a<.5) discard; gl_FragColor=vec4(tag,1.);}`
       })
@@ -107,6 +107,40 @@ export function inspector(THREE,renderer,plan,objects) {
       })).sort((a,b)=>Number(b.region==='eye')-Number(a.region==='eye'))
     }
   }
+  // Two byte counts per 8x8 tile retain exact coverage without reading both full HD masks back.
+  let counter
+  function screenCounts() {
+    const w=Math.ceil(width/8), h=Math.ceil(height/8)
+    if (!counter) {
+      const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
+        uniforms:{masks:{value:target.texture},size:{value:new THREE.Vector2(width,height)}},
+        depthTest:false,depthWrite:false,blending:THREE.NoBlending,
+        vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
+        fragmentShader:`
+          uniform sampler2D masks;
+          uniform vec2 size;
+          void main(){
+            ivec2 origin=ivec2(gl_FragCoord.xy)*8;
+            vec2 counts=vec2(0.);
+            for(int y=0;y<8;y++) for(int x=0;x<8;x++){
+              ivec2 p=origin+ivec2(x,y);
+              if(any(greaterThanEqual(p,ivec2(size)))) continue;
+              counts+=vec2(texelFetch(masks,p,0).r,texelFetch(masks,p+ivec2(int(size.x),0),0).r);
+            }
+            gl_FragColor=vec4(counts/255.,0.,1.);
+          }`
+      }))
+      quad.frustumCulled=false
+      counter={quad,camera:new THREE.Camera(),out:new THREE.WebGLRenderTarget(w,h,{depthBuffer:false})}
+    }
+    renderer.setRenderTarget(counter.out)
+    renderer.render(counter.quad,counter.camera)
+    if (pixels.length<4*w*h) pixels=new Uint8Array(4*w*h)
+    renderer.readRenderTargetPixels(counter.out,0,0,w,h,pixels)
+    let total=0, visible=0
+    for (let i=0;i<4*w*h;i+=4) { total+=pixels[i]; visible+=pixels[i+1] }
+    return {total,visible}
+  }
   function screen(camera,state) {
     const report=screenProjection(THREE,camera,state,plan)
     if (!report.H) return report
@@ -127,13 +161,7 @@ export function inspector(THREE,renderer,plan,objects) {
         renderer.setRenderTarget(target)
         renderer.render(scene,camera)
       }
-      if (pixels.length<8*width*height) pixels=new Uint8Array(8*width*height)
-      renderer.readRenderTargetPixels(target,0,0,2*width,height,pixels)
-      let total=0, visible=0
-      for (let y=0;y<height;y++) for (let i=8*width*y;i<8*width*y+4*width;i+=4) {
-        if (pixels[i]) total++
-        if (pixels[i+4*width]) visible++
-      }
+      const {total,visible}=screenCounts()
       report.occlusion=total ? 1-visible/total : 1
       report.locked=report.error<=.25 && visible===width*height && total===visible
       if (state.transition.progress===1 && !report.locked) throw Error('screen occluded at handoff')
@@ -149,6 +177,9 @@ export function inspector(THREE,renderer,plan,objects) {
   }
   return { measure,screen,mask:target.texture,dispose() {
     for (const {proxy} of proxies) proxy.material.dispose()
+    counter?.quad.geometry.dispose()
+    counter?.quad.material.dispose()
+    counter?.out.dispose()
     target.dispose()
   } }
 }

@@ -7,6 +7,51 @@ def validate_page(page, path, *, valid, shape, handle, rows, vector, number):
     common = "protectedRects title"
     if "title" in page:
         valid(named(page["title"]), path+".title")
+
+    def timing(event, at):
+        valid(("frame" in event) != ("beatId" in event), at+".frame")
+        if "beatId" in event:
+            handle(event["beatId"], at+".beatId")
+        else:
+            frame = event["frame"]
+            valid(type(frame) is int and number(frame) and frame >= 0, at+".frame")
+
+    if kind == "evidence-inset":
+        shape(page, path, "type uri bounds", common+" keys")
+        vector(page["bounds"], 4, path+".bounds")
+        x, y, w, h = page["bounds"]
+        valid(480 <= w <= 864 and 240 <= h <= 480 and 0 <= x <= 1920-w and 0 <= y <= 864-h
+              and min(x, 1920-x-w) <= 120 and min(y, 864-y-h) <= 120, path+".bounds")
+        for key, at in rows(page, "keys", path):
+            shape(key, at, "sourceFrame", "frame beatId")
+            timing(key, at)
+            valid(type(key["sourceFrame"]) is int and 0 <= key["sourceFrame"] < 150, at+".sourceFrame")
+        return
+    if kind == "diorama-3d":
+        shape(page, path, "type nodes camera", common+" lighting")
+        valid(page.get("lighting", "dusk") in ("day", "dusk", "night"), path+".lighting")
+        valid(page["camera"] and page["nodes"] and isinstance(page["nodes"], list)
+              and len(page["nodes"]) <= 8, path)
+        for key, at in rows(page, "camera", path):
+            shape(key, at, "eye aim fovY", "frame beatId")
+            timing(key, at)
+            vector(key["eye"], 3, at+".eye")
+            vector(key["aim"], 3, at+".aim")
+            valid(key["eye"] != key["aim"] and number(key["fovY"]) and 10 <= key["fovY"] <= 85, at)
+        ids = set()
+        for node, at in rows(page, "nodes", path):
+            shape(node, at, "id prop at keys", "label")
+            handle(node["id"], at+".id")
+            handle(node["prop"], at+".prop")
+            valid(node["id"] not in ids and node["keys"] and named(node.get("label", "x")), at)
+            ids.add(node["id"])
+            vector(node["at"], 3, at+".at")
+            for key, here in rows(node, "keys", at):
+                shape(key, here, "yaw", "frame beatId section")
+                timing(key, here)
+                valid(number(key["yaw"]) and number(key.get("section", 0))
+                      and 0 <= key.get("section", 0) <= 1, here)
+        return
     if kind == "save-card":
         shape(page, path, "type title", "points protectedRects")
         points = page.get("points", [])
@@ -33,14 +78,6 @@ def validate_page(page, path, *, valid, shape, handle, rows, vector, number):
         valid(kind == "sim-ui", path+".type")
         shape(page, path, "type nodes events", common)
         mode, group = kind, "nodes"
-
-    def timing(event, at):
-        valid(("frame" in event) != ("beatId" in event), at+".frame")
-        if "beatId" in event:
-            handle(event["beatId"], at+".beatId")
-        else:
-            frame = event["frame"]
-            valid(type(frame) is int and number(frame) and frame >= 0, at+".frame")
 
     ids = set()
     for node, at in rows(page, group, path):

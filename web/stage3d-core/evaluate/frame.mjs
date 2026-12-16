@@ -206,7 +206,8 @@ function pose(stage, n, frame, fps, transition) {
     const move = actions[node.id+'.move']
     const at = move ? add(node.at,move) : node.at
     const pivot = parent && [...parent.slice(0,12),...anchors[node.parent],1]
-    const local = matrix(at,motion?.flipY,motion?.popUp,pivot)
+    const yaw = (stage.rotations?.[node.id] ?? 0)*radians + (motion?.flipY ?? 0)
+    const local = matrix(at,yaw,motion?.popUp,pivot)
     positions[node.id] = local.slice(12,15)
     const spec = stage.boards?.[node.id]
     if (spec) {
@@ -429,4 +430,13 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
     }
   }
   return report
+}
+
+// Piecewise linear source time. Equal and decreasing keys hold and rewind, respectively.
+export function evidenceFrame(keys, localFrame, count, fps) {
+  if (!keys?.length) return Math.min(count-1,Math.floor(localFrame*30*fps.q/fps.p))
+  const i = keys.findIndex(k=>k.frame>localFrame)
+  if (i<=0) return keys[i===0 ? 0 : keys.length-1].sourceFrame
+  const a=keys[i-1], b=keys[i]
+  return a.sourceFrame+Math.trunc((b.sourceFrame-a.sourceFrame)*(localFrame-a.frame)/(b.frame-a.frame))
 }

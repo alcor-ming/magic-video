@@ -53,9 +53,10 @@ def commands():
         elif verb == "import":
             p.add_argument("--kind", required=True, choices=("source", "script", "audio", "voice", "envelope",
                                                             "alignment",
-                                                            "media", "public", "overlay", "resources",
+                                                            "media", "evidence", "public", "overlay", "resources",
                                                             "show", "metadata"))
             p.add_argument("--file")
+            p.add_argument("--clip-spec")
             p.add_argument("--uri")
             p.add_argument("--reference", action="store_true")
         elif verb == "align":

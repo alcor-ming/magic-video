@@ -79,6 +79,9 @@ void main() {
   float protect = 0.;
   #ifdef ART
     base = textureGrad(artwork, paperUV, dFdx(paperUV), dFdy(paperUV));
+    #ifdef MODEL
+      base.rgb *= ink;
+    #endif
     #ifndef FRINGE
       base.a = 1.;
     #endif
@@ -226,12 +229,15 @@ void main() {
   if (diagnostic == 4) result = vec3(shade * cone(-lightDir));
   if (diagnostic == 5) result = vec3(1. - ambientVisibility);
   gl_FragColor = vec4(result, base.a);
+  #ifdef PAGE
+    gl_FragColor = sRGBTransferOETF(gl_FragColor);
+  #endif
 }`
 
 export function inkFactory(THREE, rig) {
   const materials = new Map()
   function ink(color, type = '', map, binding) {
-    const key = `${color}/${type}/${map?.id}`
+    const key = `${color?.isColor ? color.getHex() : color}/${type}/${map?.id}`
     if (!binding && materials.has(key)) return materials.get(key)
     const defines = Object.fromEntries(type.split(' ').filter(Boolean).map(name => [name, 1]))
     if (rig.uniforms.dayWeight) defines.PAPER_STAGE = 1

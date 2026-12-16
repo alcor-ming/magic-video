@@ -75,6 +75,7 @@ def load_resources(store, variant, catalog, plan=None):
         for uri, path in uris.items():
             require(uri in catalog.assets, "missing-asset", path)
         media.validate_fonts(spec, catalog)
+        media.validate_teaching_assets(spec, catalog)
     for speaker in spec.get("speakers", {}).values():
         speaker.pop("voiceProfile", None)
     return spec, uris
@@ -304,11 +305,15 @@ def bind_paper(spec, plan, table, catalog=None):
     valid = media.valid
     stage, frames = plan["stage"], plan["frames"]
     config = spec.get("stages", {}).get(stage["stageId"], {})
-    boards = {}
+    boards, rotations = {}, {}
     for node in stage["nodes"]:
         if plan["assets"][node["asset"]]["kind"] != "prop":
             continue
         art = spec.get("props", {}).get(node["asset"], {})
+        if art.get("type") in ("paper-model", "glb"):
+            valid(config.get("type") == "paper-stage", "$.stage.set")
+            if art.get("yaw"):
+                rotations[node["id"]] = art["yaw"]
         if art.get("type") == "hinged-board":
             media.hinged_board(art, "$.props."+node["asset"])
             valid(config, "$.stage.set")
@@ -322,8 +327,12 @@ def bind_paper(spec, plan, table, catalog=None):
             valid(rect, at)
             w, h = rect["size"]
             valid(abs(w/h-plan["width"]/plan["height"]) < 1e-6, at+".aspect")
-    if boards:
-        stage = dict(stage, boards=boards)
+    if boards or rotations:
+        stage = dict(stage)
+        if rotations:
+            stage["rotations"] = rotations
+        if boards:
+            stage["boards"] = boards
         plan = dict(plan, stage=stage)
     if config.get("type") != "paper-stage":
         if plan.get("shellRuns"):
@@ -353,9 +362,10 @@ def bind_paper(spec, plan, table, catalog=None):
         at = f"$.{section}.{key}"
         art = spec.get(section, {}).get(key)
         valid(art, at)
-        if name not in boards:
-            media.paper_art(art, at, actor)
-        images(art, at)
+        if actor or art.get("type") not in ("paper-model", "glb"):
+            if name not in boards:
+                media.paper_art(art, at, actor)
+            images(art, at)
         if "receiver" in art:
             valid(art["receiver"] in receivers, at + ".receiver")
         if not actor:

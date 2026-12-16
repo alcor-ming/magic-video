@@ -1,4 +1,6 @@
 import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { modelLibrary } from '../stage3d-core/world/miniature.mjs'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { resources } from '../../packs/public/examples/lantern-contract/resources.mjs'
 import { createContext } from '../stage3d-core/contract/context.mjs'
@@ -222,6 +224,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       (inspection && (diagnostics || !paper || inspection !== true))) throw Error('invalid mount options')
   const fonts = [], started = performance.now()
   const instances = Object.create(null)
+  const models = modelLibrary(THREE,GLTFLoader)
   let pool, compositor, stage, canvas, lost = false, disposed = false
   const onLoss = () => { lost = true }
   function dispose() {
@@ -231,6 +234,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     for (const page of Object.values(instances)) page.dispose()
     compositor?.dispose()
     pool?.dispose()
+    models.dispose()
     stage?.dispose()
     stage?.renderer.forceContextLoss()
     for (const bitmap of bitmaps.values()) bitmap.close()
@@ -240,6 +244,11 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   }
   try {
     if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons, mode, inspection, preparedPaper)
+    for (const prop of Object.values(bindings.props)) {
+      if (prop.type !== 'glb') continue
+      const {MeshoptDecoder} = await import('three/addons/libs/meshopt_decoder.module.js')
+      await models.load(prop.uri,bundle.assets[prop.uri],MeshoptDecoder)
+    }
     const preparedAt = performance.now()
     for (const [name, asset] of Object.entries(plan.assets)) {
       const section = sections[asset.kind]
@@ -261,7 +270,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     if (!gl) throw Error('WebGL2 unavailable for stage')
     canvas.addEventListener('webglcontextlost',onLoss)
     const gpu = inspectContext(gl)
-    const { context, verify } = createContext(THREE, RoundedBoxGeometry, gl)
+    const { context, verify } = createContext(THREE, RoundedBoxGeometry, gl, models)
     stage = bindings.stages[plan.stage.stageId](context)
     const identity = verify(stage)
     const check = () => {
@@ -284,14 +293,17 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       if (spec.type==='card-page' && [spec.background,...spec.cards.map(c=>c.accent)]
         .some(c=>c!=null && !CSS.supports('color',c))) throw Error('invalid card color')
       pool ??= surfacePool(THREE,plan.width,plan.height)
-      const inputs = freeze({family,shell,fonts:Object.keys(bindings.fonts),brand:bindings.brand,
+      const inputs = freeze({family,shell,fps:plan.fps,fonts:Object.keys(bindings.fonts),brand:bindings.brand,
         reserved:[...reserved,subtitleRect,...(brandRect?[brandRect]:[]),...(shell?Object.values(shellRects):[])],
         instanceId:source.instanceId,frames:plan.assets[source.cardId].frames,beats:plan.beats ?? [],
         offset:source.sourceIn-source.inFrame})
       const factory=spec.type==='calibration-grid' ? calibrationPage : createPage
       const page = instances[source.instanceId] = factory(spec,inputs,pool)
-      await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d')},
-        [source.sourceIn-(via?.path?.prerollFrames ?? 0),source.sourceIn+span[1]-span[0]+(next?.path?.postrollFrames ?? 0)])
+      const start=source.sourceIn-(via?.path?.prerollFrames ?? 0)
+      await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d'),context,compositor,
+        renderer:stage.renderer,width:plan.width,height:plan.height,props:bindings.props,assets:bundle?.assets,bitmaps},
+        [start,source.sourceIn+span[1]-span[0]+(next?.path?.postrollFrames ?? 0)])
+      if (spec.type==='diorama-3d') page.textureFrame(start).release()
     }
     const sample = frame => evaluateFrame(plan, frame, cards, brandRect)
     await document.fonts.ready

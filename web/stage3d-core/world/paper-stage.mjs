@@ -1,3 +1,4 @@
+import { miniature } from './miniature.mjs'
 import { hingedBoard } from './hinged-board.mjs'
 import { spatialView, clipBounds } from '../camera/space-rig.mjs'
 import { sweep } from '../inspect/sweep.mjs'
@@ -67,9 +68,10 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
     for (const node of plan.stage.nodes) {
       const actor=plan.assets[node.asset].kind==='actor'
       const spec=(actor ? resources.actors : resources.props)[node.asset]
-      const f=own(spec.type==='hinged-board' ?
-        hingedBoard(THREE,node.id,spec,uri=>prepared.images[uri],
-          (color,map)=>paints.ink(color,map ? 'ART' : '',map,binding())) :
+      const model=['paper-model','glb'].includes(spec.type)
+      const paint=(color,map)=>paints.ink(color,map ? (model ? 'ART MODEL' : 'ART') : '',map,binding())
+      const f=own(model ? miniature(THREE,node.id,spec,context.models,paint) :
+        spec.type==='hinged-board' ? hingedBoard(THREE,node.id,spec,uri=>prepared.images[uri],paint) :
         figure(THREE,node,spec,plan,prepared,paints,maps,binding(actor ? node.id : null),stats))
       figures.set(node.id,f)
       scene.add(...f.groups)

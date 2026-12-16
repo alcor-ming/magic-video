@@ -177,3 +177,54 @@ disc 至少一面为 B，翻转期间使用出段末态与入段首态。portal 
 A 侧至少两帧。pivot 旋转底座，approach 默认保持底座，reverse 复用同载体入场轨迹。
 入屏 prerollFrames 不超过 sourceIn，返台 postrollFrames 不超过刚离开页面的剩余源长。
 Work 绑定检查载体及画幅比例，生成 stage.boards。校准页可用 type=calibration-grid 加可选 background。
+
+## 桌面模型与教学页
+
+Show 的节点仍用 kind=prop、at、parent 和 pivots。paper-stage 的 ShowResources.props 可绑定
+paper-model（fold、crystal、section-box）或 glb。height 为米，原点在底面中心，yaw 为绕 Y 轴的度数。
+receiver 指向接影桌或地面。GLB 用 `magic import --kind media --uri asset://work/light --file light.glb`，
+沿用作品和版本参数。单文件上限 8 MiB、5 万三角面、内嵌贴图合计 800 万像素。
+支持静态三角网格和 EXT_meshopt_compression，着色使用底色贴图与纸台光照。
+导入剥离导出器附带的照片元数据。公开包须先完成清理并逐件核准。
+
+```json
+{
+  "schema": "ShowResources/v1",
+  "props": {
+    "box": {"type":"paper-model","shape":"section-box","height":1,"receiver":"desk"},
+    "light": {"type":"glb","height":0.65,"uri":"asset://work/light","yaw":24}
+  },
+  "pages": {
+    "lesson": {
+      "type":"diorama-3d","lighting":"dusk","title":"内部结构",
+      "camera":[{"frame":0,"eye":[1,1.4,4],"aim":[0,0.5,0],"fovY":32}],
+      "nodes":[{"id":"lid","prop":"box","at":[0,0,0],"label":"剖面",
+        "keys":[{"frame":0,"yaw":0},{"beatId":"openBox","yaw":25,"section":1}]}]
+    },
+    "replay": {
+      "type":"evidence-inset","uri":"asset://work/replay","bounds":[1010,100,832,480],
+      "keys":[{"frame":0,"sourceFrame":0},{"frame":20,"sourceFrame":40},
+              {"frame":38,"sourceFrame":4},{"frame":55,"sourceFrame":4}]
+    }
+  }
+}
+```
+
+相机、节点和重映射键用页内源帧 frame 或 Show 的 morph 类型 beatId。beat.anchor 可用
+`@word:line.hit.start`。节点 section 在 0 到 1 之间控制剖面盒的开度。页面均可绑定 portal 或 disc。
+
+## 实录导入
+
+在常规导入参数上使用 `--kind evidence --file session.mov --uri asset://work/replay --clip-spec clip.json`。
+下面的参数从第 0.2 秒起截取 1.6 秒。source 为经核对的可展示短名称，日期也可用 capturedAt
+填写 ISO 时间。作者负责确认来源真实并标全敏感区域。导入器检查名称、日期、时长和矩形范围。
+
+```json
+{"source":"实验台 04","recordedDate":"2025-09-14","start":0.2,"duration":1.6,"redactions":[[24,8,94,36]]}
+```
+
+redactions 用未旋转源图左上角起算的像素 [x,y,w,h]，无敏感区域时传空数组。实色遮罩在缩小前烘焙。
+按 30 fps 整帧截取，最多 5 秒、150 帧，仅封存 EvidenceClip/v1 清单与静音 RGB8 PNG 切块。
+清单依赖每个切块的 URI 和摘要，first、count、cols、rows 表示从零开始的行优先网格。
+bounds 在 1920×1080 设计面内计量，protectedRects 用百分比。小窗与角标必须一起避开保留区。
+省略 keys 时按作品帧率折算，尾帧保持。显式键间线性推进整帧，源帧递减为倒放，相等为定格。

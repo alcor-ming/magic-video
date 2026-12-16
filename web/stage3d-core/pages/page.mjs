@@ -1,3 +1,5 @@
+import { diorama } from './diorama.mjs'
+import { prepareClip } from './evidence.mjs'
 import { intersects } from '../evaluate/frame.mjs'
 import { drawing, fibers, raster } from './art.mjs'
 import { board, saveCard } from './board.mjs'
@@ -29,25 +31,28 @@ function schedule(spec,inputs) {
   }
   const events = resolve(spec.events ?? [])
   const nodes = spec.nodes?.map(node=>node.keys ? {...node,keys:resolve(node.keys,'morph')} : node)
-  return {...spec,events,nodes,linked:[...linked.values()]}
+  const keys=spec.keys && resolve(spec.keys,'morph')
+  const camera=spec.camera && resolve(spec.camera,'morph')
+  return {...spec,events,nodes,keys,camera,linked:[...linked.values()]}
 }
 
-// Reuse one staging canvas across instances. Outstanding borrowers keep their own immutable pixels.
+// Cache one surface per alpha mode. Outstanding borrowers retain their own pixels.
 export function surfacePool(THREE,width,height) {
-  let tile, free, disposed = false
+  let tile, disposed = false
+  const free = new Map()
   const active = new Set()
-  function allocate() {
+  function allocate(alpha) {
     const canvas = new OffscreenCanvas(width,height)
-    const ctx = canvas.getContext('2d',{alpha:false,willReadFrequently:true})
+    const ctx = canvas.getContext('2d',{alpha,willReadFrequently:true})
     const texture = new THREE.CanvasTexture(canvas)
     texture.generateMipmaps = texture.flipY = false
     texture.minFilter = texture.magFilter = THREE.NearestFilter
     return {ctx,texture}
   }
-  function borrow(state) {
+  function borrow(state,alpha=false) {
     if (disposed) throw Error('surface pool disposed')
-    const slot = free ?? allocate()
-    free = null
+    const slot = free.get(alpha) ?? allocate(alpha)
+    free.delete(alpha)
     active.add(slot)
     const {texture,ctx} = slot
     let released = false
@@ -55,13 +60,13 @@ export function surfacePool(THREE,width,height) {
       if (released) return
       released = true
       if (!active.delete(slot)) return
-      if (free || disposed) texture.dispose()
-      else free = slot
+      if (free.has(alpha) || disposed) texture.dispose()
+      else free.set(alpha,slot)
     }
     try {
       raster(ctx,state,width,height,tile ??= fibers())
       texture.needsUpdate = true
-      return {texture,width,height,origin:'top-left',colorSpace:'srgb',alpha:false,release}
+      return {texture,width,height,origin:'top-left',colorSpace:'srgb',alpha,release}
     } catch (error) {
       release()
       throw error
@@ -69,23 +74,37 @@ export function surfacePool(THREE,width,height) {
   }
   return {borrow,dispose() {
     disposed = true
-    free?.texture.dispose()
+    for (const slot of free.values()) slot.texture.dispose()
+    free.clear()
     for (const slot of active) slot.texture.dispose()
     active.clear()
-    tile = free = null
+    tile = null
   }}
 }
 
 export function createPage(source,inputs,pool) {
-  const draw = typeof source.evaluate === 'function' ? cutaway : templates.get(source.type)
-  if (!draw) throw Error('unsupported page '+source.type)
+  let custom
+  let draw = typeof source.evaluate === 'function' ? cutaway : templates.get(source.type)
+  const setup = source.type==='diorama-3d' ? diorama : source.type==='evidence-inset' ? prepareClip : null
+  if (!draw && !setup) throw Error('unsupported page '+source.type)
   const spec = schedule(source,inputs)
   let measure, range, disposed = false, current
   async function prepare(handles,span,signal) {
     signal?.throwIfAborted()
     if (disposed || span[0]<0 || span[1]>inputs.frames || span[0]>=span[1]) throw Error('invalid page range')
-    current = null
+    current = measure = null
     range = [...span]
+    if (setup) {
+      custom?.dispose?.()
+      const prepared = await setup(spec,handles,inputs)
+      if (disposed || signal?.aborted) {
+        prepared.dispose?.()
+        signal?.throwIfAborted()
+        throw Error('page disposed')
+      }
+      custom = prepared
+      draw = custom.draw
+    }
     measure = handles.measure
   }
   function evaluate(frame,immutableInputs=inputs) {
@@ -94,7 +113,7 @@ export function createPage(source,inputs,pool) {
     const a = drawing(measure,immutableInputs.family,range,spec)
     draw(a,spec,frame,immutableInputs)
     const {state} = a
-    state.assetUses = immutableInputs.fonts
+    state.assetUses.push(...immutableInputs.fonts)
     for (const beat of spec.linked) {
       if (beat.anchor+inputs.offset>frame) continue
       state.evidenceRefs.push(...(beat.evidenceRefs ?? []))
@@ -122,7 +141,8 @@ export function createPage(source,inputs,pool) {
   }
   function textureFrame(frame,view='full') {
     if (view!=='full') throw Error('unknown page view')
-    return pool.borrow(evaluate(frame))
+    const state=evaluate(frame)
+    return custom ? custom.textureFrame(state,pool) : pool.borrow(state)
   }
-  return {inputs,prepare,evaluate,textureFrame,dispose(){ disposed = true; measure = current = null }}
+  return {inputs,prepare,evaluate,textureFrame,dispose(){ disposed = true; custom?.dispose?.(); custom = measure = current = null }}
 }

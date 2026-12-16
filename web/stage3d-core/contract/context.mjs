@@ -1,9 +1,9 @@
-export function createContext(THREE, RoundedBoxGeometry, gl) {
+export function createContext(THREE, RoundedBoxGeometry, gl, models) {
   const renderers = new Set()
   const contexts = new Set()
   const constructors = [THREE.Mesh, THREE.BufferGeometry, THREE.WebGLRenderer]
   const context = Object.freeze({
-    THREE,
+    THREE, models,
     rounded: (...args) => new RoundedBoxGeometry(...args),
     renderer() {
       if (renderers.size) throw Error('second renderer forbidden')

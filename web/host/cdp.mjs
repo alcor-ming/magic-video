@@ -109,9 +109,11 @@ export async function withBrowser(run, recipe = browserRecipe()) {
         const { width, height } = plan
         await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
         const { frameTree } = await page('Page.getFrameTree')
+        const wasm = Object.values(options.bundle?.assets ?? {}).some(a=>['glb','model/gltf-binary'].includes(a.kind))
+          ? " 'wasm-unsafe-eval'" : ''
         const images = options.bundle ? '; img-src data:' : ''
         const html = `<!doctype html><html lang="zh"><meta charset="utf-8">
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'${images}">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'${wasm}${images}">
           <body><main></main><script type="module">${code.replace(/<\/script/gi, '<\\/script')}</script></body></html>`
         await page('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
         await evaluate(`document.readyState === 'complete' || new Promise(done => addEventListener('load', () => done(true), {once:true}))`)

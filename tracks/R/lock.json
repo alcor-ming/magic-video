@@ -4,5 +4,5 @@
   "@esbuild/darwin-arm64": "0.28.2",
   "@esbuild/win32-x64": "0.28.2",
   "browser": "158.0.8127.88",
-  "hostSha256": "bf5db6ec1e795d073687bb7bb20867c054cea0cc223a1ed3da1e38941ae5e3e4"
+  "hostSha256": "7f9dfa54e2efe8e5d6b9e3910444edf9c790e6028ea5ceb47465326174b3f7fd"
 }

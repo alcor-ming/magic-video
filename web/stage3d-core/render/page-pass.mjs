@@ -112,13 +112,15 @@ export function pagePass(T,renderer,width,height,atlas,legacy=false) {
   }
   function draw(lease,diagnostics,slot=0) {
     const output=target(slot)
-    pass(output,lease.texture,1)
+    pass(output,lease.texture,lease.target ? 0 : 1)
     if (!diagnostics) return
-    const source=lease.texture.image.getContext('2d').getImageData(0,0,width,height).data
+    const source=lease.target ? new Uint8Array(width*height*4) :
+      lease.texture.image.getContext('2d').getImageData(0,0,width,height).data
+    if (lease.target) renderer.readRenderTargetPixels(lease.target,0,0,width,height,source)
     const result=new Uint8Array(source.length)
     renderer.readRenderTargetPixels(output,0,0,width,height,result)
     for (let i=0;i<source.length;i++) {
-      const j=(height-1-Math.floor(i/(4*width)))*4*width+i%(4*width)
+      const j=lease.target ? i : (height-1-Math.floor(i/(4*width)))*4*width+i%(4*width)
       if (result[j]!==source[i]) throw Error('page byte mismatch '+i)
     }
     return source.length
