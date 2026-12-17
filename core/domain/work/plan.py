@@ -74,6 +74,11 @@ def load_resources(store, variant, catalog, plan=None):
     if catalog is not None:
         for uri, path in uris.items():
             require(uri in catalog.assets, "missing-asset", path)
+        for key, speaker in spec.get("speakers", {}).items():
+            ornament = speaker.get("captionSkin", {}).get("ornament")
+            if ornament:
+                require(catalog.assets[ornament["uri"]].kind in ("png", "jpg", "jpeg"),
+                        "kind-mismatch", f"$.speakers.{key}.captionSkin.ornament.uri")
         media.validate_fonts(spec, catalog)
         media.validate_teaching_assets(spec, catalog)
     for speaker in spec.get("speakers", {}).values():

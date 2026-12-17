@@ -195,6 +195,28 @@ def shape(item, path, required, optional=""):
         valid(key in (required + " " + optional).split(), path + "." + key)
 
 
+def caption_skin(item, path):
+    required = "stripBg stripBorder textUnread textRead plateBorder plateText"
+    optional = "stripInner stripShadow plateBgTop plateBgMid plateBgBottom plateAccent"
+    shape(item, path, required, optional + " frameStyle ornament")
+    valid(item.get("frameStyle", "filigree") == "filigree", path + ".frameStyle")
+    for key in (required + " " + optional).split():
+        if key in item:
+            color(item[key], path + "." + key)
+    if "ornament" not in item:
+        return
+    art = item["ornament"]
+    at = path + ".ornament"
+    shape(art, at, "uri width height top edgeOffset overhang padNear padFar", "mirrorRight")
+    valid(type(art.get("mirrorRight", True)) is bool, at + ".mirrorRight")
+    for key in ("width", "height"):
+        valid(number(art[key]) and 0 < art[key] <= 400, at + "." + key)
+    for key in ("top", "edgeOffset"):
+        valid(number(art[key]) and -200 <= art[key] <= 200, at + "." + key)
+    for key in ("overhang", "padNear", "padFar"):
+        valid(number(art[key]) and 0 <= art[key] <= 300, at + "." + key)
+
+
 def pixels(rect, path, size=4):
     vector(rect, size, path)
     valid(all(type(x) is int and x >= 0 for x in rect), path)
@@ -433,6 +455,8 @@ def resources(value):
                     valid(isinstance(value["brand"], dict) and value["brand"].get("textRef") == item["brandTextRef"],
                           path+".brandTextRef")
             elif section == "speakers":
+                if "captionSkin" in item:
+                    caption_skin(item["captionSkin"], path + ".captionSkin")
                 if "actorRef" in item:
                     handle(item["actorRef"], path+".actorRef")
                 if "portraitCrop" in item:

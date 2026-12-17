@@ -56,6 +56,38 @@ background:#ffe3b5;border:.12vw solid #fff4de}
 .plate i{position:relative;overflow:hidden}
 `
 
+const vw = px => `${px / 19.2}vw`
+
+const filigree = `
+#caption .paper-line.skinned{border:0;padding:0 ${vw(55)};line-height:${vw(123)};border-radius:${vw(8)}}
+#caption .plate.skinned{bottom:calc(100% - ${vw(14)});min-width:${vw(180)};height:${vw(66)};
+justify-content:center;background:none;border:0;border-radius:0;box-shadow:none;padding:0 ${vw(40)};
+border-image-slice:16 36 fill;border-image-width:${vw(16)} ${vw(36)};
+font-size:${vw(40)};font-weight:900;letter-spacing:${vw(1)};line-height:1;
+filter:drop-shadow(0 ${vw(5)} ${vw(8)} #2a1a1038) drop-shadow(${vw(3)} ${vw(4)} 0 #2a1a1029)}
+.plate.skinned .name{position:relative;top:${vw(-1)};text-shadow:0 ${vw(1)} #fffcf5e6}
+.plate.skinned .ornament{position:absolute;z-index:1;object-fit:contain;border:0;border-radius:0;background:none}
+`
+
+function frameImage({ plateBorder, plateAccent = '#c9a55c', plateBgTop = '#fffcf5',
+  plateBgMid = '#f9eed8', plateBgBottom = '#f1e0be' }) {
+  const image = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64" viewBox="0 0 160 64">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${plateBgTop}"/><stop offset=".55" stop-color="${plateBgMid}"/>
+      <stop offset="1" stop-color="${plateBgBottom}"/></linearGradient></defs>
+    <path d="M24 4 H136 C138 11 143 17 151 20 Q157 25 157 32 Q157 39 151 44 C143 47 138 53 136 60 H24
+      C22 53 17 47 9 44 Q3 39 3 32 Q3 25 9 20 C17 17 22 11 24 4 Z"
+      fill="url(#g)" stroke="${plateBorder}" stroke-width="3.6" stroke-linejoin="round"/>
+    <path d="M27 9.5 H133 C135.5 15.5 140 20.5 147 23.5 Q151 27.2 151 32 Q151 36.8 147 40.5
+      C140 43.5 135.5 48.5 133 54.5 H27 C24.5 48.5 20 43.5 13 40.5 Q9 36.8 9 32 Q9 27.2 13 23.5
+      C20 20.5 24.5 15.5 27 9.5 Z" fill="none" stroke="${plateAccent}" stroke-width="1.7" stroke-linejoin="round"/>
+    <g fill="${plateAccent}"><circle cx="28" cy="15" r="1.7"/><circle cx="28" cy="49" r="1.7"/>
+      <circle cx="132" cy="15" r="1.7"/><circle cx="132" cy="49" r="1.7"/>
+      <path d="M13.5 32 L17.5 29.3 L21.5 32 L17.5 34.7 Z M138.5 32 L142.5 29.3 L146.5 32 L142.5 34.7 Z"/>
+    </g></svg>`
+  return `url("data:image/svg+xml,${encodeURIComponent(image)}")`
+}
+
 function element(parent, tag, id) {
   const node = document.createElement(tag)
   if (id) node.id = id
@@ -98,38 +130,83 @@ function avatar(parent) {
   ], '0 0 112 112')
 }
 
-function drawCaption(root, plan, state, speakers, texts, icons, paper) {
+function pauseLine(plan, n, id, side) {
+  const turn = plan.speakerPlates.find(event => event.on <= n && n < event.off)
+  let ref
+  for (const line of plan.captions) {
+    if (line.span[0] >= turn.off) break
+    if (line.span[0] < turn.on || line.speakerId !== id || (line.side ?? plan.speakers[id]) !== side) continue
+    if (line.span[0] > n) return ref ?? line
+    ref = line
+  }
+  return ref
+}
+
+function dressPlate(plate, side, speaker, frame, image) {
+  const { plateText, ornament } = speaker.captionSkin
+  plate.classList.add('skinned')
+  plate.style.borderImageSource = frame
+  plate.style.color = plateText
+  if (ornament) {
+    const right = side === 'right'
+    plate.style.paddingLeft = vw(right ? ornament.padFar : ornament.padNear)
+    plate.style.paddingRight = vw(right ? ornament.padNear : ornament.padFar)
+    image.className = 'ornament'
+    Object.assign(image.style, { width: vw(ornament.width), height: vw(ornament.height), top: vw(ornament.top),
+      [right ? 'left' : 'right']: '', [side]: vw(ornament.edgeOffset),
+      transform: right && ornament.mirrorRight !== false ? 'scaleX(-1)' : '' })
+    plate.append(image)
+  }
+  const name = element(plate, 'span')
+  name.className = 'name'
+  name.textContent = speaker.displayName ?? speaker.name
+}
+
+function drawCaption(root, plan, state, speakers, texts, icons, paper, frames) {
   const { caption, captionContext, speakerPlate } = state
   const id = plan.speakerPlates ? speakerPlate?.speakerId :
     !captionContext.hideSpeakerPlate && caption?.speakerId
   root.replaceChildren()
-  root.className = captionContext.speakerSide ?? (id ? plan.speakers[id] : '')
+  const side = captionContext.speakerSide
+  root.className = side ?? ''
   if (!caption && !id) return
+  const skin = speakers[caption?.speakerId ?? id].captionSkin
   const strip = paper ? element(root, 'div') : root
   if (paper) strip.className = 'strip'
+  let plate
   if (id) {
-    const plate = element(strip, 'span')
+    plate = element(strip, 'span')
     plate.className = 'plate'
     const speaker = speakers[id]
     if (paper) {
-      const progress = speakerPlate?.progress ?? 1
-      const remaining = 1 - progress
-      Object.assign(plate.style, { opacity: speakerPlate?.opacity ?? 1,
-        transform: `translateY(${14 * remaining * plan.width / 1920}px) scale(${1 - .1 * remaining})`,
-        backgroundColor: speaker.background ?? '', borderColor: speaker.accent ?? '' })
-      const icon = icons?.get(id + '.iconUri')
-      if (icon) plate.append(icon)
-      else avatar(element(plate, 'i'))
+      const remaining = 1 - (speakerPlate?.progress ?? 1)
+      plate.style.opacity = speakerPlate?.opacity ?? 1
+      const shift = skin ? vw(14 * remaining) : `${14 * remaining * plan.width / 1920}px`
+      plate.style.transform = `translateY(${shift}) scale(${1 - .1 * remaining})`
+      if (skin) dressPlate(plate, side, speaker, frames.get(id), icons.get(id + '.ornament'))
+      else {
+        plate.style.backgroundColor = speaker.background ?? ''
+        plate.style.borderColor = speaker.accent ?? ''
+        const icon = icons?.get(id + '.iconUri')
+        if (icon) plate.append(icon)
+        else avatar(element(plate, 'i'))
+      }
     }
-    plate.append(speaker.displayName ?? speaker.name)
+    if (!skin) plate.append(speaker.displayName ?? speaker.name)
   }
-  // Use the preceding screen for the side anchor even on a cold seek into a pause.
-  const ref = caption ?? plan.captions.findLast(line => line.span[1] <= state.n && line.speakerId === id)
-  if (!ref) return
+  const ref = caption ?? pauseLine(plan, state.n, id, side)
   const line = element(strip, 'span', caption ? 'line' : undefined)
   if (paper) {
     line.className = 'paper-line'
     line.style.display = 'block'
+  }
+  if (skin) {
+    line.classList.add('skinned')
+    line.style.background = skin.stripBg
+    line.style.color = skin.textRead
+    const inner = skin.stripInner ? `inset 0 0 0 ${vw(2)} ${skin.stripInner},` : ''
+    line.style.boxShadow = `${inner}0 0 0 ${vw(5.5)} ${skin.stripBorder},
+      ${vw(9)} ${vw(10)} 0 ${vw(5.5)} ${skin.stripShadow ?? '#00000059'}`
   }
   if (!caption) {
     line.style.visibility = 'hidden'
@@ -139,10 +216,19 @@ function drawCaption(root, plan, state, speakers, texts, icons, paper) {
     for (const run of ref.runs) {
       const glyph = element(line, 'span')
       glyph.textContent = run.text
-      glyph.style.color = run.highlighted ? '#2a1a10' : '#6b5a48'
+      glyph.style.color = run.highlighted ? skin?.textRead ?? '#2a1a10' : skin?.textUnread ?? '#6b5a48'
     }
   } else line.textContent = texts[ref.text]
   if (ref.runs && line.offsetWidth > root.clientWidth) throw Error(`caption overflow at ${state.n}`)
+  if (plate && skin) {
+    const art = skin.ornament
+    let inset = 16
+    if (art) {
+      const margin = (innerWidth - strip.getBoundingClientRect().width) * 960 / innerWidth
+      inset = Math.max(inset, Math.ceil(Math.max(art.overhang, -art.edgeOffset) - margin))
+    }
+    plate.style[side] = vw(inset)
+  }
 }
 
 function stamp(layer, frame, index) {
@@ -174,13 +260,17 @@ export function stampWorld(gl, frame) {
 
 export function layers(root, plan, resources, diagnostics, icons) {
   const paper = Boolean(icons || plan.speakerPlates)
-  element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke : '')
+  element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke + filigree : '')
   const canvas = element(root, 'canvas')
   canvas.width = plan.width
   canvas.height = plan.height
   const page = element(root, 'section', 'page')
   const portrait = element(root, 'aside', 'portrait')
   const { speakers = resources, texts = resources, brand } = resources
+  const frames = new Map()
+  for (const [id, speaker] of Object.entries(speakers)) {
+    if (speaker.captionSkin) frames.set(id, frameImage(speaker.captionSkin))
+  }
   function bounds(node) {
     const rect = node.getBoundingClientRect()
     return [rect.left / innerWidth * 100, rect.top / innerHeight * 100,
@@ -229,7 +319,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
     }
     if (diagnostics) stamp(labels, n, 2)
     if (caption) {
-      drawCaption(caption, plan, state, speakers, texts, icons, paper)
+      drawCaption(caption, plan, state, speakers, texts, icons, paper, frames)
       if (diagnostics) stamp(caption, n, 3)
     }
     const hook = labels.querySelector('.hook')
@@ -241,6 +331,15 @@ export function layers(root, plan, resources, diagnostics, icons) {
     }
     const blockers = [...labels.querySelectorAll('div:not(.hook)')].map(node => ({ id: node.className, rect: bounds(node) }))
     if (brandRect) blockers.push({ id: 'brand', rect: brandRect })
+    const areas = []
+    if (isPage && caption) {
+      for (const node of caption.querySelectorAll('.plate,.ornament')) {
+        const area = bounds(node)
+        if ((state.shell || node.matches('.skinned,.ornament')) &&
+            state.page.protectedRects.some(rect => intersects(rect, area))) throw Error('page plate collision at '+n)
+        areas.push(area)
+      }
+    }
     if (textured) {
       const entries = [...state.page.texts]
       for (const member of state.shell ?? []) {
@@ -258,14 +357,8 @@ export function layers(root, plan, resources, diagnostics, icons) {
           probe.textContent = source
         }
       }
-      const areas = [subtitleRect,...blockers.map(b=>b.rect)]
+      areas.push(subtitleRect,...blockers.map(b=>b.rect))
       if (overlaySlot) areas.push(bounds(portrait))
-      const plate = caption?.querySelector('.plate')
-      if (plate) {
-        const area = bounds(plate)
-        if (state.shell && state.page.protectedRects.some(rect=>intersects(rect,area))) throw Error('page plate collision at '+n)
-        areas.push(area)
-      }
       for (const {bounds:rect,readIntent,role} of state.page.texts) {
         if (readIntent!=='required') continue
         if (areas.some(other=>intersects(rect,other))) throw Error('page text overlaps at '+n)

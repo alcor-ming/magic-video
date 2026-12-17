@@ -70,8 +70,9 @@ function bindingsFor(spec = {}) {
         throw Error(`invalid $.${section}.${id}`)
       }
       if (section === 'speakers') {
-        const { displayName, name, background, accent, actorRef, portraitCrop } = item
-        bindings.speakers[id] = { displayName: displayName ?? name ?? bindings.speakers[id]?.name, background, accent, actorRef, portraitCrop }
+        const { displayName, name, background, accent, actorRef, portraitCrop, captionSkin } = item
+        bindings.speakers[id] = { displayName: displayName ?? name ?? bindings.speakers[id]?.name,
+          background, accent, actorRef, portraitCrop, captionSkin }
       } else bindings[section][id] = item
     }
   }
@@ -114,7 +115,8 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspecti
     bindings.brand = {text:bindings.texts[theme.brandTextRef],dots:theme.dots,anchor:theme.anchor ?? [100,56]}
   }
   const sources = new Map()
-  const portraits = new Set(Object.values(spec.speakers ?? {}).flatMap(s=>[s.portrait,s.iconUri]))
+  const portraits = new Set(Object.values(spec.speakers ?? {}).flatMap(s =>
+    [s.portrait, s.iconUri, s.captionSkin?.ornament?.uri]))
   for (const uri of portraitSources(plan,spec)) portraits.add(uri)
   const maskSpecs = paper || !selected ? [] : [...selected.layers,...plan.stage.nodes.flatMap(node=>{
     const art = (plan.assets[node.asset].kind==='prop' ? props : actors)[node.asset]
@@ -147,10 +149,11 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspecti
     sources.set(uri, `data:${type};base64,${base64}`)
   }
   for (const [id, speaker] of Object.entries(spec.speakers ?? {})) {
-    for (const role of ['portrait', 'iconUri']) {
-      const uri = speaker[role] ?? speaker[role === 'portrait' ? 'iconUri' : 'portrait']
+    const images = { portrait: speaker.portrait ?? speaker.iconUri, iconUri: speaker.iconUri ?? speaker.portrait,
+      ornament: speaker.captionSkin?.ornament?.uri }
+    for (const [role, uri] of Object.entries(images)) {
       if (!uri) continue
-      if (!bitmaps.has(uri)) throw Error(`missing portrait ${uri}`)
+      if (!bitmaps.has(uri)) throw Error(`missing ${role} ${uri}`)
       const image = new Image()
       image.src = sources.get(uri)
       await image.decode()
@@ -180,7 +183,7 @@ async function preloadFonts(root, fonts, assets, loaded) {
 }
 
 function subtitleBlockers(root,layout) {
-  for (const element of root.querySelectorAll('#caption .plate,#caption .paper-line')) {
+  for (const element of root.querySelectorAll('#caption .plate,#caption .paper-line,#caption .ornament')) {
     if (element.closest('[aria-hidden="true"]') ||
         !element.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
     const {x,y,width,height} = element.getBoundingClientRect()
@@ -373,7 +376,9 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
           const m = state.shell.find(member=>member.side==='left') ?? state.shell[0]
           shellLead = {id:m.side,isLead:true,calibrated:true,faceRect:m.rect,faceHeightPct:m.rect[3],visible:m.progress>0}
         }
-        if ((paper && projection) || (shellLead && layout.hook)) subtitleBlockers(root,layout)
+        if ((projection && (paper || root.querySelector('#caption .skinned'))) || (shellLead && layout.hook)) {
+          subtitleBlockers(root,layout)
+        }
         const projectionReport = checkComposition(plan, frame, { ...layout, ...projection, shellLead },
           bundle?.resources?.allowedOcclusions, opening)
         if (inspection && diagnosticIndex(options)) {

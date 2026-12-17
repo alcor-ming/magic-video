@@ -244,9 +244,19 @@ class Compiler:
         names = self.data["captions"]
         if not isinstance(names, list):
             self.show.fail("$.captions", "expected cue list")
-        for index, name in enumerate(names):
+        overrides = {}
+        for index, item in enumerate(names):
             path = f"$.captions[{index}]"
-            if identifier(self.show, path, name) not in self.clock.cues:
+            if isinstance(item, dict):
+                fields(self.show, path, item, "cue side")
+                if item["side"] not in ("left", "right"):
+                    self.show.fail(path + ".side", "unknown speaker side")
+                path += ".cue"
+                name = identifier(self.show, path, item["cue"])
+                overrides[name] = item["side"]
+            else:
+                name = identifier(self.show, path, item)
+            if name not in self.clock.cues:
                 self.show.fail(path, f"unknown cue {name}")
             cue, source = self.clock.cues[name]
             if cue["speaker"] not in self.speakers:
@@ -271,8 +281,8 @@ class Compiler:
             if result and result[-1]["span"][1] > start:
                 self.clock.voice.fail(source + ".start", "simultaneous captions unsupported")
             result.append(caption)
-        if self.holds or any("chars" in self.clock.cues[name][0] for name in names):
-            return compile_captions(self.clock, {c["id"]: c for c in result}, self.holds)
+        if overrides or self.holds or any("chars" in self.clock.cues[c["id"]][0] for c in result):
+            return compile_captions(self.clock, {c["id"]: c for c in result}, self.holds, self.speakers, overrides)
         return result, None
 
     def compile(self):

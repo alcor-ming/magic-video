@@ -59,6 +59,26 @@ variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 
 
 导入和规划均按[资源契约](../contracts/show/README.md)校验。可按报错路径修正对应字段。分层舞台的 check 会逐帧检查，checkedFrames 记录检查帧数。预览和检查的 images 含[投影报告](../contracts/frame/README.md)。遇到遮挡，先按报告中的节点 ID 和相交框调整站位、纸牌或道具。确有意图时可在 allowedOcclusions 中给出例如 `{"target":"guest","occluder":"table","span":[90,120],"reason":"前景桌沿掠过下巴"}`，眼区与开场主角始终受保护。
 
+### 按段换边与角色字幕
+
+在 Show 中写 `captions: [intro, {cue: lift, side: right}, explain]`，只有 lift 强制靠右，另外两段随各自说话人的默认 side。同人换边会重新弹入，换边前的逐字屏仍需满足 0.8 秒。若报 `CAPTION_TIMING_CONFLICT`，请调整断句或换边点。
+
+用 `import --kind media --file crest.png --uri asset://work/crest` 导入角饰，再将下列对象设为资源清单中 `speakers.host.captionSkin` 的值。省略整个 ornament 可只留花框和名字。省略整个 captionSkin 则沿用暖纸条与头像胶囊。
+
+```json
+{
+  "stripBg": "#fff5dc", "stripBorder": "#226264", "stripInner": "#dfb265",
+  "stripShadow": "#14283088", "textUnread": "#8c6a51", "textRead": "#06464b",
+  "plateText": "#134f50", "plateBorder": "#226264", "plateAccent": "#c8903e",
+  "ornament": {
+    "uri": "asset://work/crest", "width": 136, "height": 112, "top": -24,
+    "edgeOffset": -72, "overhang": 72, "padNear": 69, "padFar": 40
+  }
+}
+```
+
+按 1920 宽标注，top 从名牌顶边量，edgeOffset 从当前侧量，负值向外。overhang 表示需为外伸部分预留的宽度，padNear 和 padFar 分别为靠角饰侧和另一侧的文字内边距。右侧默认镜像角饰，含文字的图建议设 `mirrorRight: false`。先预览最长一行与换边前后帧，再用 check 确认角饰避开脸、眼和页面保护区。字段限制见[资源契约](../contracts/show/README.md#showresourcesv1)。
+
 ## 修订与失效
 
 每件作品的 objects 保存输入和不可变修订，按 SHA-256 读回核验。同目录暂存、fsync、原子替换。work.json 只记录 rev 和修订摘要历史。全作品共享短写锁，锁内比较 expected_rev，冲突报 cas-conflict，长作业可通过 commit 的 candidate 参数留到独立 candidates 目录。横竖版共享字节，分版后的选择独立。读取或检查不自动接受。

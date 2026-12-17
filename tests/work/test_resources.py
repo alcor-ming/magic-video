@@ -1,4 +1,5 @@
 import base64
+from importlib import import_module
 import json
 import struct
 import zlib
@@ -14,6 +15,12 @@ WORK = "asset://work/figure"
 OTHER = "asset://public/stage/other"
 
 
+def caption_skin(uri=WORK):
+    return dict(stripBg="#ffd", stripBorder="#345f", textUnread="#6789ab", textRead="#112233ff",
+                plateBorder="#345", plateText="#123", ornament=dict(uri=uri, width=100, height=80,
+                top=-12, edgeOffset=-45, overhang=45, padNear=60, padFar=40))
+
+
 def png(red=220):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
@@ -24,6 +31,48 @@ def png(red=220):
 
 
 class Resources(Journey):
+    def test_caption_skin_fields(self):
+        validate = import_module("core.media.import.inputs").resources
+        path = "$.speakers.host.captionSkin"
+
+        def inspect(skin):
+            return validate(dict(schema="ShowResources/v1", speakers=dict(host=dict(captionSkin=skin))))
+
+        skin = caption_skin()
+        art = skin.pop("ornament")
+        self.assertEqual(inspect(skin), {})
+        self.assertEqual(inspect(dict(skin, frameStyle="filigree", ornament=dict(art, mirrorRight=False))),
+                         {WORK: path + ".ornament.uri"})
+        bad = [(None, ""), (dict(skin, frameStyle="plain"), ".frameStyle"), (dict(skin, extra=0), ".extra")]
+        for key in skin:
+            bad.append(({k: v for k, v in skin.items() if k != key}, "." + key))
+        for key in [*skin, "stripInner", "stripShadow", "plateBgTop", "plateBgMid", "plateBgBottom", "plateAccent"]:
+            for value in ("#12345", "blue", '#fff"/><path>', "#zzzz", 42):
+                bad.append(({**skin, key: value}, "." + key))
+        for key in art:
+            bad.append((dict(skin, ornament={k: v for k, v in art.items() if k != key}), ".ornament." + key))
+        for key, values in dict(width=[0, 401, True], height=[-1, 400.1], top=[-201, 201],
+                                edgeOffset=[-201, 201], overhang=[-1, 301], padNear=[-1, 301],
+                                padFar=[-1, 301], mirrorRight=[1], extra=["x"], uri=["file:a"]).items():
+            for value in values:
+                bad.append((dict(skin, ornament={**art, key: value}), ".ornament." + key))
+        for item, suffix in bad:
+            with self.subTest(item=item), self.assertRaises(ContractError) as caught:
+                inspect(item)
+            self.assertEqual(caught.exception.rule_id, path + suffix)
+
+    def test_ornament_catalog(self):
+        self.ready()
+        manifest = self.base / "resources.json"
+        for uri, error in [(URI, "kind-mismatch"), (WORK, "missing-asset")]:
+            manifest.write_bytes(encode(dict(schema="ShowResources/v1", speakers=dict(mei=dict(captionSkin=caption_skin(uri))))))
+            self.add("resources", manifest)
+            self.assertIn("$.speakers.mei.captionSkin.ornament.uri", str(self.cli("plan", error=error)))
+        art = self.base / "crest.png"
+        art.write_bytes(png())
+        self.add("media", art, "--uri", WORK)
+        self.assertIn(WORK, self.cli("plan")["formal"]["closure"])
+
     def test_overlay(self):
         path = self.gen / "generation.json"
         data = json.loads(path.read_bytes())

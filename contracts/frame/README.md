@@ -12,11 +12,13 @@ Node 和浏览器共享 `web/stage3d-core/evaluate/frame.mjs`。`evaluateFrame(p
 |---|---|
 | `schema,n,primarySurface` | 唯一主表面 `Stage(stageId)` 或 `Page(instanceId,cardId,inFrame,sourceIn)`，以 `kind` 区分。 |
 | `localFrame,page,labels` | Stage 前两项为 null，只呈现舞台标题。Page 从 `sourceIn + (n - inFrame)` 调 `evaluate(localFrame,immutableInputs)`，返回 `pagePrimitives,labels,protectedRects`。页面无自有时钟、外部加载或第二画布。 |
-| `overlaySlot,caption,captionContext` | `null` 表示无头像，Portrait 有 `speakerId,assetHandle,safeSlot,identifiesSpeaker`。保护区为视口百分比 `[left,top,width,height]`。先保护字幕、脸、钩子、关键图文，再从右至左选槽，否则隐藏。`activeSpeakerId,speakerSide` 来自字幕映射。仅可见且可识别的同人头像令 `hideSpeakerPlate` 为真。 |
-| `caption.runs,speakerPlate` | 逐字屏的每个 run 在 n ≥ highlightFrame 时 highlighted。独立名牌返回 speakerId、progress、opacity，入场 0.2 秒从下方 14 px、0.9 倍淡入。长空白、轮外和可识别同人头像接管时为 null。短空白仍按上一屏宽度定位，返台按原相位显示。 |
+| `overlaySlot,caption,captionContext` | `null` 表示无头像，Portrait 有 `speakerId,assetHandle,safeSlot,identifiesSpeaker`。保护区为视口百分比 `[left,top,width,height]`。先保护字幕、脸、钩子、关键图文，再从右至左选槽，否则隐藏。`activeSpeakerId` 取当前字幕说话人。边位 `speakerSide` 依次取字幕、名牌轮次、说话人默认值。可见的同人 shell 或可识别的同人头像令 `hideSpeakerPlate` 为真，`speakerPlate` 为 null，保留 `caption.speakerId`。 |
+| `caption.runs,speakerPlate` | 逐字屏的每个 run 在 n ≥ highlightFrame 时 highlighted。独立名牌返回 speakerId、side、progress、opacity，入场 0.2 秒从下方 14 px、0.9 倍淡入。长空白、轮外和可识别同人头像接管时为 null。短空白和 hold 尾段用同轮同侧不晚于 n 的末屏隐藏占位，若尚未出现则用该轮首屏。返台按原相位显示。 |
 | `camera,lighting,positions,anchors,actions` | 单相机 `eye,aim,fovY`，灯组为昼暮夜三权重，节点与支点均为世界坐标，动作按通道索引。 |
 
-资源包与逐字模式共用暖纸字幕条。基准 1920 宽字号 76 px，480 宽字号 19 px。正文居中，名牌按 side 浮在条上方。字色从 `#6b5a48` 变为 `#2a1a10`，每次 seek 根据整数帧重建。声明字体时宿主从闭包字节创建 FontFace，等待加载和 document.fonts.ready 后测量与预热。禁用字形合成，截图前通过 CDP 检查实际绘制字形，系统回退即失败。
+资源包与逐字模式默认共用暖纸字幕条。基准 1920 宽字号 76 px，480 宽字号 19 px。正文居中，名牌按 side 浮在条上方。字色从 `#6b5a48` 变为 `#2a1a10`，每次 seek 根据整数帧重建。声明字体时宿主从闭包字节创建 FontFace，等待加载和 document.fonts.ready 后测量与预热。禁用字形合成，截图前通过 CDP 检查实际绘制字形，系统回退即失败。
+
+配置 `captionSkin` 时，字幕条按当前说话人取底色、边线、硬阴影和未读、已读字色，隐藏名牌时仍生效。名牌仅显示双层花框、名字与可选角饰。按 1920 宽等比缩放，名牌默认从当前侧内收 16 px，压入条顶 14 px。右侧仅镜像角饰，可用 `mirrorRight: false` 关闭。长行按角饰外伸量加大内收，避免越出视口。角饰独立参与演员遮挡和页面保护区检查。
 
 合成顺序为不透明主表面、可选头像、当前页 L4、唯一根 L5。关闭字幕不创建 L5。讲述卡前 `[0,ceil(2p/q))` 检查可见主角、钩子、避让、安全区与溢出。示例第 210 帧 `localFrame=0`，`caption.id=explain`，`hideSpeakerPlate=true`。第 270 帧 `localFrame=null`、同句恢复名牌。非法例为第 210 帧局部时间 210，或请求第 360 帧。
 

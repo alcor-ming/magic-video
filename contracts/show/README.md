@@ -27,7 +27,7 @@ UTF-8 YAML 1.2 子集接受每层两空格的块映射、列表、单行流式�
 | `stage` | `set` 引用舞台。`nodes` 含 `id,asset,at,pivots`，节点类型取自 `assets[asset].kind`，道具可选 `parent` 指向 `节点.支点`。`at` 为相对父支点偏移，根使用世界坐标。`actions` 每通道唯一，支点写 `target,span,delta,after`，结束模式 hold 或 reset。发光写 `target: 节点.glow` 及 `keys`，每键含 `frame,value`，取值 0 到 1。 |
 | `lighting,camera` | 严格递增的非空 `frame` 序列。灯光键带 day、dusk、night 之一的 `preset`。镜头键带 `eye,aim,fovY`，目标须为已声明支点。 |
 | `edit` | 有序 `span` 必须首尾衔接。A 写 `surface,span`，进入段可选 `via`。B 加唯一实例 `id`、`page,sourceIn`，可选 `portrait` 含 `speakerId,assetHandle,identifiesSpeaker`。 |
-| `speakers,captions,titles` | 说话人声明 `id,side`，方位 left 或 right。可选 `hold` 以秒计，至少 2.5。字幕列出 cue ID，允许空表与静默，拒绝同时发言。对齐表每条含唯一 `id`、去前摇与混音偏移后的整数样本 `start,end`、`speaker` 和文字句柄 `text`。舞台标题含 `span,text,role`，角色为 hook 或 label。 |
+| `speakers,captions,titles` | 说话人声明 `id,side`，方位 left 或 right。可选 `hold` 以秒计，至少 2.5。字幕可混排 cue ID 和 `{cue: id, side: right}`。字符串沿用说话人默认侧，映射只接受必填的 cue 和 side，side 限 left、right，覆盖只对本段有效。允许空表与静默，拒绝同时发言。对齐表每条含唯一 `id`、去前摇与混音偏移后的整数样本 `start,end`、`speaker` 和文字句柄 `text`。舞台标题含 `span,text,role`，角色为 hook 或 label。 |
 
 时间字段接收非负安全整数帧或 `"@cue:explain.end - 0.5s"`。语法为 `@cue:<id>.(start|end)` 后可接一次有符号偏移，`f` 仅允许整数，`s` 允许十进制定点。`@word:<cueId>.<wordId>.(start|end)` 采用相同偏移规则。词首尾取范围内首末已对齐字的起止样本。无词表、未知词或全标点无时间的词在引用字段报错。编译器以 `Fraction` 一次求 `ceil((a/S + u/v) * p/q + k)`，共享有理边界复用量化结果，整数保持原值。先检查精确范围，再检查半开区间与碰撞。总帧数 N 可作右端，绘制仅用 `[0,N)`。播放查询 `playback_frame` 独立取 `floor(t * p/q)`。
 
@@ -58,9 +58,9 @@ cues:
 
 `compile_show(show_text, alignment_text, audio_id)` 返回只读映射和报告。递归映射与元组以 `json.dumps(plan, default=dict)` 导出。顶层为 `schema,id,width,height,frames,fps,assets,stage,camera,lighting,edit,speakers,captions,titles`。`fps` 为约分的 `{p,q}`。时间量均为 JS 安全整数帧。映射按键排序，节点父先子后，动作以通道索引，字幕与标题按区间排序。`assets` 按 ID 索引，`speakers` 映射方位。每段 `edit` 包含 `span,primarySurface` 及可选 `portrait`，字幕含 `id,span,speakerId,text`。无主轨原文、源码路径或第二时间字段。
 
-仅带字表的可见 cue 启用断屏。每屏新增 `anchorIds` 和 `runs: [{text, highlightFrame}]`，保留首个来源 cue 的 id 和 text 句柄。空格算 30，其他 U+2000 以下码点算 58，其余算 100，总分上限 1600。优先句读、长停顿和靠右的断点。段尾最多自然延长 0.45 秒，短屏另借空隙补至 0.8 秒。仍短则合并相邻屏，再按同人整组逆向求可行分割。切换说话人、隐藏 cue 和句级字幕阻止跨界合并。原始时长与量化帧数须同时达标，无解报 `CAPTION_TIMING_CONFLICT`。
+仅带字表的可见 cue 启用断屏。每屏新增 `anchorIds` 和 `runs: [{text, highlightFrame}]`，保留首个来源 cue 的 id 和 text 句柄。空格算 30，其他 U+2000 以下码点算 58，其余算 100，总分上限 1600。优先句读、长停顿和靠右的断点。段尾最多自然延长 0.45 秒，短屏另借空隙补至 0.8 秒。仍短则合并相邻屏，再按同人整组逆向求可行分割。切换说话人、同人换边、隐藏 cue 和句级字幕阻止跨界合并。原始时长与量化帧数须同时达标，无解报 `CAPTION_TIMING_CONFLICT`。
 
-可选 `speakerPlates` 的每项含 `speakerId,on,off,gaps`，窗口和空白均为半开帧区间。默认覆盖发言轮，指定 hold 时取达到该时长的第一屏末，最迟到下一轮或片尾。以量化前的空白判定 1 秒重弹阈值。没有字表和 hold 的节目保留原句级计划。可选 `voiceEnvelope` 见[创作说明](../../docs/creation.md)。
+只要存在按段覆盖，每屏都写入有效 `side`，否则保留旧字幕字段。按连续的 `(speakerId, side)` 分轮，遇隐藏 cue 断轮。可选 `speakerPlates` 的每项含 `speakerId,side,on,off,gaps`，窗口和空白均为半开帧区间。默认覆盖发言轮，指定 hold 时取达到该时长的第一屏末，最迟到下一轮或片尾。以量化前的空白判定 1 秒重弹阈值。换边时新轮重新弹入 0.2 秒。没有可见字表、hold 或按段覆盖时保留原句级计划。可选 `voiceEnvelope` 见[创作说明](../../docs/creation.md)。
 
 最小样例的合法切段为 `{"span":[0,1],"primarySurface":{"kind":"Stage","stageId":"studio"}}`。非法 `{"span":[0,0],"primarySurface":{"kind":"Stage","stageId":"studio"}}` 为空区间。
 
@@ -82,7 +82,9 @@ cues:
 UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/actors/props/stages/pages/shells` 分别绑定 text、portrait 与说话人、actor、prop、stage、page、演示外壳。另可给 `fonts`、`brand` 和 `allowedOcclusions`，拒绝其他顶层键。同域键唯一，遵守 Show ID 语法且禁用 Object 原型成员和 prototype。跨域可重名，引用仅在目标类型内解析。允许按类型补充纸灯内置项。分层舞台的演员和普通纸片道具须提供实际图像资源。
 
 - fonts 以句柄映射到 `{uri, family, weight?, style?}`。只接受字体资产，family 由字母、数字、空格、下划线或短横线组成，weight 为 1 至 1000 的整数或十进制整数字符串，style 为 normal、italic 或 oblique。默认 400 和 normal。同族同字重同样式不得重复。
-- 文本为非空字符串。说话人公开名依次取 `displayName`、旧 `name`。可选 `voiceProfile` 只记录在创作输入里，舞台包移除该字段。头像和名牌图分别取 `portrait` 和 `iconUri`。
+- 文本为非空字符串。说话人公开名依次取 `displayName`、旧 `name`。可选 `voiceProfile` 只记录在创作输入里，舞台包移除该字段。头像和默认名牌图分别取 `portrait` 和 `iconUri`。
+- `speakers[id].captionSkin` 可选。必填颜色为 `stripBg,stripBorder,textUnread,textRead,plateBorder,plateText`，可选颜色为 `stripInner,stripShadow,plateBgTop,plateBgMid,plateBgBottom,plateAccent`。颜色仅接受十六进制 `#RGB`、`#RGBA`、`#RRGGBB`、`#RRGGBBAA`。可选 `frameStyle` 默认且只允许 `filigree`。
+- 皮肤可含 `ornament`。必填 `uri` 为目录中 png、jpg 或 jpeg 的 `asset://` 引用，自动进入依赖闭包。尺寸以 1920 宽为基准，必填数值 `width,height` 属于 (0,400]，`top,edgeOffset` 属于 [-200,200]，`overhang,padNear,padFar` 属于 [0,300]。可选布尔值 `mirrorRight` 默认 true。皮肤和角饰均拒绝未知键。
 - `brand` 必须在 `text` 和指向 texts 的 `textRef` 中二选一，`dots` 给两个颜色。颜色用 CSS 十六进制 RGB、RGBA、RRGGBB 或 RRGGBBAA，带 #。
 - 分层舞台 `type=layered-stage` 含 layers 数组。演员、纸片道具及图层给默认 uri 或 sprite。sprite 含 uri、正整数 cols/rows/frames 和正数 fps，帧数不超过格数。可选 states 每项含非负安全整数半开 span，顺序不限，可相邻不可重叠。未覆盖帧使用默认姿态。所有嵌套资源 URI 按用途解析传递闭包。
 - 演员必填 faceBox。可选 faceMetrics 包含 foreheadY、chinY、eyeBox。两框均为原图左上为零的归一化 xyxy，左右、上下严格递增，额头高于下巴。姿态可覆盖标定。F 测量和豁免规则见[帧契约](../frame/README.md)。

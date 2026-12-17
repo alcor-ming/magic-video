@@ -1,9 +1,28 @@
 from contracts.work.model import encode
 from tests.admission.font_fixture import square_font
+from tests.work.test_resources import WORK, caption_skin, png
 from .fixture import Managed
 
 
 class KaraokeDelivery(Managed):
+    def test_themed_ornament_final_closure(self):
+        self.ready()
+        self.show.write_text(self.show.read_text().replace("[intro]", "[{cue: intro, side: right}]"))
+        self.add("show", self.show)
+        self.alignfile.write_bytes(encode(dict(cues=[dict(id="intro", start=0, end=96000,
+                                                         speaker="mei", text="lineOne")])))
+        self.cli("align", "--file", self.alignfile)
+        image = self.base / "crest.png"
+        image.write_bytes(png())
+        self.add("media", image, "--uri", WORK)
+        spec = dict(schema="ShowResources/v1", speakers=dict(mei=dict(displayName="A", captionSkin=caption_skin())))
+        manifest = self.base / "resources.json"
+        manifest.write_bytes(encode(spec))
+        self.add("resources", manifest)
+        self.assertIn(WORK, self.cli("plan")["formal"]["closure"])
+        self.accept_cover()
+        self.assertTrue(self.approve()["evidence"]["display"]["frames"])
+
     def test_work_font_closure_and_final_capture(self):
         self.ready()
         uri = "asset://work/square"

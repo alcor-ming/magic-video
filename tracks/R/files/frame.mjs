@@ -271,7 +271,7 @@ function plateAt(plan, frame) {
     start = to
   }
   const progress = Math.min(1, (frame - start) * 5 * plan.fps.q / plan.fps.p)
-  return { speakerId: event.speakerId, progress, opacity: progress }
+  return { speakerId: event.speakerId, side: event.side ?? plan.speakers[event.speakerId], progress, opacity: progress }
 }
 
 export function evaluateFrame(plan, frame, cards = {}, brandRect) {
@@ -289,7 +289,7 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
     ({ ...run, highlighted: frame >= run.highlightFrame })) } : line
   const plate = plateAt(plan, frame)
   const activeSpeakerId = caption?.speakerId ?? null
-  const speakerSide = activeSpeakerId ? plan.speakers[activeSpeakerId] : null
+  const speakerSide = caption?.side ?? plate?.side ?? (activeSpeakerId ? plan.speakers[activeSpeakerId] : null)
   const shell = entry.shell ? shellAt(plan,frame,world,activeSpeakerId) : []
   let localFrame = null
   let page = null
@@ -315,12 +315,12 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   const identity = activeSpeakerId ?? plate?.speakerId
   const hideSpeakerPlate = shell.some(item => item.speakerId === identity && item.progress > 0) ||
     Boolean(overlaySlot?.identifiesSpeaker && overlaySlot.speakerId === identity)
-  const fallback = shell.length && activeSpeakerId ? {speakerId:activeSpeakerId,progress:1,opacity:1} : null
+  const fallback = shell.length && activeSpeakerId ? {speakerId:activeSpeakerId,side:speakerSide,progress:1,opacity:1} : null
   const labels = primarySurface.kind === 'Stage' ? plan.titles.filter(item => active(item, frame)) :
     [...(page?.labels ?? []),...(early(plan, frame) ? plan.titles.filter(item=>item.role==='hook' && active(item,frame)) : [])]
   return { schema: 'FrameState/v1', n: frame, stageFrame, ...(transition && {transition}), primarySurface, overlaySlot, localFrame, page, labels, caption,
     ...(shell.length && {shell}), ...(plan.beats && {beats:plan.beats.filter(b => active(b,frame))}),
-    speakerPlate: hideSpeakerPlate ? null : fallback ?? plate,
+    speakerPlate: hideSpeakerPlate ? null : plate ?? fallback,
     captionContext: { activeSpeakerId, speakerSide, hideSpeakerPlate }, camera, lighting, ...world }
 }
 
