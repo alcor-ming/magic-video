@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process'
 import {paperFixture,png} from '../stage3d/paper_fixture.mjs'
 
-export function spatialFixture({pre=12,layered=false,change}={}) {
+export function spatialFixture({pre=12,layered=false,videoOpening=false,change}={}) {
   const {pack}=paperFixture()
   const {resources:r}=pack
   delete r.fonts
@@ -38,7 +38,23 @@ export function spatialFixture({pre=12,layered=false,change}={}) {
     delete r.props.device.receiver
   }
   r.pages={one:{type:'calibration-grid'},two:{type:'calibration-grid',background:'#612d50'}}
+  if (videoOpening) Object.assign(r.texts,{hook:'REPLAY',line:'Look at this recording'})
   change?.(r,pack.assets)
+  const edits = videoOpening ? `
+  - {span: [0, 75], surface: B, id: B1, page: one, sourceIn: 0}
+  - {span: [75, 360], surface: A, via: {kind: portal, span: [75, 123], carrier: pc.screen, path: {mode: pivot, yawDeg: 10, baseDeltaDeg: -120, openDeg: 102, ease: quintic, postrollFrames: 3}}}
+titles:
+  - {span: [0, 61], role: hook, text: hook}
+beats:
+  - {beatId: pop, anchor: 0, action: hook-burst, intent: pop, duration: 18, screenIds: [B1]}
+captions: [line]` : `
+  - {span: [0, 75], surface: A}
+  - {span: [75, 180], surface: A, via: {kind: flat-to-depth, span: [75, 111], path: {holdFrames: 8, fov: 4, shift: -0.06}}}
+  - {span: [180, 240], surface: B, id: B1, page: one, sourceIn: 12, via: {kind: portal, span: [120, 180], carrier: pc.screen, path: {mode: pivot, yawDeg: 10, baseDeltaDeg: -120, openDeg: 102, ease: quintic${pre?', prerollFrames: '+pre:''}}}}
+  - {span: [240, 300], surface: B, id: B2, page: two, sourceIn: 0, via: {kind: disc, span: [232, 249]}}
+  - {span: [300, 360], surface: A, via: {kind: portal, span: [300, 348], carrier: pc.screen, path: {mode: reverse}}}
+titles: []
+captions: []`
   const show=`schema: Show/v1
 id: optics
 canvas: {width: 960, height: 540, fps: 30, frames: 360}
@@ -50,7 +66,7 @@ assets:
   - {id: stand, kind: prop}
   - {id: pointer, kind: prop}
   - {id: one, kind: page, frames: 100}
-  - {id: two, kind: page, frames: 80}
+  - {id: two, kind: page, frames: 80}${videoOpening ? '\n  - {id: hook, kind: text}\n  - {id: line, kind: text}' : ''}
 speakers:
   - {id: mei, side: left}
   - {id: lin, side: right}
@@ -69,26 +85,22 @@ lighting:
 camera:
   - {frame: 0, eye: [0, 1.2975, 3.4], aim: pc.focus, fovY: 32}
 shell: {shellRef: lab, left: mei, right: lin}
-edit:
-  - {span: [0, 75], surface: A}
-  - {span: [75, 180], surface: A, via: {kind: flat-to-depth, span: [75, 111], path: {holdFrames: 8, fov: 4, shift: -0.06}}}
-  - {span: [180, 240], surface: B, id: B1, page: one, sourceIn: 12, via: {kind: portal, span: [120, 180], carrier: pc.screen, path: {mode: pivot, yawDeg: 10, baseDeltaDeg: -120, openDeg: 102, ease: quintic${pre?', prerollFrames: '+pre:''}}}}
-  - {span: [240, 300], surface: B, id: B2, page: two, sourceIn: 0, via: {kind: disc, span: [232, 249]}}
-  - {span: [300, 360], surface: A, via: {kind: portal, span: [300, 348], carrier: pc.screen, path: {mode: reverse}}}
-titles: []
-captions: []
+edit:${edits}
 `
+  const cues = videoOpening ? [{id:'line',text:'line',speaker:'mei',start:0,end:60*1600}] : []
   const plan=JSON.parse(execFileSync('python3',['-B','-c',`
 import sys,json
 from importlib import import_module
 from core.domain.timeline.compiler import compile_show
 from core.domain.work.plan import bind_paper,check_bindings
-show,r=json.load(sys.stdin)
-voice=dict(audioId="silent",sampleRate=48000,samples=576000,cues=[])
+show,r,cues=json.load(sys.stdin)
+voice=dict(audioId="silent",sampleRate=48000,samples=576000,cues=cues)
 plan,_=compile_show(show,voice,"silent")
 import_module("core.media.import.inputs").resources(r)
 check_bindings(r,plan)
+if cues:
+    plan=dict(plan,voiceEnvelope=dict(sampleRate=48000,stepSamples=1600,rms=[3000]*60+[0]*300))
 print(json.dumps(bind_paper(r,plan,voice),default=dict))
-`],{input:JSON.stringify([show,r])}))
+`],{input:JSON.stringify([show,r,cues])}))
   return {plan,pack}
 }

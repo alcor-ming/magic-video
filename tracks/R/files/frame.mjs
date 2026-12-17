@@ -246,7 +246,8 @@ function shellAt(plan,frame,world,speaker) {
     const {side,speakerId,enter,exit} = run
     const portal = n=>plan.edit.some(e=>e.span[0]===n && e.via?.kind==='portal')
     const delay = Number(portal(enter[0])), early = Number(portal(exit[1]))
-    const phase = Math.min((frame-enter[0]+1-delay)/Math.max(1,enter[1]-enter[0]-delay),
+    const arrival = enter[0]===0 ? 1 : (frame-enter[0]+1-delay)/Math.max(1,enter[1]-enter[0]-delay)
+    const phase = Math.min(arrival,
       (exit[1]-frame-early)/Math.max(1,exit[1]-exit[0]-early))
     const id = plan.stage.nodes.find(node => plan.stage.paper?.actors[node.id]?.speakerId === speakerId)?.id
     const speaking = (world.paper?.speakerId ?? speaker) === speakerId
@@ -315,7 +316,8 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   const hideSpeakerPlate = shell.some(item => item.speakerId === identity && item.progress > 0) ||
     Boolean(overlaySlot?.identifiesSpeaker && overlaySlot.speakerId === identity)
   const fallback = shell.length && activeSpeakerId ? {speakerId:activeSpeakerId,progress:1,opacity:1} : null
-  const labels = primarySurface.kind === 'Stage' ? plan.titles.filter(item => active(item, frame)) : page?.labels ?? []
+  const labels = primarySurface.kind === 'Stage' ? plan.titles.filter(item => active(item, frame)) :
+    [...(page?.labels ?? []),...(early(plan, frame) ? plan.titles.filter(item=>item.role==='hook' && active(item,frame)) : [])]
   return { schema: 'FrameState/v1', n: frame, stageFrame, ...(transition && {transition}), primarySurface, overlaySlot, localFrame, page, labels, caption,
     ...(shell.length && {shell}), ...(plan.beats && {beats:plan.beats.filter(b => active(b,frame))}),
     speakerPlate: hideSpeakerPlate ? null : fallback ?? plate,
@@ -338,9 +340,10 @@ export function checkOpening(plan, frame, data) {
 
 export function checkComposition(plan, frame, data, allowed = [], opening = true) {
   const { actors = [], props = [], hook, overflow, obstacles = [] } = data
-  const lead = actors.find(a => a.isLead)
   const first = early(plan, frame)
   const checkLead = first && (opening || data.actors !== undefined)
+  const shellLead = checkLead && data.shellLead
+  const lead = shellLead || actors.find(a => a.isLead)
   const dom = [...(data.blockers ?? obstacles.map(rect => ({ id: 'label', rect }))),
     { id: 'subtitle', rect: subtitleRect }]
   if (hook) dom.push({ id: 'hook', rect: hook })
@@ -423,7 +426,9 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
       conflict(subject, 'hook', 'title', hook, 'missing, unsafe or overflow')
     }
     for (const { id, rect } of dom) {
-      if (intersects(face, rect)) conflict(subject, id, 'face', overlap(face, rect), 'occluded')
+      if ((!shellLead || id !== subject.id) && intersects(face, rect)) {
+        conflict(subject, id, 'face', overlap(face, rect), 'occluded')
+      }
       if (id !== 'hook' && intersects(hook, rect)) {
         conflict({ id: 'hook', isLead: true }, id, 'title', overlap(hook, rect), 'occluded')
       }

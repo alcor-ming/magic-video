@@ -9,6 +9,28 @@ media = import_module("core.media.import.inputs")
 
 
 class Teaching(unittest.TestCase):
+    def test_evidence_layout_bounds(self):
+        base = dict(type="evidence-inset", uri="asset://work/camera")
+        inset = [1040, 60, 790, 460]
+        full = [0, 0, 1920, 1080]
+
+        def validate(**fields):
+            media.resources(dict(schema="ShowResources/v1", pages={"clip": dict(base, **fields)}))
+
+        for fields in (dict(bounds=inset), dict(layout="inset", bounds=inset),
+                       dict(layout="full"), dict(layout="full", bounds=full)):
+            with self.subTest(valid=fields):
+                validate(**fields)
+        for fields in ({}, dict(layout="inset"), dict(bounds=full), dict(layout="inset", bounds=full),
+                       dict(layout="full", bounds=inset), dict(layout="full", bounds=None),
+                       dict(layout="full", bounds=[1, 0, 1920, 1080]),
+                       dict(layout="full", bounds=[False, 0, 1920, 1080]),
+                       dict(layout="full", bounds=[0, 0, 1920, 1079])):
+            with self.subTest(invalid=fields), self.assertRaisesRegex(ContractError, "bounds"):
+                validate(**fields)
+        with self.assertRaisesRegex(ContractError, "layout"):
+            validate(layout="stretch", bounds=full)
+
     def test_word_bound_camera_section_and_rewind(self):
         show = INTEGER+"""
 beats:

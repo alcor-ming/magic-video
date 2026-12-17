@@ -17,11 +17,18 @@ def validate_page(page, path, *, valid, shape, handle, rows, vector, number):
             valid(type(frame) is int and number(frame) and frame >= 0, at+".frame")
 
     if kind == "evidence-inset":
-        shape(page, path, "type uri bounds", common+" keys")
-        vector(page["bounds"], 4, path+".bounds")
-        x, y, w, h = page["bounds"]
-        valid(480 <= w <= 864 and 240 <= h <= 480 and 0 <= x <= 1920-w and 0 <= y <= 864-h
-              and min(x, 1920-x-w) <= 120 and min(y, 864-y-h) <= 120, path+".bounds")
+        shape(page, path, "type uri", common+" keys layout bounds")
+        layout = page.get("layout", "inset")
+        valid(layout in ("inset", "full"), path+".layout")
+        if layout == "inset" or "bounds" in page:
+            bounds = page.get("bounds")
+            vector(bounds, 4, path+".bounds")
+            x, y, w, h = bounds
+            if layout == "full":
+                valid(bounds == [0, 0, 1920, 1080], path+".bounds")
+            else:
+                valid(480 <= w <= 864 and 240 <= h <= 480 and 0 <= x <= 1920-w and 0 <= y <= 864-h
+                      and min(x, 1920-x-w) <= 120 and min(y, 864-y-h) <= 120, path+".bounds")
         for key, at in rows(page, "keys", path):
             shape(key, at, "sourceFrame", "frame beatId")
             timing(key, at)

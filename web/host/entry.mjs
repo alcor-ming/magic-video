@@ -364,9 +364,17 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
           if (diagnostics && world) stampWorld(gl,frame)
           gl.finish()
         }
-        const layout = compose(state)
-        if (paper && projection) subtitleBlockers(root,layout)
-        const projectionReport = checkComposition(plan, frame, { ...layout, ...projection },
+        const page = state.primarySurface.kind === 'Page'
+        const labels = page ? state.labels.map(label=>plan.titles.includes(label) ?
+          {...label,text:bindings.texts[label.text]} : label) : state.labels
+        const layout = compose({...state,labels})
+        let shellLead
+        if (page && state.shell?.length) {
+          const m = state.shell.find(member=>member.side==='left') ?? state.shell[0]
+          shellLead = {id:m.side,isLead:true,calibrated:true,faceRect:m.rect,faceHeightPct:m.rect[3],visible:m.progress>0}
+        }
+        if ((paper && projection) || (shellLead && layout.hook)) subtitleBlockers(root,layout)
+        const projectionReport = checkComposition(plan, frame, { ...layout, ...projection, shellLead },
           bundle?.resources?.allowedOcclusions, opening)
         if (inspection && diagnosticIndex(options)) {
           const {width,height} = canvas

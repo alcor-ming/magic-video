@@ -221,7 +221,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
     if (overlaySlot) portraitIcon(portrait, overlaySlot, speakers, icons)
     labels.replaceChildren()
     if (textured && diagnostics) stamp(labels,n,1)
-    for (const label of textured ? [] : state.labels) {
+    for (const label of textured ? state.labels.filter(l => l.role === 'hook') : state.labels) {
       const node = element(labels, 'div')
       node.className = label.role
       if (label.top !== undefined) node.style.top = `${label.top}%`

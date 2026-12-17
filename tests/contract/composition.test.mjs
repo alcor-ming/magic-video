@@ -19,6 +19,24 @@ test('opening uses measured F, requires lead and respects the rational two-secon
   checkOpening(plan, 0, { actors: [{ ...small, calibrated: false, faceHeightPct: 10 }], hook })
 })
 
+test('opening shell skips its own face blocker and still enforces safe, clear faces and hooks', () => {
+  const shellLead = {id:'left',isLead:true,calibrated:true,visible:true,faceRect:[6,55,13,22],faceHeightPct:22}
+  const frame = {shellLead,hook,blockers:[{id:'left',rect:shellLead.faceRect}]}
+  checkOpening(plan,0,frame)
+  checkOpening(plan,59,frame)
+  for (const change of [{visible:false},{faceHeightPct:13.99},{faceRect:[4,55,13,22]},
+    {faceRect:[6,77,13,17]}]) {
+    assert.throws(()=>checkOpening(plan,0,{...frame,shellLead:{...shellLead,...change}}),/opening unreadable/)
+  }
+  for (const patch of [{hook:[6,55,22,15]}, {hook:[6,60,22,15]}, {hook:[74,15,22,27]},
+    {hook:null}, {overflow:true}]) {
+    assert.throws(()=>checkOpening(plan,0,{...frame,...patch}),/opening unreadable/)
+  }
+  for (const rect of [[6,55,10,10],[70,15,10,10]]) {
+    assert.throws(()=>checkOpening(plan,0,{...frame,blockers:[...frame.blockers,{id:'brand',rect}]}),/brand/)
+  }
+})
+
 test('four historical horizontal overlaps fail even with clear face centers', () => {
   for (const [n, pixels] of [[0, 58.7], [240, 75], [420, 68.3], [600, 61.1]]) {
     const second = { ...guest, bodyRect: [41 - pixels / 19.2, 15, 26, 72] }
