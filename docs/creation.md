@@ -79,6 +79,25 @@ variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 
 
 `brand.anchor` 定位门牌左上角，徽章偏移相对该点，均按 1920×1080 设计。检查时留足徽章外凸的空间，避免盖住演员或页面保护区。使用演示外壳时，`shells[id].skin` 可单独定义相同格式的皮肤。每个外壳都要给 `dots` 或 `skin`，旧双点外壳会继承顶层皮肤。外壳的 `anchor` 优先，`brandTextRef` 须与顶层 `textRef` 一致，若两处都写皮肤则内容也须一致。
 
+### 开场纸艺书签
+
+将下列字段并入资源清单，Show 中的 hook 标题引用 `opening`。用 `\n` 指定分行，建议每行不超过六个汉字。单行居中，第二行的强调词下方会出现笔刷底条。省略 `accentTerms` 会强调整个第二行，省略 `hookSkin` 会恢复原开场标题。
+
+```json
+{
+  "texts": {"opening": "一盏纸灯\n如何发光？"},
+  "hookSkin": {
+    "paperTop": "#fff9e9", "paperMid": "#f9eed8", "paperBot": "#f1e0be",
+    "outerBorder": "#134f50", "innerBorder": "#b97034",
+    "spineTop": "#287774", "spineBot": "#134f50",
+    "textMain": "#352039", "textAccent": "#b44a32",
+    "accentTerms": ["纸灯", "发光"], "brush": "#efaf72"
+  }
+}
+```
+
+书签沿用宿主离线字体。复用原有 `hook-burst` 节拍即可让书签绕圆眼微摆落印。默认位置为 [1068,124]，宽 726，倾角 -1.1°。预览时检查摆动两端和落印帧，整张书签须留在画面的 5%–95% 内，避开人脸、门牌和字幕。若报溢出，先缩短文案或调整分行。位置和颜色可按[资源契约](../contracts/show/README.md)调整。
+
 ### 按段换边与角色字幕
 
 在 Show 中写 `captions: [intro, {cue: lift, side: right}, explain]`，只有 lift 强制靠右，另外两段随各自说话人的默认 side。同人换边会重新弹入，换边前的逐字屏仍需满足 0.8 秒。若报 `CAPTION_TIMING_CONFLICT`，请调整断句或换边点。

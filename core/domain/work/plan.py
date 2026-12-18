@@ -38,6 +38,12 @@ def check_bindings(spec, plan):
     inputs = import_module("core.media.import.inputs")
     config = spec.get("stages", {}).get(plan["stage"]["stageId"], {})
     bind_pages(spec, plan, inputs.valid)
+    if "hookSkin" in spec:
+        for title in plan["titles"]:
+            if title["role"] == "hook":
+                key = title["text"]
+                text = spec.get("texts", {}).get(key, "").replace("\r\n", "\n")
+                inputs.valid(text.count("\n") + text.count("\r") <= 1, "$.texts." + key)
     custom = bool(config)
     selected = {node["asset"] for node in plan["stage"]["nodes"]}
     for key, asset in plan["assets"].items():

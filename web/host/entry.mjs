@@ -66,6 +66,10 @@ function bindingsFor(spec = {}) {
     bindings[section][id] = item
   }
   for (const [section, entries] of Object.entries(spec)) {
+    if (section === 'hookSkin') {
+      bindings.hookSkin = entries
+      continue
+    }
     if (['schema', 'brand', 'allowedOcclusions'].includes(section)) continue
     if (!Object.hasOwn(bindings, section) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
       throw Error(`invalid $.${section}`)

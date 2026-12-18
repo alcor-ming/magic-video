@@ -71,6 +71,116 @@ filter:drop-shadow(${vw(3)} ${vw(5)} ${vw(8)} #0a0e1c7a)}
 .brand.skinned .brand-pill{padding:${vw(3)} ${vw(12)};border-radius:999px;font-size:${vw(26)};font-weight:900;line-height:1.1}
 `
 
+const hookStyle = `
+.hook.skinned{max-width:none;padding:0;border:0;background:none;box-shadow:none;
+height:3.6em;transform-origin:8% 23%;letter-spacing:-.05em;font-weight:900;line-height:1.16}
+.hook.skinned .copy{position:absolute;left:1.21em;top:.65em;width:5.55em;height:2.32em;
+display:flex;flex-direction:column;align-items:center;justify-content:center}
+.hook.skinned .line{font-size:.96em}
+.hook.skinned .accent{position:relative;color:var(--textAccent);isolation:isolate}
+.hook.skinned .line:nth-child(2) .accent::before{content:"";position:absolute;z-index:-1;
+left:-.04em;right:0;bottom:.06em;height:.24em;background:var(--brush,var(--textAccent));
+opacity:var(--brushOpacity,.45);transform:rotate(-1deg);
+clip-path:polygon(1% 14%,23% 6%,77% 8%,100% 0,99% 32%,100% 44%,98% 97%,57% 91%,12% 100%,0 88%)}
+`
+
+const hookArt = `<svg viewBox="0 0 726 360" aria-hidden="true">
+  <defs>
+    <linearGradient id="hook-paper" x2="0" y2="1">
+      <stop stop-color="var(--paperTop)"/><stop offset=".56" stop-color="var(--paperMid)"/>
+      <stop offset="1" stop-color="var(--paperBot)"/>
+    </linearGradient>
+    <linearGradient id="hook-spine" x2="0" y2="1">
+      <stop stop-color="var(--spineTop)"/><stop offset="1" stop-color="var(--spineBot)"/>
+    </linearGradient>
+    <path id="hook-card" d="M47 36H663 Q669 36 669 42 A16 16 0 0 0 685 58
+      Q689 71 698 71 Q704 71 704 77 V285 Q704 291 698 291 Q689 291 685 304
+      A16 16 0 0 0 669 320 Q669 326 663 326 H47 Q41 326 41 320 A16 16 0 0 0 25 304
+      Q21 291 12 291 Q6 291 6 285 V77 Q6 71 12 71 Q21 71 25 58 A16 16 0 0 0 41 42 Q41 36 47 36Z"/>
+    <clipPath id="hook-cut"><use href="#hook-card"/></clipPath>
+    <path id="hook-star" d="M0 -15 Q2 -3 12 0 Q2 3 0 15 Q-2 3 -12 0 Q-2 -3 0 -15Z"/>
+    <g id="hook-scroll">
+      <path d="M105 48 H650 Q657 48 659 55 Q663 66 674 68 Q677 78 687 81 Q692 82 692 88 V181
+        M616 48 Q630 48 637 56 C649 69 662 58 654 54 Q650 52 650 57
+        M692 125 Q692 113 684 104 C674 93 682 84 686 90 Q688 94 684 94"
+        fill="none" stroke="var(--innerBorder)" stroke-width="2"/>
+      <use href="#hook-star" transform="translate(665 82) scale(.8)" fill="var(--innerBorder)"/>
+    </g>
+  </defs>
+  <g style="filter:drop-shadow(0 6px 5px color-mix(in srgb,var(--shadow,var(--textMain)) 24%,transparent))">
+    <rect x="22" y="46" width="694" height="292" rx="24" transform="rotate(3 369 192)"
+      fill="var(--backBg,var(--paperBot))" stroke="var(--backBorder,var(--innerBorder))" stroke-width="4"/>
+    <use href="#hook-card" fill="url(#hook-paper)"/>
+    <g clip-path="url(#hook-cut)">
+      <path fill="url(#hook-spine)" d="M26 36H98V326H26Z"/>
+      <path stroke="var(--paperMid)" stroke-opacity=".65" stroke-width="1.5" d="M33 36V326 M91 36V326"/>
+    </g>
+    <use href="#hook-card" fill="none" stroke="var(--outerBorder)" stroke-width="7"/>
+    <use href="#hook-scroll"/><use href="#hook-scroll" transform="translate(0 362) scale(1 -1)"/>
+    <path d="M105 48V314 M19 90V272" stroke="var(--innerBorder)" stroke-width="2"/>
+    <g fill="var(--ornament,var(--paperTop))">
+      <path d="M62 127L84 165 62 203 40 165Z M62 133L44 165 62 197 80 165Z" fill-rule="evenodd"/>
+      <use href="#hook-star" transform="translate(62 165) scale(1.15 1.4)"/>
+      <path d="M61 213H63V241H61Z M61 101H63V117H61Z"/>
+    </g>
+    <g fill="var(--ornamentDot,var(--paperMid))">
+      <circle cx="62" cy="255" r="3"/><circle cx="62" cy="269" r="5"/><circle cx="62" cy="283" r="3"/>
+    </g>
+    <circle cx="62" cy="79" r="16" fill="var(--eyeletRing,var(--innerBorder))" stroke="var(--spineBot)" stroke-width="3"/>
+    <circle cx="62" cy="79" r="10" fill="var(--textMain)" stroke="var(--paperTop)" stroke-width="2"/>
+    <path d="M61 82 C52 52 29 49 33 23 C38 -11 93 5 76 44 Q65 65 64 81"
+      fill="none" stroke="var(--cord,var(--innerBorder))" stroke-width="5" stroke-linecap="round"/>
+    <path d="M60 81 C51 52 28 49 32 23 C37 -11 92 5 75 44 Q64 65 63 80"
+      fill="none" stroke="var(--paperTop)" stroke-opacity=".45" stroke-width="1.4"/>
+  </g>
+</svg>`
+
+function hookLine(parent, text, terms, second) {
+  const line = element(parent, 'span')
+  line.className = 'line'
+  const matches = new Uint8Array(text.length)
+  for (const term of terms ?? (second ? [text] : [])) {
+    if (!term) continue
+    for (let i = text.indexOf(term); i >= 0; i = text.indexOf(term, i + 1)) {
+      matches.fill(1, i, i + term.length)
+    }
+  }
+  for (let i = 0; i < text.length;) {
+    const start = i, accent = matches[i]
+    while (matches[i] === accent) i++
+    const part = text.slice(start, i)
+    if (accent) {
+      const span = element(line, 'span')
+      span.className = 'accent'
+      span.textContent = part
+    } else line.append(part)
+  }
+}
+
+function dressHook(hook, skin, burst, frame) {
+  const { anchor: [x, y] = [1068, 124], width = 726, rotateDeg = -1.1, accentTerms } = skin
+  const [start, end] = burst?.span ?? [0, 1]
+  const phase = burst ? (frame - start + .5) / (end - start) : 0
+  const pulse = Math.sin(Math.PI * phase)
+  const swing = Math.sin(2 * Math.PI * phase)
+  const scale = 1 + .020 * pulse - .005 * Math.sin(3 * Math.PI * phase)
+  const lines = hook.textContent.split(/\r\n?|\n/)
+  hook.classList.add('skinned')
+  Object.assign(hook.style, { left: vw(x), top: vw(y), width: vw(width), fontSize: vw(width / 7.26),
+    color: skin.textMain,
+    transform: `rotate(${rotateDeg + 2 * (swing + pulse)}deg) translateY(${.09 * pulse - .13 * swing}em) scale(${scale})` })
+  for (const [key, value] of Object.entries(skin)) {
+    if (key === 'brushOpacity' || typeof value === 'string' && value.startsWith('#')) {
+      hook.style.setProperty('--' + key, value)
+    }
+  }
+  hook.innerHTML = hookArt
+  const copy = element(hook, 'span')
+  copy.className = 'copy'
+  lines.forEach((text, i) => hookLine(copy, text, accentTerms, i === 1))
+  return lines.length > 2 || copy.scrollWidth > copy.clientWidth
+}
+
 const filigree = `
 #caption .paper-line.skinned{border:0;padding:0 ${vw(55)};line-height:${vw(123)};border-radius:${vw(8)}}
 #caption .plate.skinned{bottom:calc(100% - ${vw(14)});min-width:${vw(180)};height:${vw(66)};
@@ -339,7 +449,7 @@ function applySafeZone(targets, zone) {
 export function layers(root, plan, resources, diagnostics, icons) {
   const paper = Boolean(icons || plan.speakerPlates)
   element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke + filigree : '') +
-    (resources.brand?.skin ? bookmark : '')
+    (resources.brand?.skin ? bookmark : '') + (resources.hookSkin ? hookStyle : '')
   const canvas = element(root, 'canvas')
   canvas.width = plan.width
   canvas.height = plan.height
@@ -441,7 +551,9 @@ export function layers(root, plan, resources, diagnostics, icons) {
     }
     const hook = labels.querySelector('.hook')
     const burst = state.beats?.find(b=>b.action==='hook-burst' || b.intent==='hook-burst')
-    if (hook && burst) {
+    let overflow = false
+    if (hook && resources.hookSkin) overflow = dressHook(hook, resources.hookSkin, burst, n)
+    else if (hook && burst) {
       const [start,end] = burst.span
       const kick = Math.sin(Math.PI*(n-start+.5)/(end-start))
       hook.style.transform = `rotate(${-2+3*kick}deg) translateY(${-9*kick}px)`
@@ -486,7 +598,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
     if (overlaySlot) blockers.push({id:'portrait',rect:bounds(portrait)})
     root.getBoundingClientRect()
     return { hook: hook && hook.checkVisibility() && bounds(hook),
-      overflow: hook && (hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),
+      overflow: hook && (overflow || hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),
       blockers, obstacles: blockers.map(b => b.rect), safeZone }
   }
   return { canvas, compose, brandRect }

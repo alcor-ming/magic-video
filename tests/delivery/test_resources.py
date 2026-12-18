@@ -1,9 +1,25 @@
 from contracts.work.model import encode
-from tests.work.test_resources import WORK, brand_skin, png
+from tests.work.test_resources import WORK, brand_skin, hook_skin, png
 from .fixture import Managed
 
 
 class StageDelivery(Managed):
+    def test_hook_skin_delivery(self):
+        self.ready()
+        manifest = self.base / "resources.json"
+        skin = dict(hook_skin(), anchor=[1100, 150], width=660, rotateDeg=0, accentTerms=["亮"])
+        manifest.write_bytes(encode(dict(schema="ShowResources/v1", texts=dict(opening="纸灯\\n亮了"), hookSkin=skin)))
+        self.add("resources", manifest)
+        first, cut, replay = self.cli("preview", "--frames", "0", "4", "0")["images"]
+        self.assertEqual(first, replay)
+        rect = next(row["rect"] for row in first["projectionReport"]["dom"] if row["id"] == "hook")
+        for actual, expected in zip(rect, [1100 / 19.2, 150 / 10.8, 660 / 19.2, 660 * 360 / 726 / 10.8]):
+            self.assertAlmostEqual(actual, expected, delta=.01)
+        self.assertFalse(any(row["id"] == "hook" for row in cut["projectionReport"]["dom"]))
+        self.accept_cover()
+        evidence = self.approve()["evidence"]["display"]
+        self.assertEqual(self.cli("render")["receipt"]["frames"], [row["sha256"] for row in evidence["frames"]])
+
     def test_brand_emblem_delivery(self):
         self.ready()
         art = self.base / "mark.png"

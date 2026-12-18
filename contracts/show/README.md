@@ -79,7 +79,7 @@ cues:
 
 ## ShowResources/v1
 
-UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/actors/props/stages/pages/shells` 分别绑定 text、portrait 与说话人、actor、prop、stage、page、演示外壳。另可给 `fonts`、`brand` 和 `allowedOcclusions`，拒绝其他顶层键。同域键唯一，遵守 Show ID 语法且禁用 Object 原型成员和 prototype。跨域可重名，引用仅在目标类型内解析。允许按类型补充纸灯内置项。分层舞台的演员和普通纸片道具须提供实际图像资源。
+UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/actors/props/stages/pages/shells` 分别绑定 text、portrait 与说话人、actor、prop、stage、page、演示外壳。另可给 `fonts`、`brand`、`hookSkin` 和 `allowedOcclusions`，拒绝其他顶层键。同域键唯一，遵守 Show ID 语法且禁用 Object 原型成员和 prototype。跨域可重名，引用仅在目标类型内解析。允许按类型补充纸灯内置项。分层舞台的演员和普通纸片道具须提供实际图像资源。
 
 - fonts 以句柄映射到 `{uri, family, weight?, style?}`。只接受字体资产，family 由字母、数字、空格、下划线或短横线组成，weight 为 1 至 1000 的整数或十进制整数字符串，style 为 normal、italic 或 oblique。默认 400 和 normal。同族同字重同样式不得重复。
 - 文本为非空字符串。说话人公开名依次取 `displayName`、旧 `name`。可选 `voiceProfile` 只记录在创作输入里，舞台包移除该字段。头像和默认名牌图分别取 `portrait` 和 `iconUri`。
@@ -88,6 +88,10 @@ UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/ac
 - `brand` 必须在 `text` 和指向 texts 的 `textRef` 中二选一。至少给出 `dots` 或 `skin` 之一。若给 `dots`，须有两个颜色。无皮肤时沿用双点门牌。可选 `brand.anchor` 是以 1920×1080 为基准的门牌左上角坐标 [x,y]，皮肤默认 [72,46]。颜色仅接受 `#RGB`、`#RGBA`、`#RRGGBB`、`#RRGGBBAA`。
 - `brand.skin` 和 `shells[id].skin` 必填颜色为 `bgTop,bgBottom,innerBorder,outerBorder,primaryColor`，可选颜色为 `outerGlow,shadow,secondaryColor,separatorColor,pillBorder,pillBg,pillColor`。可选 `style` 默认且只允许 `bookmark`。可选尺寸按 1920 宽等比缩放，`height` 取 (24,140]，默认 68。左右圆角 `radiusLeft,radiusRight` 取 [0,60]，默认 10、22。左右内边距 `padLeft,padRight` 取 [8,220]，默认各 28，有徽章时左侧默认 66。
 - 可选 `skin.emblem` 必含 `uri,size,left,top`。URI 引用闭包内的 PNG/JPG/JPEG，正方形边长 size 取 (0,200]，相对门牌左上角的偏移 left 和 top 各取 [-120,120]。门牌与徽章的最小外接矩形参与遮挡和页面预留检查，左上不得越界，右边不得超过视口宽度的 98%，底边不得超过高度的 81%。
+- 顶层 `hookSkin` 仅装饰 role 为 hook 的开场标题，省略时沿用原样。拒绝未知键。可选 `style` 默认且只允许 `bookmark-filigree`。必填颜色为 `paperTop,paperMid,paperBot,outerBorder,innerBorder,spineTop,spineBot,textMain,textAccent`，仅允许 `#RGB`、`#RGBA`、`#RRGGBB`、`#RRGGBBAA`。
+- 可选颜色 `backBg,backBorder,cord,eyeletRing,ornament,ornamentDot,brush,shadow` 依次默认取 `paperBot,innerBorder,innerBorder,innerBorder,paperTop,paperMid,textAccent,textMain`，格式同上。`brushOpacity` 取 [0,1]，默认 0.45。
+- 以 1920×1080 为基准，`anchor` 为旋转前书签左上角 [x,y]，x 取 [0,1600]，y 取 [0,800]，默认 [1068,124]。`width` 取 (240,1100]，默认 726。`rotateDeg` 取 [-15,15]，默认 -1.1。含挂绳、背卡的整体随视口宽度等比缩放，摆动时逐帧检查旋转后的外包盒。
+- 书签正文最多两行。`accentTerms` 可给 1 至 6 个非空字符串，按行匹配所有字面子串，命中处用 `textAccent`，第二行命中处另加底条。省略时整行强调第二行。
 - 分层舞台 `type=layered-stage` 含 layers 数组。演员、纸片道具及图层给默认 uri 或 sprite。sprite 含 uri、正整数 cols/rows/frames 和正数 fps，帧数不超过格数。可选 states 每项含非负安全整数半开 span，顺序不限，可相邻不可重叠。未覆盖帧使用默认姿态。所有嵌套资源 URI 按用途解析传递闭包。
 - 演员必填 faceBox。可选 faceMetrics 包含 foreheadY、chinY、eyeBox。两框均为原图左上为零的归一化 xyxy，左右、上下严格递增，额头高于下巴。姿态可覆盖标定。F 测量和豁免规则见[帧契约](../frame/README.md)。
 - `allowedOcclusions` 为对象数组，每项含 target（演员节点 ID）、occluder（节点 ID 或 hook、brand、label、subtitle）、span 和非空 reason。方向、对象和帧区间须同时命中。不允许为眼区或开场主角解除保护。

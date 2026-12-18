@@ -228,6 +228,30 @@ def caption_skin(item, path):
         valid(number(art[key]) and 0 <= art[key] <= 300, at + "." + key)
 
 
+def hook_skin(item, path):
+    required = "paperTop paperMid paperBot outerBorder innerBorder spineTop spineBot textMain textAccent"
+    colors = "backBg backBorder cord eyeletRing ornament ornamentDot brush shadow"
+    shape(item, path, required, colors + " style brushOpacity anchor width rotateDeg accentTerms")
+    valid(item.get("style", "bookmark-filigree") == "bookmark-filigree", path + ".style")
+    for key in (required + " " + colors).split():
+        if key in item:
+            color(item[key], path + "." + key)
+    for key, lo, hi in (("brushOpacity", 0, 1), ("rotateDeg", -15, 15)):
+        if key in item:
+            valid(number(item[key]) and lo <= item[key] <= hi, path + "." + key)
+    if "width" in item:
+        valid(number(item["width"]) and 240 < item["width"] <= 1100, path + ".width")
+    if "anchor" in item:
+        vector(item["anchor"], 2, path + ".anchor")
+        for i, limit in enumerate((1600, 800)):
+            valid(0 <= item["anchor"][i] <= limit, f"{path}.anchor[{i}]")
+    if "accentTerms" in item:
+        terms = item["accentTerms"]
+        valid(isinstance(terms, list) and 1 <= len(terms) <= 6, path + ".accentTerms")
+        for i, term in enumerate(terms):
+            valid(named(term), f"{path}.accentTerms[{i}]")
+
+
 def brand_skin(item, path):
     required = "bgTop bgBottom innerBorder outerBorder primaryColor"
     colors = "outerGlow shadow secondaryColor separatorColor pillBorder pillBg pillColor"
@@ -468,6 +492,9 @@ def resources(value):
     faces = set()
     for section, entries in value.items():
         root = "$." + section
+        if section == "hookSkin":
+            hook_skin(entries, root)
+            continue
         if section in ("schema", "brand", "allowedOcclusions"):
             continue
         valid(section in SECTIONS and isinstance(entries, dict), root)

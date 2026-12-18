@@ -15,6 +15,11 @@ WORK = "asset://work/figure"
 OTHER = "asset://public/stage/other"
 
 
+def hook_skin():
+    return dict(paperTop="#ffd", paperMid="#fde9", paperBot="#fab", outerBorder="#134f50ff",
+                innerBorder="#a36d42", spineTop="#266", spineBot="#134", textMain="#123", textAccent="#a33")
+
+
 def brand_skin(uri=WORK):
     return dict(bgTop="#ffd", bgBottom="#fde9", innerBorder="#a36d42", outerBorder="#134f50ff",
                 primaryColor="#123", emblem=dict(uri=uri, size=100, left=-44, top=-16))
@@ -36,6 +41,57 @@ def png(red=220):
 
 
 class Resources(Journey):
+    def test_hook_skin_contract(self):
+        validate = import_module("core.media.import.inputs").resources
+        skin = hook_skin()
+        spec = dict(schema="ShowResources/v1")
+        self.assertEqual(validate(dict(spec, hookSkin=skin)), {})
+        colors = "backBg backBorder cord eyeletRing ornament ornamentDot brush shadow".split()
+        full = dict(skin, **dict.fromkeys(colors, "#FeD8"), style="bookmark-filigree", accentTerms=list("abcdef"),
+                    anchor=[1600, 800], width=1100, brushOpacity=1, rotateDeg=15)
+        self.assertEqual(validate(dict(spec, hookSkin=full)), {})
+        self.assertEqual(validate(dict(spec, hookSkin=dict(full, anchor=[0, 0], width=240.1,
+                                                          rotateDeg=-15, brushOpacity=0))), {})
+        bad = [(None, ""), ([], "")]
+        for key in skin:
+            bad.append(({k: v for k, v in skin.items() if k != key}, "." + key))
+        for key in [*skin, *colors]:
+            for value in ("red", "#abcde", "#1234567", "#z00", 12):
+                bad.append(({**skin, key: value}, "." + key))
+        for key, values in dict(extra=[0], style=["bookmark", None], anchor=[[], [1], [1, 2, 3], "xy"],
+                                width=[240, 1101, True], rotateDeg=[-16, 16, False], brushOpacity=[-1, 1.1, True],
+                                accentTerms=["a", [], ["a"] * 7]).items():
+            for value in values:
+                bad.append(({**skin, key: value}, "." + key))
+        for i, limit in enumerate((1600, 800)):
+            for value in (-1, limit + 1, True):
+                anchor = [0, 0]
+                anchor[i] = value
+                bad.append((dict(skin, anchor=anchor), f".anchor[{i}]"))
+        for value in ("", " ", 1, None):
+            bad.append((dict(skin, accentTerms=["a", value]), ".accentTerms[1]"))
+        for item, suffix in bad:
+            with self.subTest(item=item), self.assertRaises(ContractError) as caught:
+                validate(dict(spec, hookSkin=item))
+            self.assertEqual(caught.exception.rule_id, "$.hookSkin" + suffix)
+
+    def test_hook_skin_bundle(self):
+        self.ready()
+        path = self.base / "resources.json"
+        skin = dict(hook_skin(), accentTerms=["光", "纸"])
+        path.write_bytes(encode(dict(schema="ShowResources/v1", hookSkin=dict(skin, width=0))))
+        self.assertIn("$.hookSkin.width", str(self.add("resources", path, error="invalid-resources")))
+        path.write_bytes(encode(dict(schema="ShowResources/v1", hookSkin=skin, texts=dict(opening="A\nB\nC"))))
+        self.add("resources", path)
+        self.assertIn("$.texts.opening", str(self.cli("plan", error="invalid-resources")))
+        path.write_bytes(encode(dict(schema="ShowResources/v1", hookSkin=skin)))
+        self.add("resources", path)
+        self.cli("plan")
+        variant = self.store.load()[2]["wide"]
+        bundle = stage_bundle(self.store, variant, open_generation(self.gen), "final-render")
+        self.assertEqual(bundle["resources"]["hookSkin"], skin)
+        self.assertEqual(bundle["assets"], {})
+
     def test_brand_style_contract(self):
         validate = import_module("core.media.import.inputs").resources
         spec = dict(schema="ShowResources/v1", texts=dict(series="Lab", alt="Other"))
