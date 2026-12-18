@@ -58,6 +58,17 @@ background:#ffe3b5;border:.12vw solid #fff4de}
 
 const vw = px => `${px / 19.2}vw`
 
+const bookmark = `
+.brand.skinned{position:absolute;display:inline-flex;align-items:center;gap:${vw(14)};white-space:nowrap;
+border:0;line-height:1;z-index:6;padding:0}
+.brand.skinned .brand-emblem{position:absolute;object-fit:contain;z-index:2;pointer-events:none;
+filter:drop-shadow(${vw(3)} ${vw(5)} ${vw(8)} #0a0e1c7a)}
+.brand.skinned .brand-primary{font-size:${vw(30)};font-weight:900;letter-spacing:${vw(1)}}
+.brand.skinned .brand-sep{width:${vw(8)};height:${vw(8)};transform:rotate(45deg);flex:none;display:inline-block}
+.brand.skinned .brand-secondary{font-size:${vw(29)};font-weight:800;letter-spacing:${vw(.6)}}
+.brand.skinned .brand-pill{padding:${vw(3)} ${vw(12)};border-radius:999px;font-size:${vw(26)};font-weight:900;line-height:1.1}
+`
+
 const filigree = `
 #caption .paper-line.skinned{border:0;padding:0 ${vw(55)};line-height:${vw(123)};border-radius:${vw(8)}}
 #caption .plate.skinned{bottom:calc(100% - ${vw(14)});min-width:${vw(180)};height:${vw(66)};
@@ -105,6 +116,48 @@ function svg(parent, primitives, viewBox) {
     graphic.append(shape)
   }
   parent.append(graphic)
+}
+
+function dressBrand(plate, { text, skin }, icons) {
+  const { emblem, radiusLeft = 10, radiusRight = 22, padLeft = emblem ? 66 : 28, padRight = 28 } = skin
+  const shadows = [`inset 0 0 0 ${vw(2)} ${skin.innerBorder}`, `0 0 0 ${vw(3.5)} ${skin.outerBorder}`]
+  if (skin.outerGlow) shadows.push(`0 0 0 ${vw(5.5)} ${skin.outerGlow}`)
+  if (skin.shadow) shadows.push(`${vw(5)} ${vw(7)} 0 ${vw(4)} ${skin.shadow}`)
+  plate.classList.add('skinned')
+  Object.assign(plate.style, {
+    height: vw(skin.height ?? 68),
+    borderRadius: [radiusLeft, radiusRight, radiusRight, radiusLeft].map(vw).join(' '),
+    padding: `0 ${vw(padRight)} 0 ${vw(padLeft)}`,
+    background: `linear-gradient(180deg, ${skin.bgTop} 0%, ${skin.bgBottom} 100%)`,
+    boxShadow: shadows.join(', ')
+  })
+  const image = emblem && icons?.get('brand.emblem')
+  if (image) {
+    image.className = 'brand-emblem'
+    Object.assign(image.style, { width: vw(emblem.size), height: vw(emblem.size),
+      left: vw(emblem.left), top: vw(emblem.top) })
+    plate.append(image)
+  }
+  function part(role, content, color = skin.primaryColor) {
+    const node = element(plate, 'span')
+    node.className = 'brand-' + role
+    node.textContent = content
+    node.style.color = color
+    return node
+  }
+  const [primary, ...rest] = text.split(/\s*·\s*/).filter(Boolean)
+  const pill = rest.length > 1 || (rest.length === 1 && /^[A-Za-z0-9#.-]{1,6}$/.test(rest[0])) ? rest.pop() : null
+  part('primary', primary)
+  if (rest.length) {
+    part('sep', '').style.backgroundColor = skin.separatorColor ?? skin.innerBorder
+    part('secondary', rest.join(' · '), skin.secondaryColor ?? skin.primaryColor)
+  }
+  if (pill) {
+    Object.assign(part('pill', pill, skin.pillColor ?? skin.primaryColor).style, {
+      border: `${vw(2)} solid ${skin.pillBorder ?? skin.innerBorder}`, background: skin.pillBg ?? 'transparent'
+    })
+  }
+  return image
 }
 
 function portraitIcon(parent, portrait, speakers, icons) {
@@ -260,7 +313,8 @@ export function stampWorld(gl, frame) {
 
 export function layers(root, plan, resources, diagnostics, icons) {
   const paper = Boolean(icons || plan.speakerPlates)
-  element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke + filigree : '')
+  element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke + filigree : '') +
+    (resources.brand?.skin ? bookmark : '')
   const canvas = element(root, 'canvas')
   canvas.width = plan.width
   canvas.height = plan.height
@@ -271,22 +325,35 @@ export function layers(root, plan, resources, diagnostics, icons) {
   for (const [id, speaker] of Object.entries(speakers)) {
     if (speaker.captionSkin) frames.set(id, frameImage(speaker.captionSkin))
   }
-  function bounds(node) {
-    const rect = node.getBoundingClientRect()
-    return [rect.left / innerWidth * 100, rect.top / innerHeight * 100,
-      rect.width / innerWidth * 100, rect.height / innerHeight * 100]
+  function bounds(node, art) {
+    let { left, top, width, height } = node.getBoundingClientRect()
+    if (art) {
+      const rect = art.getBoundingClientRect()
+      const right = Math.max(left + width, rect.right)
+      const bottom = Math.max(top + height, rect.bottom)
+      left = Math.min(left, rect.left)
+      top = Math.min(top, rect.top)
+      width = right - left
+      height = bottom - top
+    }
+    return [left / innerWidth * 100, top / innerHeight * 100, width / innerWidth * 100, height / innerHeight * 100]
   }
   let brandRect
   if (brand) {
     const plate = element(root, 'div')
     plate.className = 'brand'
-    if (brand.anchor) {
-      plate.style.left = brand.anchor[0]/19.2+'%'
-      plate.style.top = brand.anchor[1]/10.8+'%'
+    const anchor = brand.anchor ?? (brand.skin ? [72, 46] : null)
+    if (anchor) {
+      plate.style.left = anchor[0]/19.2+'%'
+      plate.style.top = anchor[1]/10.8+'%'
     }
-    for (const color of brand.dots) element(plate, 'i').style.backgroundColor = color
-    plate.append(brand.text)
-    brandRect = bounds(plate)
+    let emblem
+    if (brand.skin) emblem = dressBrand(plate, brand, icons)
+    else {
+      for (const color of brand.dots) element(plate, 'i').style.backgroundColor = color
+      plate.append(brand.text)
+    }
+    brandRect = bounds(plate, emblem)
     if (brandRect[0]<0 || brandRect[1]<0 || brandRect[1]+brandRect[3]>81 || brandRect[0] + brandRect[2] > 98) throw Error('brand overflow')
   }
   const labels = element(root, 'section', 'labels')

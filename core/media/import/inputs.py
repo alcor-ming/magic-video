@@ -217,6 +217,40 @@ def caption_skin(item, path):
         valid(number(art[key]) and 0 <= art[key] <= 300, at + "." + key)
 
 
+def brand_skin(item, path):
+    required = "bgTop bgBottom innerBorder outerBorder primaryColor"
+    colors = "outerGlow shadow secondaryColor separatorColor pillBorder pillBg pillColor"
+    shape(item, path, required, "style " + colors + " height radiusLeft radiusRight padLeft padRight emblem")
+    valid(item.get("style", "bookmark") == "bookmark", path + ".style")
+    for key in (required + " " + colors).split():
+        if key in item:
+            color(item[key], path + "." + key)
+    if "height" in item:
+        valid(number(item["height"]) and 24 < item["height"] <= 140, path + ".height")
+    for key, lo, hi in (("radiusLeft", 0, 60), ("radiusRight", 0, 60), ("padLeft", 8, 220), ("padRight", 8, 220)):
+        if key in item:
+            valid(number(item[key]) and lo <= item[key] <= hi, path + "." + key)
+    if "emblem" in item:
+        art = item["emblem"]
+        at = path + ".emblem"
+        shape(art, at, "uri size left top")
+        valid(number(art["size"]) and 0 < art["size"] <= 200, at + ".size")
+        for key in ("left", "top"):
+            valid(number(art[key]) and -120 <= art[key] <= 120, at + "." + key)
+
+
+def brand_style(item, path):
+    valid("dots" in item or "skin" in item, path)
+    if "dots" in item:
+        valid(isinstance(item["dots"], list) and len(item["dots"]) == 2, path + ".dots")
+        for i, dot in enumerate(item["dots"]):
+            color(dot, f"{path}.dots[{i}]")
+    if "anchor" in item:
+        vector(item["anchor"], 2, path + ".anchor")
+    if "skin" in item:
+        brand_skin(item["skin"], path + ".skin")
+
+
 def pixels(rect, path, size=4):
     vector(rect, size, path)
     valid(all(type(x) is int and x >= 0 for x in rect), path)
@@ -444,16 +478,15 @@ def resources(value):
                 valid(face not in faces, path)
                 faces.add(face)
             elif section == "shells":
-                shape(item, path, "brandTextRef dots", "anchor")
+                shape(item, path, "brandTextRef", "dots anchor skin")
                 handle(item["brandTextRef"], path+".brandTextRef")
                 valid(item["brandTextRef"] in value.get("texts", {}), path+".brandTextRef")
-                valid(isinstance(item["dots"], list) and len(item["dots"]) == 2, path+".dots")
-                for dot in item["dots"]:
-                    color(dot, path+".dots")
-                vector(item.get("anchor", [100, 56]), 2, path+".anchor")
+                brand_style(item, path)
                 if "brand" in value:
                     valid(isinstance(value["brand"], dict) and value["brand"].get("textRef") == item["brandTextRef"],
                           path+".brandTextRef")
+                    if "skin" in item and "skin" in value["brand"]:
+                        valid(value["brand"]["skin"] == item["skin"], path + ".skin")
             elif section == "speakers":
                 if "captionSkin" in item:
                     caption_skin(item["captionSkin"], path + ".captionSkin")
@@ -541,15 +574,15 @@ def resources(value):
                     valid(type(n) is int and 0 <= n <= LIMIT, at + ".enterFrame")
     if "brand" in value:
         b = value["brand"]
-        valid(isinstance(b, dict) and set(b) in ({"text", "dots"}, {"textRef", "dots"}), "$.brand")
+        inspect_tree(b, "$.brand", uris)
+        shape(b, "$.brand", "", "text textRef dots anchor skin")
+        valid(("text" in b) != ("textRef" in b), "$.brand")
         if "textRef" in b:
             handle(b["textRef"], "$.brand.textRef")
             valid(b["textRef"] in value.get("texts", {}), "$.brand.textRef")
         else:
             valid(named(b["text"]), "$.brand.text")
-        valid(isinstance(b["dots"], list) and len(b["dots"]) == 2, "$.brand.dots")
-        for i, dot in enumerate(b["dots"]):
-            color(dot, f"$.brand.dots[{i}]")
+        brand_style(b, "$.brand")
     for rule, at in rows(value, "allowedOcclusions", "$"):
         valid(set(rule) == {"target", "occluder", "span", "reason"}, at)
         handle(rule["target"], at + ".target")

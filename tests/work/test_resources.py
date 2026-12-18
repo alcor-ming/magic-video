@@ -15,6 +15,11 @@ WORK = "asset://work/figure"
 OTHER = "asset://public/stage/other"
 
 
+def brand_skin(uri=WORK):
+    return dict(bgTop="#ffd", bgBottom="#fde9", innerBorder="#a36d42", outerBorder="#134f50ff",
+                primaryColor="#123", emblem=dict(uri=uri, size=100, left=-44, top=-16))
+
+
 def caption_skin(uri=WORK):
     return dict(stripBg="#ffd", stripBorder="#345f", textUnread="#6789ab", textRead="#112233ff",
                 plateBorder="#345", plateText="#123", ornament=dict(uri=uri, width=100, height=80,
@@ -31,6 +36,73 @@ def png(red=220):
 
 
 class Resources(Journey):
+    def test_brand_style_contract(self):
+        validate = import_module("core.media.import.inputs").resources
+        spec = dict(schema="ShowResources/v1", texts=dict(series="Lab", alt="Other"))
+        skin = brand_skin()
+        art = skin.pop("emblem")
+        brand = dict(textRef="series", skin=skin)
+        shell = dict(brandTextRef="series", skin=skin)
+        dots = ["#123", "#abc"]
+        self.assertEqual(validate(dict(spec, brand=brand, shells=dict(main=shell))), {})
+        self.assertEqual(validate(dict(spec, brand=dict(brand, dots=dots, anchor=[72, 46]),
+                                       shells=dict(main=dict(brandTextRef="series", dots=dots)))), {})
+        full = dict(skin, style="bookmark", height=140, padLeft=8, padRight=220, radiusLeft=0, radiusRight=60,
+                    emblem=dict(art, size=200, left=-120, top=120))
+        self.assertEqual(validate(dict(spec, brand=dict(text="Lab", skin=full))), {WORK: "$.brand.skin.emblem.uri"})
+        self.assertEqual(validate(dict(spec, shells=dict(main=dict(shell, skin=full)))),
+                         {WORK: "$.shells.main.skin.emblem.uri"})
+        for invalid in [dict(text="Lab"), dict(skin=skin), dict(brand, text="Lab"), dict(brand, extra=True),
+                        dict(brand, dots=[]), dict(brand, dots=["#fff", "red"]), dict(brand, anchor=[0, True])]:
+            with self.subTest(brand=invalid), self.assertRaises(ContractError):
+                validate(dict(spec, brand=invalid))
+        for invalid in [dict(brandTextRef="series"), dict(shell, dots=["#aaa"]), dict(shell, dots=["red", "#abc"]),
+                        dict(shell, anchor=[0]), dict(shell, brandTextRef="alt"), dict(shell, skin=full)]:
+            with self.subTest(shell=invalid), self.assertRaises(ContractError):
+                validate(dict(spec, brand=brand, shells=dict(main=invalid)))
+
+        bad = [(None, ""), (dict(skin, style="other"), ".style"), (dict(skin, extra=True), ".extra")]
+        for key in skin:
+            bad.append(({k: v for k, v in skin.items() if k != key}, "." + key))
+        for key in [*skin, "outerGlow", "shadow", "secondaryColor", "separatorColor", "pillBorder", "pillBg", "pillColor"]:
+            for value in ("#12345", "red", "#zzzz", 42):
+                bad.append(({**skin, key: value}, "." + key))
+        for key, values in dict(height=[24, 140.1, True], padLeft=[7, 221], padRight=[7, 221],
+                                radiusLeft=[-1, 61], radiusRight=[-1, 61]).items():
+            for value in values:
+                bad.append(({**skin, key: value}, "." + key))
+        for key in art:
+            bad.append((dict(skin, emblem={k: v for k, v in art.items() if k != key}), ".emblem." + key))
+        for key, values in dict(size=[0, 201, True], top=[-121, 121], left=[-121, 121],
+                                uri=["file:bad"], extra=[0]).items():
+            for value in values:
+                bad.append((dict(skin, emblem={**art, key: value}), ".emblem." + key))
+        for item, suffix in bad:
+            with self.subTest(item=item), self.assertRaises(ContractError) as caught:
+                validate(dict(spec, brand=dict(brand, skin=item)))
+            self.assertEqual(caught.exception.rule_id, "$.brand.skin" + suffix)
+
+    def test_emblem_catalog(self):
+        self.ready()
+        manifest = self.base / "resources.json"
+        for path in ("$.brand", "$.shells.main"):
+            for uri, error in [(URI, "kind-mismatch"), (WORK, "missing-asset")]:
+                spec = dict(schema="ShowResources/v1", texts=dict(series="Lab"))
+                if path == "$.brand":
+                    spec["brand"] = dict(textRef="series", skin=brand_skin(uri))
+                else:
+                    spec["shells"] = dict(main=dict(brandTextRef="series", skin=brand_skin(uri)))
+                manifest.write_bytes(encode(spec))
+                self.add("resources", manifest)
+                self.assertIn(path + ".skin.emblem.uri", str(self.cli("plan", error=error)))
+        art = self.base / "mark.png"
+        art.write_bytes(png())
+        self.add("media", art, "--uri", WORK)
+        self.assertIn(WORK, self.cli("plan")["formal"]["closure"])
+        variant = self.store.load()[2]["wide"]
+        bundle = stage_bundle(self.store, variant, open_generation(self.gen), "final-render")
+        self.assertEqual(base64.b64decode(bundle["assets"][WORK]["base64"]), png())
+
     def test_caption_skin_fields(self):
         validate = import_module("core.media.import.inputs").resources
         path = "$.speakers.host.captionSkin"

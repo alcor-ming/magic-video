@@ -55,9 +55,29 @@ variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 
 
 `texts/speakers/stages/actors/props/pages/fonts` 均为可选对象。清单中的资产自动进入闭包，无需逐项加 `--reference`。预览和正式交付分别按 preview、final-render 校验传递依赖。图层深度、偏移和纸边厚度用舞台单位，anchorY 从底边向上归一化，faceBox 从原图左上角按比例量取。姿态 states 采用左闭右开帧区间，卡片 enterFrame 使用页内帧。完整合成示例见 [舞台测试](../tests/host/layered_stage.test.mjs)。
 
-品牌牌在舞台和页面共用左上角位置与双点色。声明 brand 后不再显示卡片 badge。公开显示名优先用 displayName，旧 name 仍可用。voiceProfile 仅供创作侧选择声线，切勿把声线代号写入公开名或文案。
+舞台和页面共用品牌门牌。声明 brand 后不再显示卡片 badge。公开显示名优先用 displayName，旧 name 仍可用。voiceProfile 仅供创作侧选择声线，切勿把声线代号写入公开名或文案。
 
 导入和规划均按[资源契约](../contracts/show/README.md)校验。可按报错路径修正对应字段。分层舞台的 check 会逐帧检查，checkedFrames 记录检查帧数。预览和检查的 images 含[投影报告](../contracts/frame/README.md)。遇到遮挡，先按报告中的节点 ID 和相交框调整站位、纸牌或道具。确有意图时可在 allowedOcclusions 中给出例如 `{"target":"guest","occluder":"table","span":[90,120],"reason":"前景桌沿掠过下巴"}`，眼区与开场主角始终受保护。
+
+### 品牌门牌与徽章
+
+保留上例的 `dots` 即可沿用双点门牌。要换成书签式门牌，可用 `import --kind media --file compass.png --uri asset://work/compass` 导入透明徽章，再将清单中的 `brand` 替换为下列对象。只需要渐变色门牌时可省略 `emblem`。
+
+```json
+{
+  "textRef": "series", "anchor": [72, 46],
+  "skin": {
+    "bgTop": "#fff9e9", "bgBottom": "#fbe5bc", "innerBorder": "#d29b48",
+    "outerBorder": "#134f50", "primaryColor": "#134f50", "secondaryColor": "#834334",
+    "pillBg": "#b44a32", "pillColor": "#fff5dc",
+    "emblem": {"uri": "asset://work/compass", "size": 108, "left": -52, "top": -20}
+  }
+}
+```
+
+`brand.skin` 按中点「·」分隔文案，忽略空段。一段只显示主标题。两段时，若末段由 1 至 6 个英文字母、数字或 `#.-` 组成，就显示为胶囊标签，否则显示为副标题。三段及以上如「纸艺 · 光影实验室 · 03」，首段为主标题，中间各段用「 · 」连接，末段为标签。
+
+`brand.anchor` 定位门牌左上角，徽章偏移相对该点，均按 1920×1080 设计。检查时留足徽章外凸的空间，避免盖住演员或页面保护区。使用演示外壳时，`shells[id].skin` 可单独定义相同格式的皮肤。每个外壳都要给 `dots` 或 `skin`，旧双点外壳会继承顶层皮肤。外壳的 `anchor` 优先，`brandTextRef` 须与顶层 `textRef` 一致，若两处都写皮肤则内容也须一致。
 
 ### 按段换边与角色字幕
 

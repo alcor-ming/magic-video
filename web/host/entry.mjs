@@ -51,6 +51,11 @@ function handle(id, section) {
   }
 }
 
+function validDots(dots, skin) {
+  return dots === undefined ? Boolean(skin) :
+    Array.isArray(dots) && dots.length === 2 && dots.every(c => CSS.supports('color', c))
+}
+
 // Adapt the trusted flat example once. User keys never enter a shared namespace.
 function bindingsFor(spec = {}) {
   const bindings = Object.fromEntries(Object.values(sections).map(key => [key, Object.create(null)]))
@@ -77,13 +82,13 @@ function bindingsFor(spec = {}) {
     }
   }
   if (spec.brand) {
-    const { text, textRef, dots } = spec.brand
+    const { text, textRef, dots, anchor, skin } = spec.brand
     const title = textRef ? bindings.texts[textRef] : text
     if (Boolean(text) === Boolean(textRef) || typeof title !== 'string' || !title.trim() ||
-        !Array.isArray(dots) || dots.length !== 2 || !dots.every(c => CSS.supports('color', c))) {
+        !validDots(dots, skin)) {
       throw Error('invalid $.brand')
     }
-    bindings.brand = { text: title, dots }
+    bindings.brand = { text: title, dots: dots ?? [], anchor, skin }
   }
   return bindings
 }
@@ -110,14 +115,24 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspecti
   for (const {shell} of plan.edit) {
     if (!shell) continue
     const theme = bindings.shells[shell.shellRef]
-    if (!theme || !bindings.texts[theme.brandTextRef] || theme.dots?.length!==2 ||
-        bindings.brand && bindings.brand.text!==bindings.texts[theme.brandTextRef]) throw Error('invalid shell brand')
-    bindings.brand = {text:bindings.texts[theme.brandTextRef],dots:theme.dots,anchor:theme.anchor ?? [100,56]}
+    const skin = theme?.skin ?? bindings.brand?.skin
+    if (!theme || !bindings.texts[theme.brandTextRef] || !validDots(theme.dots, skin) ||
+        bindings.brand && bindings.brand.text !== bindings.texts[theme.brandTextRef] ||
+        theme.skin && bindings.brand?.skin && JSON.stringify(theme.skin) !== JSON.stringify(bindings.brand.skin)) {
+      throw Error('invalid shell brand')
+    }
+    const anchor = theme.anchor ?? bindings.brand?.anchor ?? (skin ? [72, 46] : [100, 56])
+    const dots = theme.dots ?? bindings.brand?.dots ?? []
+    bindings.brand = { text: bindings.texts[theme.brandTextRef], dots, anchor, skin }
   }
   const sources = new Map()
   const portraits = new Set(Object.values(spec.speakers ?? {}).flatMap(s =>
     [s.portrait, s.iconUri, s.captionSkin?.ornament?.uri]))
   for (const uri of portraitSources(plan,spec)) portraits.add(uri)
+  for (const brand of [spec.brand, ...Object.values(spec.shells ?? {})]) {
+    const uri = brand?.skin?.emblem?.uri
+    if (uri) portraits.add(uri)
+  }
   const maskSpecs = paper || !selected ? [] : [...selected.layers,...plan.stage.nodes.flatMap(node=>{
     const art = (plan.assets[node.asset].kind==='prop' ? props : actors)[node.asset]
     return [art,...(art?.states ?? [])]
@@ -148,17 +163,21 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspecti
     }
     sources.set(uri, `data:${type};base64,${base64}`)
   }
+  async function loadIcon(key, uri, role = key) {
+    if (!uri) return
+    if (!bitmaps.has(uri)) throw Error(`missing ${role} ${uri}`)
+    const image = new Image()
+    image.src = sources.get(uri)
+    await image.decode()
+    image.alt = ''
+    icons.set(key, image)
+  }
+  await loadIcon('brand.emblem', bindings.brand?.skin?.emblem?.uri)
   for (const [id, speaker] of Object.entries(spec.speakers ?? {})) {
     const images = { portrait: speaker.portrait ?? speaker.iconUri, iconUri: speaker.iconUri ?? speaker.portrait,
       ornament: speaker.captionSkin?.ornament?.uri }
     for (const [role, uri] of Object.entries(images)) {
-      if (!uri) continue
-      if (!bitmaps.has(uri)) throw Error(`missing ${role} ${uri}`)
-      const image = new Image()
-      image.src = sources.get(uri)
-      await image.decode()
-      image.alt = ''
-      icons.set(id + '.' + role, image)
+      await loadIcon(id + '.' + role, uri, role)
     }
   }
 }

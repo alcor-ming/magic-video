@@ -85,7 +85,9 @@ UTF-8 JSON 必含 `schema: "ShowResources/v1"`。可选映射 `texts/speakers/ac
 - 文本为非空字符串。说话人公开名依次取 `displayName`、旧 `name`。可选 `voiceProfile` 只记录在创作输入里，舞台包移除该字段。头像和默认名牌图分别取 `portrait` 和 `iconUri`。
 - `speakers[id].captionSkin` 可选。必填颜色为 `stripBg,stripBorder,textUnread,textRead,plateBorder,plateText`，可选颜色为 `stripInner,stripShadow,plateBgTop,plateBgMid,plateBgBottom,plateAccent`。颜色仅接受十六进制 `#RGB`、`#RGBA`、`#RRGGBB`、`#RRGGBBAA`。可选 `frameStyle` 默认且只允许 `filigree`。
 - 皮肤可含 `ornament`。必填 `uri` 为目录中 png、jpg 或 jpeg 的 `asset://` 引用，自动进入依赖闭包。尺寸以 1920 宽为基准，必填数值 `width,height` 属于 (0,400]，`top,edgeOffset` 属于 [-200,200]，`overhang,padNear,padFar` 属于 [0,300]。可选布尔值 `mirrorRight` 默认 true。皮肤和角饰均拒绝未知键。
-- `brand` 必须在 `text` 和指向 texts 的 `textRef` 中二选一，`dots` 给两个颜色。颜色用 CSS 十六进制 RGB、RGBA、RRGGBB 或 RRGGBBAA，带 #。
+- `brand` 必须在 `text` 和指向 texts 的 `textRef` 中二选一。至少给出 `dots` 或 `skin` 之一。若给 `dots`，须有两个颜色。无皮肤时沿用双点门牌。可选 `brand.anchor` 是以 1920×1080 为基准的门牌左上角坐标 [x,y]，皮肤默认 [72,46]。颜色仅接受 `#RGB`、`#RGBA`、`#RRGGBB`、`#RRGGBBAA`。
+- `brand.skin` 和 `shells[id].skin` 必填颜色为 `bgTop,bgBottom,innerBorder,outerBorder,primaryColor`，可选颜色为 `outerGlow,shadow,secondaryColor,separatorColor,pillBorder,pillBg,pillColor`。可选 `style` 默认且只允许 `bookmark`。可选尺寸按 1920 宽等比缩放，`height` 取 (24,140]，默认 68。左右圆角 `radiusLeft,radiusRight` 取 [0,60]，默认 10、22。左右内边距 `padLeft,padRight` 取 [8,220]，默认各 28，有徽章时左侧默认 66。
+- 可选 `skin.emblem` 必含 `uri,size,left,top`。URI 引用闭包内的 PNG/JPG/JPEG，正方形边长 size 取 (0,200]，相对门牌左上角的偏移 left 和 top 各取 [-120,120]。门牌与徽章的最小外接矩形参与遮挡和页面预留检查，左上不得越界，右边不得超过视口宽度的 98%，底边不得超过高度的 81%。
 - 分层舞台 `type=layered-stage` 含 layers 数组。演员、纸片道具及图层给默认 uri 或 sprite。sprite 含 uri、正整数 cols/rows/frames 和正数 fps，帧数不超过格数。可选 states 每项含非负安全整数半开 span，顺序不限，可相邻不可重叠。未覆盖帧使用默认姿态。所有嵌套资源 URI 按用途解析传递闭包。
 - 演员必填 faceBox。可选 faceMetrics 包含 foreheadY、chinY、eyeBox。两框均为原图左上为零的归一化 xyxy，左右、上下严格递增，额头高于下巴。姿态可覆盖标定。F 测量和豁免规则见[帧契约](../frame/README.md)。
 - `allowedOcclusions` 为对象数组，每项含 target（演员节点 ID）、occluder（节点 ID 或 hook、brand、label、subtitle）、span 和非空 reason。方向、对象和帧区间须同时命中。不允许为眼区或开场主角解除保护。
@@ -110,8 +112,9 @@ Show/v1 可声明顶层 `shell: {shellRef: club, left: mei, right: lin}`。B 段
 互斥。ShowPlan/v1 在有壳的 edit 中保留绑定，并生成 `shellRuns[]`，每项含 side、speakerId、
 span、enter、exit。每侧独立合并连续同人段。入退各取 0.2 秒向上取整，最长半段。
 
-ShowResources/v1 增加可选 shells 映射。每项有指向 texts 的 brandTextRef、两个十六进制颜色 dots，
-可给以 1920×1080 为基准的左上 anchor，默认 [100,56]。同一演出共享品牌文字。
+ShowResources/v1 可选 shells 映射的每项须有指向 texts 的 brandTextRef，并至少提供 dots 或 skin 之一。
+同一演出共享品牌文字。若有顶层 brand，其 textRef 必须与 brandTextRef 一致，两处都给 skin 时须完全一致。
+外壳沿用顶层皮肤，外壳的 anchor 优先于顶层 anchor。两者均省略时，有皮肤用 [72,46]，旧双点外壳用 [100,56]。
 出镜的 speakers 项使用 displayName、actorRef（actors 键）、可选 portraitCrop、accent、background。
 portraitCrop 使用原图归一化 xyxy，缺省取 headBox，须包含眼中点及额头至下巴的范围。
 纸雕演员带 faceRig 的口型、眨眼及表情沿用全局帧。私有 voiceProfile 在 StageBundle 前移除。

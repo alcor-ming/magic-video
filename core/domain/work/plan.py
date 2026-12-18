@@ -79,6 +79,13 @@ def load_resources(store, variant, catalog, plan=None):
             if ornament:
                 require(catalog.assets[ornament["uri"]].kind in ("png", "jpg", "jpeg"),
                         "kind-mismatch", f"$.speakers.{key}.captionSkin.ornament.uri")
+        brands = [("$.brand", spec.get("brand", {}))]
+        brands.extend((f"$.shells.{key}", shell) for key, shell in spec.get("shells", {}).items())
+        for path, brand in brands:
+            emblem = brand.get("skin", {}).get("emblem")
+            if emblem:
+                require(catalog.assets[emblem["uri"]].kind in ("png", "jpg", "jpeg"),
+                        "kind-mismatch", path + ".skin.emblem.uri")
         media.validate_fonts(spec, catalog)
         media.validate_teaching_assets(spec, catalog)
     for speaker in spec.get("speakers", {}).values():
