@@ -117,10 +117,58 @@ class Timeline(unittest.TestCase):
             ("parent: host.handR", "parent: lamp.wick", "$.stage.nodes[1].parent", "cycle"),
             ("asset: paper-host", "asset: missing", "$.stage.nodes[0].asset", "missing actor"),
             ("id: lamp,", "id: host,", "$.stage.nodes[1].id", "duplicate"),
-            ("target: lamp.glow", "target: host.handR", "$.stage.actions[1].target", "duplicate"),
+            ("target: lamp.glow", "target: host.handR", "$.stage.actions[1].keys", "unknown"),
         ]:
             with self.subTest(new=new):
                 self.failure(INTEGER.replace(old, new), AUDIO, path, message)
+        dup_glow = INTEGER.replace(
+            "    - {target: lamp.glow, keys: [{frame: 210, value: 0}, {frame: 270, value: 1}]}",
+            "    - {target: lamp.glow, keys: [{frame: 210, value: 0}, {frame: 270, value: 1}]}\n"
+            "    - {target: lamp.glow, keys: [{frame: 280, value: 1}, {frame: 300, value: 0}]}",
+        )
+        self.failure(dup_glow, AUDIO, "$.stage.actions[2].target", "duplicate")
+
+    def test_multistep_stage_actions(self):
+        multi = SHOW.replace(
+            "    - {target: host.handR, span: [90, 165], delta: [0.22, 0.46, 0.16], after: hold}",
+            "    - {target: host.handR, span: [30, 60], delta: [0.1, 0.2, 0], after: reset}\n"
+            "    - {target: host.handR, span: [60, 120], delta: [0.22, 0.46, 0.16], after: hold}\n"
+            '    - {target: host.handR, span: ["@cue:explain.end - 0.5s", "@cue:reveal.start + 30f"], delta: [-0.22, -0.46, -0.16], after: hold}',
+        )
+        plan, report = compile_pair(multi, AUDIO)
+        channel = plan["stage"]["actions"]["host.handR"]
+        self.assertEqual(channel["target"], "host.handR")
+        self.assertEqual([ev["span"] for ev in channel["events"]], [(30, 60), (60, 120), (270, 315)])
+        self.assertEqual([ev["after"] for ev in channel["events"]], ["reset", "hold", "hold"])
+        self.assertEqual(report["positions"]["$.stage.actions[2].span[0]"], 270)
+        self.assertIn("$.stage.actions[2].span[0]", report["dependencies"]["explain.end"])
+        overlap = SHOW.replace(
+            "    - {target: host.handR, span: [90, 165], delta: [0.22, 0.46, 0.16], after: hold}",
+            "    - {target: host.handR, span: [90, 165], delta: [0.1, 0.1, 0], after: hold}\n"
+            "    - {target: host.handR, span: [164, 190], delta: [-0.1, -0.1, 0], after: hold}",
+        )
+        self.failure(overlap, AUDIO, "$.stage.actions[1].span[0]", "overlapping")
+        unordered = SHOW.replace(
+            "    - {target: host.handR, span: [90, 165], delta: [0.22, 0.46, 0.16], after: hold}",
+            "    - {target: host.handR, span: [120, 165], delta: [0.1, 0.1, 0], after: hold}\n"
+            "    - {target: host.handR, span: [30, 60], delta: [-0.1, -0.1, 0], after: hold}",
+        )
+        self.failure(unordered, AUDIO, "$.stage.actions[1].span[0]", "out-of-order")
+        held = (multi.replace("  set: window-theatre", "  clock: holdOnPage\n  set: window-theatre")
+                .replace('  - {frame: "@cue:explain.start + 15f", preset: dusk}\n', "")
+                .replace('frame: "@cue:explain.start + 15f", value: 0', "frame: 180, value: 0"))
+        held_plan, _ = compile_pair(held, AUDIO)
+        self.assertEqual([ev["span"] for ev in held_plan["stage"]["actions"]["host.handR"]["events"]],
+                         [(30, 60), (60, 120), (210, 255)])
+        inside_pause = (INTEGER.replace("  set: window-theatre", "  clock: holdOnPage\n  set: window-theatre")
+                        .replace("  - {frame: 210, preset: dusk}\n", "")
+                        .replace("frame: 210, value: 0", "frame: 180, value: 0")
+                        .replace(
+                            "    - {target: host.handR, span: [90, 165], delta: [0.22, 0.46, 0.16], after: hold}",
+                            "    - {target: host.handR, span: [90, 120], delta: [0.1, 0.1, 0], after: hold}\n"
+                            "    - {target: host.handR, span: [220, 250], delta: [-0.1, -0.1, 0], after: hold}",
+                        ))
+        self.failure(inside_pause, AUDIO, "$.stage.actions[1].span", "pause")
 
     def test_caption_overlap_hidden_by_rounding(self):
         audio = AUDIO.replace("start: 312000", "start: 310401").replace(

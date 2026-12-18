@@ -6,7 +6,7 @@ import { maskPlane } from '../compile/mask.mjs'
 import { figure } from './actor.mjs'
 import { createContacts } from './contact.mjs'
 import { coverAt, frustumAt, parallaxAt } from './layout.mjs'
-import { evaluateFrame, globalFrame } from '../evaluate/frame.mjs'
+import { actionEvents, evaluateFrame, globalFrame } from '../evaluate/frame.mjs'
 import { maskTexture } from '../compile/mask.mjs'
 import { rig } from '../lighting/rig.mjs'
 import { inkFactory } from '../materials/ink.mjs'
@@ -101,9 +101,10 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
     const spatial=plan.edit.some(({via})=>via && ['flat-to-depth','portal'].includes(via.kind))
     const extremes = new Set(plan.camera.map(key=>key.frame))
     for (const action of Object.values(plan.stage.actions)) {
-      if (!action.span) continue
-      const [start,end] = action.span
-      for (const s of [start, Math.floor((start+end)/2), end-1, end]) extremes.add(s)
+      for (const event of actionEvents(action)) {
+        const [start,end] = event.span
+        for (const s of [start, Math.floor((start+end)/2), end-1, end]) extremes.add(s)
+      }
     }
     const views = [...extremes].map(s=>{
       const state = evaluateFrame(plan,globalFrame(plan.stage,s,plan.frames))

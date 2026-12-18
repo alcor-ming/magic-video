@@ -50,12 +50,15 @@ export function figure(THREE,node,spec,plan,prepared,paints,maps,binding,stats) 
   } }
   f.update = state => {
     const motion = state.paper.actors[id] ?? state.paper.props[id]
+    const propPoses = !actor && plan.stage.paper.props?.[id]?.poses
+    const poseSpan = i => actor ? actor.poses[i]?.span : propPoses?.[i]?.span ?? poses[i]?.span
     const index = actor ? motion.face.base+1 :
-      poses.findIndex(p=>p.span && p.span[0] <= state.stageFrame && state.stageFrame < p.span[1])
-    const pose = poses[Math.max(0,index)], sprite = pose.sprite
+      poses.findIndex((_,i)=>{ const s = poseSpan(i); return s && s[0] <= state.stageFrame && state.stageFrame < s[1] })
+    const activeIndex = Math.max(0,index)
+    const pose = poses[activeIndex], sprite = pose.sprite
     const clock = actor ? state.n : state.stageFrame
-    const frame = sprite ? Math.min(sprite.frames-1,Math.floor((clock-pose.span[0])*sprite.fps*plan.fps.q/plan.fps.p)) : 0
-    const { sheet,art,patch,rest,boundary } = variants[Math.max(0,index)][frame]
+    const frame = sprite ? Math.min(sprite.frames-1,Math.floor((clock-(poseSpan(activeIndex)?.[0] ?? 0))*sprite.fps*plan.fps.q/plan.fps.p)) : 0
+    const { sheet,art,patch,rest,boundary } = variants[activeIndex][frame]
     if (f.sheet) f.sheet.group.visible = false
     Object.assign(f,{pose,sheet,art,motion,frame})
     const meta = actor?.poses[index]

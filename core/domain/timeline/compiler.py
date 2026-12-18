@@ -25,18 +25,33 @@ def vector(source, path, value):
     return value
 
 
+def action_events(action):
+    if not action:
+        return ()
+    if "events" in action:
+        return action["events"]
+    return (action,) if "span" in action else ()
+
+
 def aim_position(nodes, actions, target, frame):
     def delta(channel):
-        action = actions.get(channel)
-        if not action or "span" not in action:
+        events = action_events(actions.get(channel))
+        if not events:
             return (0, 0, 0)
-        start, end = action["span"]
-        if frame >= end:
-            amount = int(action["after"] == "hold")
-        else:
-            t = max(0, frame - start) / (end - start)
-            amount = t * t * (3 - 2 * t)
-        return tuple(amount * value for value in action["delta"])
+        total = [0, 0, 0]
+        for action in events:
+            start, end = action["span"]
+            if frame < start:
+                amount = 0
+            elif frame >= end:
+                amount = int(action["after"] == "hold")
+            else:
+                t = (frame - start) / (end - start)
+                amount = t * t * (3 - 2 * t)
+            if amount:
+                for i, value in enumerate(action["delta"]):
+                    total[i] += amount * value
+        return tuple(total)
 
     # Lift the target through its parent pivots, applying local pitch before yaw.
     point = (0, 0, 0)
@@ -46,7 +61,7 @@ def aim_position(nodes, actions, target, frame):
         x, y, z = (a + b + c for a, b, c in zip(point, node["pivots"][pivot], delta(target)))
         pitch = name + ".popUp"
         if pitch in actions:
-            angle = radians(delta(pitch)[0] - actions[pitch]["delta"][0])
+            angle = radians(delta(pitch)[0] - action_events(actions[pitch])[0]["delta"][0])
             y, z = y*cos(angle) - z*sin(angle), y*sin(angle) + z*cos(angle)
         yaw = radians(delta(name + ".flipY")[1])
         x, z = x*cos(yaw) + z*sin(yaw), z*cos(yaw) - x*sin(yaw)
@@ -152,14 +167,18 @@ class Compiler:
                 if name in chain:
                     self.show.fail(path, "parent cycle")
             ordered.update(reversed(list(chain.items())))
-        actions = {}
+        actions, self._action_paths = {}, {}
         for path, action in rows(self.show, "$.stage.actions", stage["actions"], "target", "span after delta keys"):
             target = action["target"]
-            if not isinstance(target, str) or target in actions:
+            if not isinstance(target, str):
                 self.show.fail(path + ".target", "invalid or duplicate channel")
             if target.endswith(".glow") and target[:-5] in nodes:
+                if target in actions:
+                    self.show.fail(path + ".target", "invalid or duplicate channel")
                 fields(self.show, path, action, "target keys")
                 action["keys"] = self.keys(path + ".keys", action["keys"], "value")
+                actions[target] = action
+                self._action_paths[target] = [path]
             else:
                 self.anchor(path + ".target", target)
                 fields(self.show, path, action, "target span delta after")
@@ -167,7 +186,22 @@ class Compiler:
                 if action["after"] not in ("hold", "reset"):
                     self.show.fail(path + ".after", "expected hold or reset")
                 action["span"] = self.clock.span(action["span"], path + ".span")
-            actions[target] = action
+                if target not in actions:
+                    actions[target] = action
+                    self._action_paths[target] = [path]
+                else:
+                    existing = actions[target]
+                    if "keys" in existing:
+                        self.show.fail(path + ".target", "invalid or duplicate channel")
+                    if "events" in existing:
+                        events = existing["events"]
+                    else:
+                        events = [{k: existing[k] for k in ("span", "delta", "after")}]
+                        actions[target] = dict(target=target, events=events)
+                    if action["span"][0] < events[-1]["span"][1]:
+                        self.show.fail(path + ".span[0]", "overlapping or out-of-order channel action")
+                    events.append({k: action[k] for k in ("span", "delta", "after")})
+                    self._action_paths[target].append(path)
         return dict(stageId=self.stage_id, nodes=list(ordered.values()), actions=actions,
                     **({"clock": stage["clock"]} if "clock" in stage else {}))
 
@@ -305,7 +339,7 @@ class Compiler:
                 self.show.fail(path + ".role", "unknown title role")
             plan["titles"].append(item)
         plan["titles"].sort(key=lambda item: (item["span"], item["role"]))
-        transitions(self.show, clock, plan)
+        transitions(self.show, clock, plan, self._action_paths)
         check_camera(self.show, plan)  # Keys and action spans now share stage time.
         direct(self.show, clock, plan)
         report = dict(schema="CompileReport/v1", lines={self.show.name: self.show.lines,

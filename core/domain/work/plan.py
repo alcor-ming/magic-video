@@ -9,8 +9,9 @@ from contracts.assets.model import ResolvedAsset
 from contracts.generation.canonical import plain, require, strict_json
 from contracts.generation.view import WorkPin
 from contracts.work.model import FormalSnapshot, alignment_track, encode, envelope
-from core.domain.timeline.compiler import compile_show
+from core.domain.timeline.compiler import action_events, compile_show
 from core.domain.timeline.pages import bind_pages
+from core.domain.timeline.timebase import index_alignment, resolve_span
 from core.store.catalog.resolver import Catalog, resolve_closure
 
 
@@ -156,7 +157,7 @@ def compile_revision(store, variant, view, catalog, purpose="preview"):
             "invalid-resources", "$.props")
     if "resources" in inputs:
         loaded = load_resources(store, variant, catalog, plan)
-        plan = bind_paper(loaded[0], plan, table, catalog)
+        plan = bind_paper(loaded[0], plan, table, catalog, report=report)
     closure = dependencies(view, variant, catalog, purpose, store=store, plan=plan, loaded=loaded)
     return plain(plan), report, dict(closure)
 
@@ -312,7 +313,7 @@ def performance(plan, table, cast, light):
     return turns, voiced, keys
 
 
-def bind_paper(spec, plan, table, catalog=None):
+def bind_paper(spec, plan, table, catalog=None, report=None):
     media = import_module("core.media.import.inputs")
     valid = media.valid
     stage, frames = plan["stage"], plan["frames"]
@@ -347,14 +348,28 @@ def bind_paper(spec, plan, table, catalog=None):
             stage["boards"] = boards
         plan = dict(plan, stage=stage)
     if config.get("type") != "paper-stage":
+        for node in stage["nodes"]:
+            section = plan["assets"][node["asset"]]["kind"] + "s"
+            art = spec.get(section, {}).get(node["asset"], {})
+            for pose, path in media.rows(art, "states", f"$.{section}.{node['asset']}"):
+                valid(all(type(x) is int for x in pose["span"]), path + ".span")
         if plan.get("shellRuns"):
             return bind_shell_cast(spec, plan, table)
         return plan
     root = "$.stages." + stage["stageId"]
     actors, props, cast, arts, anchors = {}, set(), {}, {}, set()
+    state_spans, prop_poses = {}, {}
+    cues, words = index_alignment(table)
+    rate = table["sampleRate"]
+    fps_frac = Fraction(plan["fps"]["p"], plan["fps"]["q"])
+    time_cache = {}
     receivers = {r["id"] for r in config["receivers"]}
     ids = receivers | {l["id"] for l in config["layers"]}
     fps = plan["fps"]["p"]/plan["fps"]["q"]
+
+    def resolve_item_span(item, path):
+        return resolve_span(item["span"], path + ".span", frames=frames, cues=cues, words=words,
+                            rate=rate, fps=fps_frac, valid=valid, cache=time_cache, report=report)
 
     def images(item, at):
         if catalog:
@@ -391,21 +406,46 @@ def bind_paper(spec, plan, table, catalog=None):
             actors[name] = dict(speakerId=speaker, phase=[tau*seed(name, str(j)) for j in range(4)],
                                 fb=.22+.06*seed(name, "fb"), ft=.5+.3*seed(name, "ft"), beats=[])
         arts[name] = art, at
+        resolved_states = []
+        intervals = []
         for pose, path in [(art, at), *media.rows(art, "states", at)]:
-            if "span" in pose:
-                valid(pose["span"][1] <= frames, path + ".span")
+            if pose is not art:
+                pair = resolve_item_span(pose, path)
+                resolved_states.append(pair)
+                intervals.append((*pair, path))
             if "joint" in pose:
                 channel = pose["joint"]["channel"]
                 valid(channel in node["pivots"] and channel not in ("flipY", "popUp", "move", "eyes", "glow"),
                       path + ".joint.channel")
+        end_cursor = 0
+        for start, stop, path in sorted(intervals):
+            valid(start >= end_cursor, path + ".span")
+            end_cursor = stop
+        state_spans[name] = resolved_states
+        if not actor and resolved_states:
+            prop_poses[name] = dict(poses=[dict(span=None), *[dict(span=s) for s in resolved_states]])
         for pivot, offset in node["pivots"].items():
             ref = name + "." + pivot
             if pivot in ("flipY", "popUp"):
                 valid(not any(offset), here + ".pivots." + pivot)
                 if ref in stage["actions"]:
-                    x, y, z = stage["actions"][ref]["delta"]
-                    valid((not x and abs(y) == 180 and not z) if pivot == "flipY" else
-                          (0 < x <= 90 and not y and not z), "$.stage.actions." + ref + ".delta")
+                    channel = stage["actions"][ref]
+                    base, held = None, 0
+                    for j, ev in enumerate(action_events(channel)):
+                        x, y, z = ev["delta"]
+                        epath = f"$.stage.actions.{ref}.events[{j}].delta" if "events" in channel else f"$.stage.actions.{ref}.delta"
+                        if pivot == "flipY":
+                            valid(not x and abs(y) == 180 and not z, epath)
+                        else:
+                            if j == 0:
+                                valid(0 < x <= 90 and not y and not z, epath)
+                                base = x
+                            else:
+                                valid(0 < abs(x) <= 90 and not y and not z, epath)
+                            peak = held + x
+                            valid(0 <= peak <= base, epath)
+                            if ev["after"] == "hold":
+                                held = peak
             elif pivot not in ("move", "glow"):
                 anchors.add(ref)
     valid(actors, "$.stage.nodes")
@@ -438,8 +478,9 @@ def bind_paper(spec, plan, table, catalog=None):
     for name, actor in actors.items():
         art, at = arts[name]
         states = art.get("states", [])
+        spans = state_spans[name]
         actor["poses"] = []
-        for pose in [art, *states]:
+        for idx, pose in enumerate([art, *states]):
             rig = pose.get("faceRig", {})
             joint = pose.get("joint")
             if joint:
@@ -450,7 +491,7 @@ def bind_paper(spec, plan, table, catalog=None):
                 left, right = sorted((pivot[0]+(u-x)*scale*(-1 if art.get("flipX") else 1) for u in (l, r)))
                 joint = dict(channel=joint["channel"], scale=scale, pivot=list(pivot[:2]),
                              bounds=[left, pivot[1]+(y-t)*scale, right, pivot[1]+(y-b)*scale])
-            actor["poses"].append(dict(height=pose["height"], span=pose.get("span"), blink="blink" in rig,
+            actor["poses"].append(dict(height=pose["height"], span=spans[idx-1] if idx else None, blink="blink" in rig,
                                        joint=joint, flipX=art.get("flipX", False),
                                        expressionBlinks=[k for k, v in rig.get("expressions", {}).items() if "blink" in v]))
         actor["blinks"] = blinks(name, fps, frames, turns)
@@ -460,8 +501,8 @@ def bind_paper(spec, plan, table, catalog=None):
             a, b = turn["span"]
             covered = 0
             for j, pose in enumerate(states):
-                left, right = pose["span"]
-                if intersects([a, b], pose["span"]):
+                left, right = spans[j]
+                if intersects([a, b], spans[j]):
                     valid("mouth" in pose.get("faceRig", {}), f"{at}.states[{j}].faceRig.mouth")
                     covered += min(right, b)-max(left, a)
             if covered < b-a:
@@ -469,7 +510,8 @@ def bind_paper(spec, plan, table, catalog=None):
     for group in ("beats", "nonFrontal"):
         seen = {}
         for event, at in media.rows(config, group, root):
-            name, span = event["node"], event["span"]
+            name = event["node"]
+            span = resolve_item_span(event, at) if group == "beats" else event["span"]
             valid(name in actors, at + ".node")
             prior = seen.setdefault(name, [])
             valid(span[1] <= frames and not any(intersects(span, x) for x in prior), at + ".span")
@@ -477,15 +519,18 @@ def bind_paper(spec, plan, table, catalog=None):
             speaking = any(t["speakerId"] == actors[name]["speakerId"] and intersects(t["span"], span)
                            for t in turns)
             if group == "beats":
+                k = event.get("mixFrames", 4)
+                valid(type(k) is int and 3 <= k <= 5 and 2*k <= span[1]-span[0], at + ".mixFrames")
                 art = arts[name][0]
                 pose = art
-                for alt in art.get("states", []):
-                    if intersects(span, alt["span"]):
-                        valid(alt["span"][0] <= span[0] and span[1] <= alt["span"][1], at + ".span")
+                for j, alt in enumerate(art.get("states", [])):
+                    alt_span = state_spans[name][j]
+                    if intersects(span, alt_span):
+                        valid(alt_span[0] <= span[0] and span[1] <= alt_span[1], at + ".span")
                         pose = alt
                 expr = pose.get("faceRig", {}).get("expressions", {}).get(event["expression"])
                 valid(expr and (not speaking or "mouth" in expr), at + ".expression")
-                actors[name]["beats"].append(dict(event, mixFrames=event.get("mixFrames", 4)))
+                actors[name]["beats"].append(dict(event, span=span, mixFrames=k))
             else:
                 valid(not speaking and any(name+"."+k in stage["actions"] for k in ("flipY", "popUp")), at + ".node")
                 if not shots:
@@ -496,7 +541,8 @@ def bind_paper(spec, plan, table, catalog=None):
                         valid(shot["preset"] != "full" and name not in (shot["lead"], shot.get("partner")), at + ".span")
     shots = [dict(s, frame=plan["camera"][i]["frame"]) for i, s in enumerate(shots)]
     paper = dict(version=1, shots=shots, actors=actors, turns=turns, voiced=voiced, lightKeys=keys,
-                 nonFrontal=config.get("nonFrontal", []))
+                 nonFrontal=config.get("nonFrontal", []),
+                 **({"props": prop_poses} if prop_poses else {}))
     return dict(plan, stage=dict(stage, type="paper-stage", paper=paper))
 
 

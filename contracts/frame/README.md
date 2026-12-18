@@ -2,7 +2,7 @@
 
 从仓根用 Node 24 执行 `node tests/host/export.mjs <空产物目录>`，可追加 `--diagnostics`。每个目标帧使用新的合成页，输出六张 1920×1080 PNG 和 `gpu.json`，拒绝覆盖。标准套件为 `sh scripts/mh-check.sh --suite host`。
 
-开发侧 `web/build/bundle.mjs` 只打包锁定的 Three 与同包 RoundedBoxGeometry。`distribution/runtime/recipe.mjs` 使用 `MAGIC_VIDEO_R_NODE_MODULES` 指定的依赖目录或 `web/node_modules`，均须匹配锁定包名与版本。缺本地安装时在临时目录执行 `npm ci --offline`，由 npm 校验锁文件完整性。Mac 采用锁定的 Chrome for Testing 158.0.8127.88 和 ANGLE Metal。Windows D3D11 仅有启动配方，尚待 J15。
+开发侧 `web/build/bundle.mjs` 只打包锁定的 Three、同包 addons 与离线锁定的 GSAP（`gsap`）。`distribution/runtime/recipe.mjs` 使用 `MAGIC_VIDEO_R_NODE_MODULES` 指定的依赖目录或 `web/node_modules`，均须匹配锁定包名与版本。缺本地安装时在临时目录执行 `npm ci --offline`，由 npm 校验锁文件完整性。Mac 采用锁定的 Chrome for Testing 158.0.8127.88 和 ANGLE Metal。Windows D3D11 仅有启动配方，尚待 J15。
 
 ## FrameState/v1
 
@@ -30,7 +30,7 @@ Node 和浏览器共享 `web/stage3d-core/evaluate/frame.mjs`。`evaluateFrame(p
 
 ## FrameSync/v1
 
-合法首请求如 `{"schema":"FrameSync/v1","job":"run-a","sequence":1,"n":210}`。每个根只注册一个同 ID 暂停时间线。`bridge.seek(n)` 生成单调序号，同步派发 `hf-seek` 并登记 `waitUntil`，`detail.time` 仅比对，不二次量化。超时或被取代的请求不得回写。相同 n 也使用新序号。序号 2 已提交后拿序号 1 确认即为非法。串行抓取由 `Page.captureScreenshot` 输出整页 PNG，抓后复核同一三元组。
+合法首请求如 `{"schema":"FrameSync/v1","job":"run-a","sequence":1,"n":210}`。每个根只注册一个同 ID 暂停时间线。`bridge.seek(n)` 生成单调序号，同步派发 `hf-seek` 并登记 `waitUntil`，`detail.time` 仅比对，不二次量化。超时或被取代的请求不得回写。相同 n 也使用新序号。序号 2 已提交后拿序号 1 确认即为非法。串行抓取由 `Page.captureScreenshot` 输出整页 PNG，抓后复核同一三元组。宿主离线 `gsap` 运行时（`bridge.motion` / `__timelines[id]`）固定关闭 `gsap.ticker` 实时时钟并强制所有注册时间轴保持 `paused: true`，在 `hf-seek` 校验并呈现阶段按 `n * q / p` 同步精确求值，保证冷启与乱序重放零像素差。
 
 仅诊断模式启用 World、Page、L4、L5 帧码。横坐标起点依次为 0、340、680、1020，每格 6×10，白黑前导后接 n 的 53 位二进制。A 页无 Page 码，B 页无 World 码。`tests/host/host_j1_j3.test.mjs` 解码真实像素，同时检查可访问字幕、动态子卡、乱序重放和超时竞争。
 
@@ -68,14 +68,17 @@ bounds 是实测百分比 xywh。未另给阅读窗时按实例范围登记，�
 
 借出值含 texture、width、height、origin=top-left、colorSpace=srgb、alpha=false、release()。
 同一 OffscreenCanvas 2D 栅格先经唯一 renderer 写入等大隔离目标，按像素中心取第零层，只翻转一次 Y，
-直接传输 sRGB 字节。第二次提交合成壳，品牌、头像与字幕不进入借出的纹理。宿主逐次恢复目标、
+直接传输 sRGB 字节。第二次提交呈现主表面，品牌、头像、双角壳与字幕不进入借出的纹理。宿主逐次恢复目标、
 视口、裁剪、清屏和阴影状态，fence 后归还。worldSubmissions、pagePasses、compositePasses
 分别累计，诊断模式 verifiedPageBytes 给出借出源与隔离目标逐字节核对的长度。
 
 FrameState 可含 shell 数组，每侧给出 speakerId、side、rect、progress、roll、speaking 和 face。
+双角壳由 WebGL 与 DOM B 面共享的统一顶层 `#shell` 合成层呈现，按设备像素 1:1 确定性绘制且不新增第二 `<canvas>`。
+宿主每帧将与保留区门禁一致的安全区 CSS 变量（`--mv-safe-{top,right,bottom,left,width,height}`、
+`--mv-subtitle-{top,height,inset}`、`--mv-brand-{bottom,right}`、`--mv-shell-{left,right,top,bottom}`）注入根容器与 DOM B 面 `#page`。
 纸雕舞台与两角读取同一全局帧面部状态。可见同人接管身份时 hideSpeakerPlate 为真，第三人发言恢复
-唯一字幕层名牌。页面事先收到双下角、品牌和字幕保留区，保护区与必读字越界在合成时阻断。
-页内文字只栅格一次，离线字体检查用同字重、同字号的不可见字形探针对照 CDP 字体清单。
+唯一字幕层名牌。WebGL 与 DOM B 面均执行一致的双下角、品牌、字幕保留区与保护区/必读字越界门禁。
+页内文字与双角壳名牌在声明离线字体时通过不可见字形探针对照 CDP 字体清单。
 
 ## 空间运镜与屏面交棒
 

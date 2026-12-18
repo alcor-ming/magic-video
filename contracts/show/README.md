@@ -24,7 +24,7 @@ UTF-8 YAML 1.2 子集接受每层两空格的块映射、列表、单行流式�
 |---|---|
 | `canvas` | 正整数 `width,height`，正整数或分数 `fps`。`frames` 为正整数，`end` 为带引号的 cue 或 word 引用，两者互斥。都省略时取主轨总样本数。禁止截断主轨，延长时声音补静默，镜头与灯光保持末键，主表面须覆盖余段。 |
 | `assets` | 唯一 `id` 与 `kind`，种类为 stage、actor、prop、page、portrait、text。page 另需正整数 `frames`，同帧率且不循环。 |
-| `stage` | `set` 引用舞台。`nodes` 含 `id,asset,at,pivots`，节点类型取自 `assets[asset].kind`，道具可选 `parent` 指向 `节点.支点`。`at` 为相对父支点偏移，根使用世界坐标。`actions` 每通道唯一，支点写 `target,span,delta,after`，结束模式 hold 或 reset。发光写 `target: 节点.glow` 及 `keys`，每键含 `frame,value`，取值 0 到 1。 |
+| `stage` | `set` 引用舞台。`nodes` 含 `id,asset,at,pivots`，节点类型取自 `assets[asset].kind`，道具可选 `parent` 指向 `节点.支点`。`at` 为相对父支点偏移，根使用世界坐标。`actions` 支点通道支持单段或多段有序不重叠事件（相邻允许，越序或重叠报错），每段写 `target,span,delta,after`，结束模式 hold 或 reset，同通道按段叠加求值；单段保持平面映射，多段编译为 `{target, events}`。发光通道 `target: 节点.glow` 每节点唯一，写 `keys`，每键含 `frame,value`，取值 0 到 1。 |
 | `lighting,camera` | 严格递增的非空 `frame` 序列。灯光键带 day、dusk、night 之一的 `preset`。镜头键带 `eye,aim,fovY`，目标须为已声明支点。 |
 | `edit` | 有序 `span` 必须首尾衔接。A 写 `surface,span`，进入段可选 `via`。B 加唯一实例 `id`、`page,sourceIn`，可选 `portrait` 含 `speakerId,assetHandle,identifiesSpeaker`。 |
 | `speakers,captions,titles` | 说话人声明 `id,side`，方位 left 或 right。可选 `hold` 以秒计，至少 2.5。字幕可混排 cue ID 和 `{cue: id, side: right}`。字符串沿用说话人默认侧，映射只接受必填的 cue 和 side，side 限 left、right，覆盖只对本段有效。允许空表与静默，拒绝同时发言。对齐表每条含唯一 `id`、去前摇与混音偏移后的整数样本 `start,end`、`speaker` 和文字句柄 `text`。舞台标题含 `span,text,role`，角色为 hook 或 label。 |
@@ -100,10 +100,9 @@ Work 在校验修订、用途和媒体后由 bind_paper 生成 stage.type 与 st
 （version=1、shots、actors、turns、voiced、lightKeys、nonFrontal）。不能直接将基础计划绑定纸雕资源。
 
 根演员以脚线中心为原点，米制，+Y 向上，+Z 朝观众。子道具挂普通支点。
-零向量支点 flipY、popUp 分别只收 [0,±180,0]、[θ,0,0]（0<θ≤90 度），不可用作父锚或镜头目标。
-popUp 从 −θ 绕脚线立起，再绕 Y 翻面。move 为整体米制位移。均沿用编译器半开 span、after 和时间引用。
-shots 在资源内按 frame 逐项绑定原镜头。整段缺省时使用原轨。表情 beats、演员替代姿态 states、
-非正面声明 nonFrontal 均用全局帧，发声由对齐表全部 cue 和绑定干声包络决定，独立于字幕可见性。
+零向量支点 flipY、popUp 分别只收 [0,±180,0]、[θ,0,0]（首段 0<θ≤90 度，后续多段可取正负且累计俯仰不越过 [-θ,0]），不可用作父锚或镜头目标。
+popUp 从 −θ 绕脚线立起，再绕 Y 翻面。move 为整体米制位移。均沿用编译器半开 span、after 和时间引用，并支持同通道多段有序事件。
+shots 在资源内按 frame 逐项绑定原镜头。整段缺省时使用原轨。表情 beats、演员/道具替代姿态 states 支持非负安全整数帧或 `@cue`/`@word` 时间引用（与 Show/v1 同源量化并在规划期编译为全局整数帧，同时写入 CompileReport），非正面声明 nonFrontal 用全局整数帧，发声由对齐表全部 cue 和绑定干声包络决定，独立于字幕可见性。
 
 ### 双角壳与导演拍点
 

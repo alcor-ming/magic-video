@@ -11,7 +11,7 @@ def ease(show, path, key):
         show.fail(path+".ease", "unknown easing")
 
 
-def transitions(show, clock, plan):
+def transitions(show, clock, plan, action_paths=None):
     edits, stage = plan["edit"], plan["stage"]
     props = {n["id"] for n in stage["nodes"] if plan["assets"][n["asset"]]["kind"] == "prop"}
     occupied, entrance = 0, None
@@ -97,10 +97,10 @@ def transitions(show, clock, plan):
             entrance = via
         pauses.append([a, b])
     if stage.get("clock") == "holdOnPage":
-        compile_holds(show, plan, pauses)
+        compile_holds(show, plan, pauses, action_paths)
 
 
-def compile_holds(show, plan, pauses):
+def compile_holds(show, plan, pauses, action_paths=None):
     stage = plan["stage"]
     hold = stage["hold"] = []
     for left, right in sorted(pauses):
@@ -126,11 +126,17 @@ def compile_holds(show, plan, pauses):
             last = key["frame"]
     keys(plan["camera"], "$.camera")
     keys(plan["lighting"], "$.lighting")
-    for i, action in enumerate(stage["actions"].values()):
-        at = f"$.stage.actions[{i}]"
+    for i, (target, action) in enumerate(stage["actions"].items()):
+        paths = (action_paths or {}).get(target)
         if "keys" in action:
-            keys(action["keys"], at+".keys")
+            at = paths[0] if paths else f"$.stage.actions[{i}]"
+            keys(action["keys"], at + ".keys")
         else:
-            action["span"] = [mapped(n, at+".span") for n in action["span"]]
-            if action["span"][0] >= action["span"][1]:
-                show.fail(at+".span", "colliding stage action")
+            events = action["events"] if "events" in action else [action]
+            for j, event in enumerate(events):
+                at = paths[j] if paths and j < len(paths) else f"$.stage.actions[{i}]"
+                event["span"] = [mapped(n, at + ".span") for n in event["span"]]
+                if event["span"][0] >= event["span"][1]:
+                    show.fail(at + ".span", "colliding stage action")
+                if j and event["span"][0] < events[j - 1]["span"][1]:
+                    show.fail(at + ".span", "overlapping or out-of-order channel action")

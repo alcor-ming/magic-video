@@ -21,15 +21,23 @@ before(async () => { build = await bundle() })
 test('J1 offline graph rejects extra core, aliases, external edges and revision impostors', () => {
   const { meta, root } = build
   const core = Object.keys(meta.inputs).find(path => path.endsWith('/build/three.core.js'))
-  assert.ok(core)
-  for (const path of ['copy/node_modules/three/build/three.core.js', 'three/src/Three.js', core + '?copy']) {
+  const gsapIndex = Object.keys(meta.inputs).find(path => path.endsWith('/gsap/index.js'))
+  assert.ok(core && gsapIndex)
+  for (const path of ['copy/node_modules/three/build/three.core.js', 'three/src/Three.js', core + '?copy',
+    'copy/node_modules/gsap/index.js', '../gsap/ScrollTrigger.js', gsapIndex + '?copy']) {
     const graph = structuredClone(meta)
     graph.inputs[path] = { imports: [] }
     assert.throws(() => verifyGraph(graph, root), /duplicate|alias|unexpected/)
   }
+  const missingGsap = structuredClone(meta)
+  delete missingGsap.inputs[gsapIndex]
+  assert.throws(() => verifyGraph(missingGsap, root), /incomplete|external/)
   const graph = structuredClone(meta)
   graph.inputs[core].imports.push({ path: 'https://invalid.example/', external: true })
   assert.throws(() => verifyGraph(graph, root), /external/)
+  const gsapExternal = structuredClone(meta)
+  gsapExternal.inputs[gsapIndex].imports.push({ path: 'https://cdn.example/gsap.js', external: true })
+  assert.throws(() => verifyGraph(gsapExternal, root), /external/)
   const THREE = { REVISION: '187' }
   const { verify } = createContext(THREE)
   assert.throws(() => verify({ THREE: { ...THREE } }), /identity/)

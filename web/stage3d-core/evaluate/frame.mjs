@@ -4,6 +4,8 @@ const blend = (left, right, amount) => left.map((value, index) => mix(value, rig
 const add = (left, right) => left.map((value, index) => value + right[index])
 const smooth = amount => amount * amount * (3 - 2 * amount)
 
+export const actionEvents = action => action?.events ?? (action?.span ? [action] : [])
+
 export function ease(u, kind) {
   if (kind === 'quintic') return u**3*(10+u*(-15+6*u))
   if (kind === 'hermite') return u*(1+u*(1-u))
@@ -157,7 +159,8 @@ function paperState(stage, n, frame, seconds, actions) {
     shot:shots.findLast(shot => shot.frame <= frame) ?? null }
   for (const { id } of stage.nodes) {
     const flipY = (actions[id+'.flipY']?.[1] ?? 0)*radians
-    const popUp = ((actions[id+'.popUp']?.[0] ?? 0) - (stage.actions[id+'.popUp']?.delta[0] ?? 0))*radians
+    const popUpAction = actionEvents(stage.actions[id+'.popUp'])[0]
+    const popUp = ((actions[id+'.popUp']?.[0] ?? 0) - (popUpAction?.delta[0] ?? 0))*radians
     const actor = actors[id]
     if (!actor) {
       result.props[id] = { flipY,popUp }
@@ -190,10 +193,14 @@ function pose(stage, n, frame, fps, transition) {
     if (action.keys) {
       actions[channel] = sample(action.keys, frame, key => [key.value])[0]
     } else {
-      const [start, end] = action.span
-      const amount = frame < start ? 0 : frame >= end ? Number(action.after === 'hold') :
-        smooth((frame - start) / (end - start))
-      actions[channel] = action.delta.map(value => value * amount)
+      const total = [0, 0, 0]
+      for (const event of actionEvents(action)) {
+        const [start, end] = event.span
+        const amount = frame < start ? 0 : frame >= end ? Number(event.after === 'hold') :
+          smooth((frame - start) / (end - start))
+        if (amount) for (let i = 0; i < 3; i++) total[i] += event.delta[i] * amount
+      }
+      actions[channel] = total
     }
   }
   const seconds = fps.q/fps.p
@@ -240,6 +247,36 @@ export const subtitleRect = [6, 81, 88, 14]
 
 export const shellRects = { left:[104/19.2,600/10.8,240/19.2,244/10.8],
   right:[1576/19.2,600/10.8,240/19.2,244/10.8] }
+
+export function safeZoneFor(state, brandRect = null) {
+  const shells = state.shell ?? []
+  const leftShell = shells.find(member => member.side === 'left')
+  const rightShell = shells.find(member => member.side === 'right')
+  const portrait = state.overlaySlot
+  const brandBottom = brandRect ? brandRect[1] + brandRect[3] : 0
+  const brandRight = brandRect ? brandRect[0] + brandRect[2] : 0
+  const shellLeft = leftShell ? leftShell.rect[0] + leftShell.rect[2] : 0
+  const shellRight = rightShell ? 100 - rightShell.rect[0] : 0
+  const top = Math.max(5, brandBottom)
+  const bottom = 100 - subtitleRect[1]
+  const left = shellLeft || (portrait?.safeSlot === 'left' ? slots.left[0] + slots.left[2] : 5)
+  const right = shellRight || (portrait?.safeSlot === 'right' ? 100 - slots.right[0] : 5)
+  const width = Math.max(0, 100 - left - right)
+  const height = Math.max(0, 100 - top - bottom)
+  return {
+    top, right, bottom, left, width, height,
+    rect: [left, top, width, height],
+    subtitleTop: subtitleRect[1],
+    subtitleHeight: subtitleRect[3],
+    subtitleInset: bottom,
+    brandBottom,
+    brandRight,
+    shellLeft,
+    shellRight,
+    shellTop: shells.length ? shells[0].rect[1] : 100,
+    shellBottom: shells.length ? 100 - (shells[0].rect[1] + shells[0].rect[3]) : 0
+  }
+}
 
 function shellAt(plan,frame,world,speaker) {
   return (plan.shellRuns ?? []).filter(run => active(run,frame)).map(run => {
@@ -302,8 +339,8 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
     const blocked = [subtitleRect, ...(page?.protectedRects ?? [])]
     if (brandRect) blocked.push(brandRect)
     if (shell.length || page?.texts) {
-      const reserved = card?.textureFrame ? card.inputs.reserved : [subtitleRect,...shell.map(item=>item.rect),
-        ...(brandRect ? [brandRect] : [])]
+      const reserved = card?.textureFrame ? card.inputs.reserved : [...(card?.inputs?.reserved ?? []),
+        subtitleRect,...shell.map(item=>item.rect),...(brandRect ? [brandRect] : [])]
       const required = page?.texts?.filter(t => t.readIntent === 'required').map(t => t.bounds) ?? []
       for (const rect of [...(page?.protectedRects ?? []),...required]) {
         if (reserved.some(other => intersects(rect,other))) throw Error(`page reserved collision at ${frame}: ${rect}`)

@@ -33,7 +33,7 @@ const manifest = path => JSON.parse(readFileSync(path, 'utf8'))
 export async function withModules(run) {
   const lock = manifest(join(web, 'package-lock.json')).packages
   const binary = `@esbuild/${platform}`
-  const packages = ['three', 'esbuild', binary]
+  const packages = ['three', 'gsap', 'esbuild', binary]
   const description = packages.map(name => `${name}@${lock[`node_modules/${name}`]?.version}`).join(', ')
   let modules = process.env.MAGIC_VIDEO_R_NODE_MODULES || join(web, 'node_modules')
   let temp

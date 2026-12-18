@@ -15,8 +15,9 @@ import { inspectContext } from './gpu.mjs'
 import { createPage, surfacePool } from '../stage3d-core/pages/page.mjs'
 import { calibrationPage } from '../stage3d-core/render/grid.mjs'
 import { pagePass } from '../stage3d-core/render/page-pass.mjs'
-import { portraitSources, shellAtlas } from '../stage3d-core/render/shell.mjs'
+import { createShellRenderer, portraitSources } from '../stage3d-core/render/shell.mjs'
 import { layers, stampWorld } from './layers.mjs'
+import { createMotionRuntime } from './motion.mjs'
 import { installSync } from './sync.mjs'
 
 function freeze(value) {
@@ -247,13 +248,16 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   const fonts = [], started = performance.now()
   const instances = Object.create(null)
   const models = modelLibrary(THREE,GLTFLoader)
-  let pool, compositor, stage, canvas, lost = false, disposed = false
+  const motion = createMotionRuntime(plan)
+  let pool, compositor, shellRenderer, stage, canvas, lost = false, disposed = false
   const onLoss = () => { lost = true }
   function dispose() {
     if (disposed) return
     disposed = true
     canvas?.removeEventListener('webglcontextlost',onLoss)
+    motion.dispose()
     for (const page of Object.values(instances)) page.dispose()
+    shellRenderer?.dispose()
     compositor?.dispose()
     pool?.dispose()
     models.dispose()
@@ -286,6 +290,8 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     await preloadFonts(root, bindings.fonts, bundle?.assets, fonts)
     freeze(bindings)
     root.dataset.compositionId = plan.id
+    const family = getComputedStyle(root).fontFamily
+    shellRenderer = plan.shellRuns?.length ? createShellRenderer(plan, bindings, bitmaps, family) : null
     const { canvas:world, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
     canvas = world
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true })
@@ -301,17 +307,15 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       verify(stage)
       if (document.querySelectorAll('canvas').length !== 1) throw Error('second canvas forbidden')
     }
-    const family = getComputedStyle(root).fontFamily
     const cards = {...bindings.pages,instances}
-    const atlas = plan.shellRuns && shellAtlas(THREE,plan,bindings,bitmaps,family)
-    compositor = pagePass(THREE,stage.renderer,plan.width,plan.height,atlas,
+    compositor = pagePass(THREE,stage.renderer,plan.width,plan.height,
       !bundle?.resources?.stages?.[plan.stage.stageId])
     for (const [i,{primarySurface:source,shell,span,via}] of plan.edit.entries()) {
       if (source.kind!=='Page') continue
       const spec = bindings.pages[source.cardId]
       const next=plan.edit[i+1]?.via
       const texture=[via,next].some(t=>['portal','disc'].includes(t?.kind))
-      if (typeof spec.evaluate==='function' && !shell && !texture) continue
+      if (typeof spec.evaluate==='function' && !texture) continue
       if (spec.type==='card-page' && [spec.background,...spec.cards.map(c=>c.accent)]
         .some(c=>c!=null && !CSS.supports('color',c))) throw Error('invalid card color')
       pool ??= surfacePool(THREE,plan.width,plan.height)
@@ -323,7 +327,8 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       const page = instances[source.instanceId] = factory(spec,inputs,pool)
       const start=source.sourceIn-(via?.path?.prerollFrames ?? 0)
       await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d'),context,compositor,
-        renderer:stage.renderer,width:plan.width,height:plan.height,props:bindings.props,assets:bundle?.assets,bitmaps},
+        renderer:stage.renderer,width:plan.width,height:plan.height,props:bindings.props,assets:bundle?.assets,
+        bitmaps,gsap:motion.gsap,motion},
         [start,source.sourceIn+span[1]-span[0]+(next?.path?.postrollFrames ?? 0)])
       if (spec.type==='diorama-3d') page.textureFrame(start).release()
     }
@@ -351,7 +356,8 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       const t=state.transition, world=state.primarySurface.kind==='Stage'
       const faces=t?.faces ?? []
       if (world && t?.carrier) faces.push(t)
-      if (!world && !t?.faces && state.page.texts) {
+      const textured = !world && Boolean(instances[state.primarySurface.instanceId]?.textureFrame)
+      if (textured && !t?.faces) {
         faces.push({source:state.primarySurface,localFrame:state.localFrame})
       }
       const leases=[]
@@ -377,6 +383,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       } finally {
         for (const lease of leases) lease.release()
       }
+      const shellCards = shellRenderer ? await shellRenderer.prepare(state) : []
       guard()
       return ()=>{
         guard()
@@ -389,7 +396,8 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
         const page = state.primarySurface.kind === 'Page'
         const labels = page ? state.labels.map(label=>plan.titles.includes(label) ?
           {...label,text:bindings.texts[label.text]} : label) : state.labels
-        const layout = compose({...state,labels})
+        const layout = compose({...state,labels}, { textured, shellCards })
+        motion.seek(frame, frame * plan.fps.q / plan.fps.p)
         let shellLead
         if (page && state.shell?.length) {
           const m = state.shell.find(member=>member.side==='left') ?? state.shell[0]
@@ -416,7 +424,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
         return { ...state, projection, projectionReport, layout, worldSubmissions, pagePasses, compositePasses, verifiedPageBytes, ...(paper && {losses:Number(lost)}) }
       }
     }
-    window.bridge = installSync(root, plan, commit, check, dispose, diagnostics)
+    window.bridge = installSync(root, plan, commit, check, dispose, diagnostics, motion)
     return { gpu, identity, width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
       ...(paper && {paperEvidence:{...stage.evidence,prepareMs:preparedAt-started,warmupMs:performance.now()-preparedAt}}) }
   } catch (error) {

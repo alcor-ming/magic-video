@@ -58,3 +58,27 @@ class PaperResources(unittest.TestCase):
         ]:
             with self.subTest(field=field), self.assertRaisesRegex(ContractError, field):
                 check(dict(host, **invalid))
+
+    def test_paper_timeref_syntax(self):
+        uri = "asset://work/sheet"
+        actor = dict(height=1, feet=[[32, 120], [64, 120]], visibleBounds=[8, 8, 88, 120],
+                     headBox=[.1, .1, .9, .6], faceBox=[.2, .2, .8, .5],
+                     faceMetrics=dict(eyeBox=[.3, .25, .7, .35], foreheadY=.2, chinY=.5))
+        state = dict(actor, uri=uri, span=["@cue:intro.start", "@word:intro.w1.end + 4f"])
+        stage = dict(type="paper-stage", layers=[dict(id="wall", role="bg", uri=uri)],
+                     receivers=[dict(id="floor", kind="floor", center=[0, 0, 0], size=[3, 4], color="#abc")],
+                     beats=[dict(node="host", expression="smile", mixFrames=4,
+                                 span=["@word:intro.w1.start - 0.1s", "@cue:intro.end"])])
+        spec = dict(schema="ShowResources/v1", stages=dict(room=stage),
+                    actors=dict(host=dict(actor, uri=uri, receiver="floor", states=[state])))
+        self.assertEqual(set(resources(spec)), {uri})
+
+        # Invalid TimeRef syntax in paper states/beats, and TimeRef disallowed on layered-stage actors.
+        for bad_span in (["@cue:bad", 10], ["@word:intro.start", 10], ["not-a-ref", 10], [20, 10]):
+            bad = dict(spec, stages=dict(room=dict(stage, beats=[dict(stage["beats"][0], span=bad_span)])))
+            with self.assertRaisesRegex(ContractError, "beats"):
+                resources(bad)
+        layered_actor = dict(uri=uri, faceBox=[.2, .2, .8, .5],
+                             states=[dict(uri=uri, span=["@cue:intro.start", "@cue:intro.end"])])
+        with self.assertRaisesRegex(ContractError, r"states\[0\]\.span\[0\]"):
+            resources(dict(schema="ShowResources/v1", actors=dict(host=layered_actor)))

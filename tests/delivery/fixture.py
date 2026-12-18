@@ -39,7 +39,7 @@ class Managed(Journey):
         recipe = json.loads(subprocess.check_output(["node", "--input-type=module", "-e", js], env=cls.env))
         packages = json.loads(Path("web/package-lock.json").read_bytes())["packages"]
         cls.lock = {name: packages["node_modules/" + name]["version"]
-                    for name in ("three", "esbuild", "@esbuild/" + recipe["target"])}
+                    for name in ("three", "gsap", "esbuild", "@esbuild/" + recipe["target"])}
         cls.lock.update(hostSha256=digest(cls.code), browser=recipe["version"])
 
     def configure(self, spec, lock):

@@ -1,9 +1,10 @@
-export function installSync(root, plan, commit, check, dispose, diagnostics) {
+export function installSync(root, plan, commit, check, dispose, diagnostics, motion) {
   const job = crypto.getRandomValues(new Uint32Array(4)).join('-')
   const { p, q } = plan.fps
   let sequence = 0
   let current, presented, pending
-  const timeline = Object.freeze({ paused: true, seek })
+  const timeline = Object.freeze({ paused: true, seek,
+    ...(motion && { gsap: motion.gsap, timeline: motion.timeline, register: motion.register, remove: motion.remove }) })
   window.__timelines = { [root.dataset.compositionId]: timeline }
 
   function assertCurrent(sync) {
@@ -63,7 +64,7 @@ export function installSync(root, plan, commit, check, dispose, diagnostics) {
         sync.n !== presented.n) throw Error('capture mismatch')
     return true
   }
-  return { seek, confirm, dispose() {
+  return { seek, confirm, ...(motion && { motion }), dispose() {
     current = null
     window.removeEventListener('hf-seek', listener)
     delete window.__timelines[root.dataset.compositionId]

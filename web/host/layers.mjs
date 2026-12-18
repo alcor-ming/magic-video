@@ -1,4 +1,4 @@
-import { intersects, slots, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
+import { intersects, safeZoneFor, slots, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
 
 const style = `
 *{box-sizing:border-box}
@@ -22,6 +22,8 @@ justify-content:center;font-size:2.36vw;font-weight:700;color:white;gap:.7vw}
 #caption>span{background:#251c30ed;padding:.55vw 1.2vw;border-radius:.5vw}
 #caption .plate{background:#ffcb78;color:#40232d}
 #caption.right{flex-direction:row-reverse}
+#shell{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+#shell .shell-card{position:absolute;display:block}
 `
 
 const theatre = `
@@ -311,6 +313,29 @@ export function stampWorld(gl, frame) {
   gl.clearColor(...color)
 }
 
+function applySafeZone(targets, zone) {
+  const vars = {
+    '--mv-safe-top': `${zone.top}%`,
+    '--mv-safe-right': `${zone.right}%`,
+    '--mv-safe-bottom': `${zone.bottom}%`,
+    '--mv-safe-left': `${zone.left}%`,
+    '--mv-safe-width': `${zone.width}%`,
+    '--mv-safe-height': `${zone.height}%`,
+    '--mv-subtitle-top': `${zone.subtitleTop}%`,
+    '--mv-subtitle-height': `${zone.subtitleHeight}%`,
+    '--mv-subtitle-inset': `${zone.subtitleInset}%`,
+    '--mv-brand-bottom': `${zone.brandBottom}%`,
+    '--mv-brand-right': `${zone.brandRight}%`,
+    '--mv-shell-left': `${zone.shellLeft}%`,
+    '--mv-shell-right': `${zone.shellRight}%`,
+    '--mv-shell-top': `${zone.shellTop}%`,
+    '--mv-shell-bottom': `${zone.shellBottom}%`
+  }
+  for (const target of targets) {
+    for (const [name, value] of Object.entries(vars)) target.style.setProperty(name, value)
+  }
+}
+
 export function layers(root, plan, resources, diagnostics, icons) {
   const paper = Boolean(icons || plan.speakerPlates)
   element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke + filigree : '') +
@@ -320,6 +345,9 @@ export function layers(root, plan, resources, diagnostics, icons) {
   canvas.height = plan.height
   const page = element(root, 'section', 'page')
   const portrait = element(root, 'aside', 'portrait')
+  const shellLayer = element(root, 'section', 'shell')
+  shellLayer.hidden = true
+  let lastSafeZoneKey = ''
   const { speakers = resources, texts = resources, brand } = resources
   const frames = new Map()
   for (const [id, speaker] of Object.entries(speakers)) {
@@ -361,10 +389,15 @@ export function layers(root, plan, resources, diagnostics, icons) {
   if (resources.pages && Object.values(resources.pages).some(p=>p.type)) labels.style.willChange = 'transform'
   const caption = plan.captions.length ? element(root, 'div', 'caption') : null
   caption?.setAttribute('role', 'status')
-  function compose(state) {
+  function compose(state, { textured = Boolean(state.page?.texts), shellCards = [] } = {}) {
     const { n, overlaySlot, primarySurface } = state
     const isPage = primarySurface.kind === 'Page'
-    const textured = Boolean(state.page?.texts)
+    const safeZone = safeZoneFor(state, brandRect)
+    const safeKey = `${safeZone.top}|${safeZone.right}|${safeZone.bottom}|${safeZone.left}|${safeZone.shellLeft}|${safeZone.shellRight}`
+    if (safeKey !== lastSafeZoneKey) {
+      applySafeZone([root, page], safeZone)
+      lastSafeZoneKey = safeKey
+    }
     canvas.hidden = isPage && !textured && !state.transition?.faces
     page.hidden = !isPage || textured
     page.replaceChildren()
@@ -376,6 +409,23 @@ export function layers(root, plan, resources, diagnostics, icons) {
     portrait.hidden = !overlaySlot
     portrait.replaceChildren()
     if (overlaySlot) portraitIcon(portrait, overlaySlot, speakers, icons)
+    if (shellCards.length) {
+      shellLayer.replaceChildren()
+      shellLayer.hidden = false
+      for (const card of shellCards) {
+        const node = card.img
+        node.className = 'shell-card'
+        node.dataset.side = card.side
+        node.dataset.speaker = card.speakerId
+        Object.assign(node.style, {
+          left: `${card.x}px`, top: `${card.y}px`, width: `${card.width}px`, height: `${card.height}px`
+        })
+        shellLayer.append(node)
+      }
+    } else if (!shellLayer.hidden || shellLayer.childElementCount) {
+      shellLayer.replaceChildren()
+      shellLayer.hidden = true
+    }
     labels.replaceChildren()
     if (textured && diagnostics) stamp(labels,n,1)
     for (const label of textured ? state.labels.filter(l => l.role === 'hook') : state.labels) {
@@ -398,6 +448,11 @@ export function layers(root, plan, resources, diagnostics, icons) {
     }
     const blockers = [...labels.querySelectorAll('div:not(.hook)')].map(node => ({ id: node.className, rect: bounds(node) }))
     if (brandRect) blockers.push({ id: 'brand', rect: brandRect })
+    const proofEntries = textured ? [...state.page.texts] : []
+    for (const member of state.shell ?? []) {
+      blockers.push({ id: member.side, rect: member.rect })
+      proofEntries.push({ source: speakers[member.speakerId].displayName, size: 35, weight: 700 })
+    }
     const areas = []
     if (isPage && caption) {
       for (const node of caption.querySelectorAll('.plate,.ornament')) {
@@ -407,37 +462,32 @@ export function layers(root, plan, resources, diagnostics, icons) {
         areas.push(area)
       }
     }
-    if (textured) {
-      const entries = [...state.page.texts]
-      for (const member of state.shell ?? []) {
-        blockers.push({id:member.side,rect:member.rect})
-        entries.push({source:speakers[member.speakerId].displayName,size:35,weight:700})
+    if (proofEntries.length && Object.keys(resources.fonts).length) {
+      // CDP verifies glyph coverage for rasterized page text and top-level shell nameplates.
+      for (const { source, size, weight } of proofEntries) {
+        const probe = element(labels, 'span')
+        probe.className = 'type-proof'
+        probe.setAttribute('aria-hidden', 'true')
+        probe.style.fontSize = size + 'px'
+        probe.style.fontWeight = weight
+        probe.textContent = source
       }
-      if (Object.keys(resources.fonts).length) {
-        // CDP verifies glyph coverage for the exact runs baked into the texture.
-        for (const {source,size,weight} of entries) {
-          const probe = element(labels,'span')
-          probe.className = 'type-proof'
-          probe.setAttribute('aria-hidden','true')
-          probe.style.fontSize = size+'px'
-          probe.style.fontWeight = weight
-          probe.textContent = source
-        }
-      }
-      areas.push(subtitleRect,...blockers.map(b=>b.rect))
+    }
+    if (isPage && state.page?.texts?.length) {
+      areas.push(subtitleRect, ...blockers.map(b => b.rect))
       if (overlaySlot) areas.push(bounds(portrait))
-      for (const {bounds:rect,readIntent,role} of state.page.texts) {
-        if (readIntent!=='required') continue
-        if (areas.some(other=>intersects(rect,other))) throw Error('page text overlaps at '+n)
+      for (const { bounds: rect, readIntent, role } of state.page.texts) {
+        if (readIntent !== 'required') continue
+        if (areas.some(other => intersects(rect, other))) throw Error('page text overlaps at ' + n)
         areas.push(rect)
-        blockers.push({id:role,rect})
+        blockers.push({ id: role, rect })
       }
     }
     if (overlaySlot) blockers.push({id:'portrait',rect:bounds(portrait)})
     root.getBoundingClientRect()
     return { hook: hook && hook.checkVisibility() && bounds(hook),
       overflow: hook && (hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),
-      blockers, obstacles: blockers.map(b => b.rect) }
+      blockers, obstacles: blockers.map(b => b.rect), safeZone }
   }
   return { canvas, compose, brandRect }
 }

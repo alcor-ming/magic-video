@@ -11,7 +11,7 @@ from contracts.generation.canonical import named, require, strict_json
 from contracts.show.pages import validate_page
 from contracts.work.model import digest
 from core.domain.timeline.source import Source
-from core.domain.timeline.timebase import ID, LIMIT, alignment_detail
+from core.domain.timeline.timebase import ID, LIMIT, REFERENCE, alignment_detail
 from core.store.works.files import read
 from distribution.admission.media import font, inspect_media
 
@@ -124,10 +124,21 @@ def box(x, path):
     valid(0 <= x[0] < x[2] <= 1 and 0 <= x[1] < x[3] <= 1, path)
 
 
-def span(item, path):
+def timeref(x):
+    return isinstance(x, str) and len(x) <= 224 and bool(REFERENCE.fullmatch(x))
+
+
+def span(item, path, allow_ref=False):
     x = item.get("span")
-    vector(x, 2, path + ".span")
-    valid(type(x[0]) is type(x[1]) is int and 0 <= x[0] < x[1], path + ".span")
+    valid(isinstance(x, list) and len(x) == 2, path + ".span")
+    for i, endpoint in enumerate(x):
+        epath = f"{path}.span[{i}]"
+        if type(endpoint) is int:
+            valid(0 <= endpoint <= LIMIT, epath)
+        else:
+            valid(allow_ref and timeref(endpoint), epath)
+    if type(x[0]) is type(x[1]) is int:
+        valid(x[0] < x[1], path + ".span")
     return x
 
 
@@ -387,12 +398,14 @@ def paper_stage(item, path):
     for group in ("beats", "nonFrontal"):
         for row, at in rows(item, group, path):
             handle(row.get("node"), at + ".node")
-            start, end = span(row, at)
+            start, end = span(row, at, allow_ref=(group == "beats"))
             if group == "beats":
                 shape(row, at, "node span expression", "mixFrames")
                 handle(row["expression"], at + ".expression")
                 k = row.get("mixFrames", 4)
-                valid(type(k) is int and 3 <= k <= 5 and 2*k <= end-start, at + ".mixFrames")
+                valid(type(k) is int and 3 <= k <= 5, at + ".mixFrames")
+                if type(start) is type(end) is int:
+                    valid(2*k <= end-start, at + ".mixFrames")
             else:
                 shape(row, at, "node span reason")
                 valid(named(row["reason"]), at + ".reason")
@@ -522,7 +535,9 @@ def resources(value):
                     valid(number(scale) and scale > 0, at + ".scale")
                     if pose is not item:
                         valid("speakerId" not in pose, at + ".speakerId")
-                        intervals.append((*span(pose, at), at))
+                        pair = span(pose, at, allow_ref=paper)
+                        if type(pair[0]) is type(pair[1]) is int:
+                            intervals.append((*pair, at))
                 end = 0
                 for start, stop, at in sorted(intervals):
                     valid(start >= end, at + ".span")

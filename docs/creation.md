@@ -157,7 +157,7 @@ JS
 * 正面原图为非交错 RGBA8 PNG，四周留五个透明像素。visibleBounds 取 alpha≥128 的紧框，
   feet 为脚底下一行的 [列,行]。height 按可见高度计米，thickness 为 0.002–0.005 米。
   backUri 的 alpha 必须逐像素相同，背字预镜像。headBox、faceBox、eyeBox 均为原图左上原点的归一化 xyxy。
-  faceRig.rect 用整数像素，部件留两像素透明边。每个 states 项须重给本姿态标定。
+  faceRig.rect 用整数像素，部件留两像素透明边。每个 states 项须重给本姿态标定，纸雕舞台的姿态 `states` 与表情 `beats` 的 `span` 均支持 `@cue`/`@word` 时间引用；`stage.actions` 同支点通道可按时间顺序声明多段不重叠动作。
 * 省略 speakerLight.enabled 时，追光随黄昏或夜间权重渐入，白天不压暗听者与背景。
   显式设为 true 时白天也追光，false 全程关闭。主讲 key 1.05–1.12，听者 listener 0.55–0.70，背景 0.85，
   handoff 0.18–0.25 秒，停顿保持阈值 0.35 秒。shots 逐项对应 camera，full 取全员，
