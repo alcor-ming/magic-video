@@ -53,6 +53,10 @@ uniform sampler2D artwork;
   uniform vec4 beams[CAST];
   uniform float weight, activeWeight, keyGain, dim;
 #endif
+#ifdef PROP_GLOW
+  uniform float propGlow;
+  uniform vec3 propGlowColor;
+#endif
 uniform vec2 dye;
 uniform float fire, mood, lightScale;
 uniform int diagnostic;
@@ -79,6 +83,9 @@ void main() {
   float protect = 0.;
   #ifdef ART
     base = textureGrad(artwork, paperUV, dFdx(paperUV), dFdy(paperUV));
+    #ifdef MODEL
+      base.rgb *= ink;
+    #endif
     #ifndef FRINGE
       base.a = 1.;
     #endif
@@ -220,18 +227,28 @@ void main() {
   #ifdef SCENERY
     result += base.rgb * fillSky * 1.6;
   #endif
+  #ifdef PROP_GLOW
+    if (propGlow > 0.) {
+      float rim = pow(1. - abs(dot(normalW, normalize(cameraPosition - worldPoint))), 1.6);
+      vec3 aura = mix(base.rgb * .45, propGlowColor, .52 + .48 * rim);
+      result += aura * propGlow * .62 * lightScale;
+    }
+  #endif
   if (diagnostic == 1) result = base.rgb;
   if (diagnostic == 2) result = direct;
   if (diagnostic == 3) result = indirect * ambientVisibility;
   if (diagnostic == 4) result = vec3(shade * cone(-lightDir));
   if (diagnostic == 5) result = vec3(1. - ambientVisibility);
   gl_FragColor = vec4(result, base.a);
+  #ifdef PAGE
+    gl_FragColor = sRGBTransferOETF(gl_FragColor);
+  #endif
 }`
 
 export function inkFactory(THREE, rig) {
   const materials = new Map()
   function ink(color, type = '', map, binding) {
-    const key = `${color}/${type}/${map?.id}`
+    const key = `${color?.isColor ? color.getHex() : color}/${type}/${map?.id}`
     if (!binding && materials.has(key)) return materials.get(key)
     const defines = Object.fromEntries(type.split(' ').filter(Boolean).map(name => [name, 1]))
     if (rig.uniforms.dayWeight) defines.PAPER_STAGE = 1

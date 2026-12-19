@@ -137,18 +137,21 @@ def screens(clock, group, limit):
                             span=span, runs=runs)
 
 
-def compile_captions(clock, selected, holds):
+def compile_captions(clock, selected, holds, speakers, overrides):
     captions, plates = [], []
     ordered = sorted((cue for cue, _ in clock.cues.values()), key=lambda cue: cue["start"])
 
-    def visible_speaker(cue):
-        return cue["speaker"] if cue["id"] in selected else None
+    def identity(cue):
+        if cue["id"] in selected:
+            speaker = cue["speaker"]
+            return speaker, overrides.get(cue["id"], speakers[speaker])
 
-    turns = [list(group) for _, group in groupby(ordered, visible_speaker)]
+    turns = [list(group) for _, group in groupby(ordered, identity)]
     for index, turn in enumerate(turns):
-        if turn[0]["id"] not in selected:
+        key = identity(turn[0])
+        if key is None:
             continue
-        speaker = turn[0]["speaker"]
+        speaker, side = key
         limit = (Fraction(turns[index + 1][0]["start"], clock.rate) if index + 1 < len(turns)
                  else clock.end / clock.fps)
         lines = []
@@ -163,7 +166,10 @@ def compile_captions(clock, selected, holds):
                 for cue in group:
                     lines.append((Fraction(cue["start"], clock.rate), Fraction(cue["end"], clock.rate),
                                   selected[cue["id"]]))
-        captions.extend(line for _, _, line in lines)
+        for _, _, line in lines:
+            if overrides:
+                line["side"] = side
+            captions.append(line)
         on = lines[0][0]
         off = lines[-1][1]
         if speaker in holds:
@@ -171,5 +177,5 @@ def compile_captions(clock, selected, holds):
         gaps = [[left["span"][1], right["span"][0]]
                 for (_, end, left), (start, _, right) in zip(lines, lines[1:])
                 if start - end >= 1 and start < off]
-        plates.append(dict(speakerId=speaker, on=ceil(on * clock.fps), off=ceil(off * clock.fps), gaps=gaps))
+        plates.append(dict(speakerId=speaker, side=side, on=ceil(on * clock.fps), off=ceil(off * clock.fps), gaps=gaps))
     return captions, plates

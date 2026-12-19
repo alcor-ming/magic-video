@@ -1,9 +1,13 @@
+import { createSurfaceScreen } from './board-screen.mjs'
+
 // Base dimensions are width, depth, thickness. Lid dimensions are width, height, thickness.
-export function hingedBoard(T,id,spec,image,paint) {
+export function hingedBoard(T,id,spec,image,paint,screenContext) {
   const owned = new Set()
   const own = item=>{ owned.add(item); return item }
   const base=new T.Group(), lid=new T.Group()
   const [w,d,h]=spec.baseSize, [width,height,thickness]=spec.lidSize
+  const glowUniform = paint ? { value: 0 } : null
+  const glowColor = paint ? { value: new T.Color('#ffd470') } : null
   function material(color,role) {
     const uri=spec.textures?.[role]
     let map
@@ -15,7 +19,8 @@ export function hingedBoard(T,id,spec,image,paint) {
       map.colorSpace=T.SRGBColorSpace
       map.needsUpdate=true
     }
-    return paint ? paint(color,map) : own(new T.MeshStandardMaterial({color:map ? 0xffffff : color,map,roughness:.8}))
+    return paint ? paint(color,map,glowUniform && { propGlow: glowUniform, propGlowColor: glowColor }) :
+      own(new T.MeshStandardMaterial({color:map ? 0xffffff : color,map,roughness:.8}))
   }
   function part(parent,geo,mat,at) {
     const mesh=new T.Mesh(own(geo),mat)
@@ -46,22 +51,46 @@ export function hingedBoard(T,id,spec,image,paint) {
   part(lid,new T.BoxGeometry(width,height,thickness),edge,[0,height/2,0])
   panel(lid,[width,height],[0,height/2,-thickness/2-.0001],material(0x939ba5,'lidBack')).rotation.y=Math.PI
   panel(lid,[width,height],[0,height/2,thickness/2+.0001],material(0x424a58,'screenBezel'))
+  const screens = []
+  const compiledSurfaces = screenContext?.boardSpec?.surfaces ?? spec.surfaces
   for (const [name,surface] of Object.entries(spec.surfaces)) {
     const screen=panel(lid,surface.size,surface.center,dark)
     const r=new T.Vector3(...surface.right), u=new T.Vector3(...surface.up)
     screen.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(r,u,r.clone().cross(u)))
     screen.userData.carrier=id+'.'+name
+    const live = createSurfaceScreen(T, id, name, compiledSurfaces[name] ?? surface, screenContext)
+    if (live) {
+      own(live)
+      screens.push({ mesh: screen, live })
+    }
   }
   const sheet={group:base,anchors:[new T.Vector3(0,-h/2,0)]}
-  const f={id,spec:{...spec,feet:[[0,0]]},pose:{height},sheet,groups:[base,lid],update(state) {
+  const f={id,spec:{...spec,feet:[[0,0]]},pose:{height},sheet,groups:[base,lid],visible:true,visibility:1,update(state) {
     const board=state.boards[id]
+    const hasShow = Object.hasOwn(state.actions, id+'.show')
+    const visibility = hasShow ? state.actions[id+'.show'] : 1
+    const visible = visibility > 0
+    f.visible = visible
+    f.visibility = visibility
+    base.visible = lid.visible = visible
+    if (glowUniform) {
+      const glow = screenContext?.isLampGlow ? 0 : (state.actions[id+'.glow'] ?? 0)
+      const highlight = state.actions[id+'.highlight'] ?? 0
+      glowUniform.value = Math.min(1, Math.max(glow, highlight))
+    }
     f.body=[]
+    if (!visible) return
+    const popScale = visibility < 1 ? .05 + .95 * visibility : 1
     for (const [group,transform] of [[base,board.base],[lid,board.lid]]) {
       group.matrix.fromArray(transform).decompose(group.position,group.quaternion,group.scale)
+      if (popScale < 1) group.scale.multiplyScalar(popScale)
       group.updateMatrixWorld(true)
       const box=new T.Box3().setFromObject(group)
       for (const x of [box.min.x,box.max.x]) for (const y of [box.min.y,box.max.y])
         for (const z of [box.min.z,box.max.z]) f.body.push(new T.Vector3(x,y,z))
+    }
+    for (const { mesh, live } of screens) {
+      mesh.material = live.update(state) ? live.material : dark
     }
   },dispose(){ for (const item of owned) item.dispose() }}
   return f

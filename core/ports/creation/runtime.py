@@ -76,15 +76,23 @@ def media_tools():
     return dict(ffmpeg=encoder, ffprobe=probe, available=bool(encoder and probe))
 
 
+def _offline_timeout(request):
+    if request.get("check"):
+        frames = int(request["plan"]["frames"])
+        return 120 + max(0, frames) // 4
+    return 120 + len(request.get("frames") or ()) * 2
+
+
 def offline(**request):
     proc = subprocess.run([node(), Path(__file__).with_name("offline.mjs")], input=encode(request),
-                          capture_output=True, timeout=120)
+                          capture_output=True, timeout=_offline_timeout(request))
     require(proc.returncode == 0, "runtime-error", proc.stderr.decode(errors="replace").strip())
     return strict_json(proc.stdout)
 
 
 def require_formal_preview(args):
-    require(args.dev_root is None and not args.watch and getattr(args, "draft_root", None) is None, "dev-isolation")
+    require(args.dev_root is None and not args.watch and not getattr(args, "tweak", False) and
+            getattr(args, "draft_root", None) is None, "dev-isolation")
 
 
 def managed_directory(path, works):
@@ -119,6 +127,8 @@ def preview_dev(args):
         command += ["--managed", str(Path(args.generation).absolute()), str(directory(args.root))]
     if (sheet := getattr(args, "feed_sheet", None)) is not None:
         command += ["--feed-sheet", str(sheet)]
+    if getattr(args, "tweak", False):
+        command += ["--tweak"]
     if args.watch:
         return subprocess.call(command + ["--watch"], cwd=ROOT)
     proc = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=90)

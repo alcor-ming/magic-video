@@ -4,6 +4,28 @@ const blend = (left, right, amount) => left.map((value, index) => mix(value, rig
 const add = (left, right) => left.map((value, index) => value + right[index])
 const smooth = amount => amount * amount * (3 - 2 * amount)
 
+export const actionEvents = action => action?.events ?? (action?.span ? [action] : [])
+
+function scalarEvents(action, frame) {
+  let value = 0
+  for (const event of actionEvents(action)) {
+    const [start, end] = event.span
+    if (frame < start) break
+    const peak = event.intensity ?? 1
+    const enter = event.enterFrames ?? 0
+    const exit = event.exitFrames ?? 0
+    if (frame >= end) {
+      value = event.after === 'hold' ? peak : 0
+      continue
+    }
+    const inFactor = enter > 0 ? smooth(Math.min(1, (frame - start + 1) / enter)) : 1
+    const outFactor = event.after === 'reset' && exit > 0 ? smooth(Math.min(1, (end - frame) / exit)) : 1
+    value = peak * Math.min(inFactor, outFactor)
+    break
+  }
+  return value
+}
+
 export function ease(u, kind) {
   if (kind === 'quintic') return u**3*(10+u*(-15+6*u))
   if (kind === 'hermite') return u*(1+u*(1-u))
@@ -106,7 +128,7 @@ function transitionAt(plan, n) {
   return t
 }
 
-function hinge(spec, root, motion) {
+function hinge(spec, root, motion, id, n) {
   const path = motion?.path
   const t = S((motion?.progress ?? 0)*1.5)
   const yaw = spec.restYawDeg+(path?.baseDeltaDeg ?? (path?.mode==='pivot' ?
@@ -116,17 +138,59 @@ function hinge(spec, root, motion) {
   // Three reverses front-face winding for negative determinants. Restore page handedness once here.
   if (spec.flipX) for (let i=0;i<3;i++) base[i]*=-1
   const lid = matrix(spec.hinge,0,(90-open)*radians,base)
+  return {base,lid,yaw,open,surfaces:boardSurfaces(spec,lid,motion,id,n)}
+}
+
+function flatBoard(spec, root, motion, id, n) {
+  const delta = motion?.path.mode==='pivot' ? motion.path.baseDeltaDeg ?? 0 : 0
+  const yaw = (spec.restYawDeg ?? 0)+delta*S((motion?.progress ?? 0)*1.5)
+  const at = root.slice(12,15)
+  if (spec.receiverY !== undefined) at[1] = spec.receiverY
+  const heading = Math.atan2(root[8],root[10])
+  const base = matrix(at,heading+yaw*radians)
+  if (spec.flipX) for (let i=0;i<3;i++) base[i]*=-1
+  return {base,yaw,surfaces:boardSurfaces(spec,base,motion,id,n)}
+}
+
+function boardSurfaces(spec, plane, motion, id, n) {
   const surfaces = {}
-  for (const [name,{center,right,up,size}] of Object.entries(spec.surfaces)) {
-    const R=transform(lid,right,0), U=transform(lid,up,0)
+  for (const [name, surface] of Object.entries(spec.surfaces)) {
+    const {center,right,up,size,feeds,defaultContent} = surface
+    const R=transform(plane,right,0), U=transform(plane,up,0)
     if (spec.flipX) for (let i=0;i<3;i++) R[i]*=-1
     const N=R.map((_,i)=>R[(i+1)%3]*U[(i+2)%3]-R[(i+2)%3]*U[(i+1)%3])
-    const C=transform(lid,center)
+    const C=transform(plane,center)
     const corners=[[-1,1],[1,1],[1,-1],[-1,-1]].map(([x,y])=>
       C.map((v,i)=>v+(x*size[0]*R[i]+y*size[1]*U[i])/2))
-    surfaces[name]={C,R,U,N,corners,size}
+    const entry = {C,R,U,N,corners,size}
+    if (feeds?.length || defaultContent) {
+      const carrier = `${id}.${name}`
+      const portalActive = motion?.kind === 'portal' && motion.carrier === carrier
+      if (portalActive) {
+        entry.content = { mode: 'portal', feedId: null, kind: 'portal', localFrame: motion.localFrame, progress: motion.progress }
+      } else {
+        const idx = feeds ? feeds.findIndex(item => active(item, n)) : -1
+        if (idx >= 0) {
+          const feed = feeds[idx]
+          const localFrame = n - feed.span[0]
+          const fadeFrames = feed.transitionFrames ?? 0
+          const fade = fadeFrames > 0 ? S((localFrame + 1) / fadeFrames) : 1
+          const prev = idx > 0 && feeds[idx - 1].span[1] === feed.span[0] ? feeds[idx - 1] : null
+          entry.content = {
+            mode: 'feed', feedId: feed.id, kind: feed.kind, localFrame, span: feed.span, fade,
+            ...(prev && fade < 1 && { prevFeedId: prev.id, prevLocalFrame: prev.span[1] - prev.span[0] - 1 }),
+            ...(!prev && defaultContent && fade < 1 && { prevDefault: true })
+          }
+        } else if (defaultContent) {
+          entry.content = { mode: 'default', feedId: null, kind: defaultContent.kind, localFrame: n, fade: 1 }
+        } else {
+          entry.content = { mode: 'idle', feedId: null, kind: null, localFrame: null, fade: 0 }
+        }
+      }
+    }
+    surfaces[name] = entry
   }
-  return {base,lid,yaw,open,surfaces}
+  return surfaces
 }
 
 export function faceAt(actor,n,mouth,index) {
@@ -157,10 +221,18 @@ function paperState(stage, n, frame, seconds, actions) {
     shot:shots.findLast(shot => shot.frame <= frame) ?? null }
   for (const { id } of stage.nodes) {
     const flipY = (actions[id+'.flipY']?.[1] ?? 0)*radians
-    const popUp = ((actions[id+'.popUp']?.[0] ?? 0) - (stage.actions[id+'.popUp']?.delta[0] ?? 0))*radians
+    const popUpAction = actionEvents(stage.actions[id+'.popUp'])[0]
+    const popUp = ((actions[id+'.popUp']?.[0] ?? 0) - (popUpAction?.delta[0] ?? 0))*radians
     const actor = actors[id]
     if (!actor) {
-      result.props[id] = { flipY,popUp }
+      const hasShow = Object.hasOwn(actions, id+'.show')
+      const visibility = hasShow ? actions[id+'.show'] : 1
+      const hasHighlight = Object.hasOwn(actions, id+'.highlight')
+      result.props[id] = {
+        flipY, popUp,
+        ...(hasShow && { visible: visibility > 0, visibility }),
+        ...(hasHighlight && { highlight: actions[id+'.highlight'] })
+      }
       continue
     }
     const { phase:[a,b,c,d], fb,ft, poses } = actor
@@ -189,11 +261,17 @@ function pose(stage, n, frame, fps, transition) {
   for (const [channel, action] of Object.entries(stage.actions)) {
     if (action.keys) {
       actions[channel] = sample(action.keys, frame, key => [key.value])[0]
+    } else if (channel.endsWith('.show') || channel.endsWith('.highlight')) {
+      actions[channel] = scalarEvents(action, frame)
     } else {
-      const [start, end] = action.span
-      const amount = frame < start ? 0 : frame >= end ? Number(action.after === 'hold') :
-        smooth((frame - start) / (end - start))
-      actions[channel] = action.delta.map(value => value * amount)
+      const total = [0, 0, 0]
+      for (const event of actionEvents(action)) {
+        const [start, end] = event.span
+        const amount = frame < start ? 0 : frame >= end ? Number(event.after === 'hold') :
+          ease((frame - start) / (end - start), event.ease)
+        if (amount) for (let i = 0; i < 3; i++) total[i] += event.delta[i] * amount
+      }
+      actions[channel] = total
     }
   }
   const seconds = fps.q/fps.p
@@ -206,19 +284,24 @@ function pose(stage, n, frame, fps, transition) {
     const move = actions[node.id+'.move']
     const at = move ? add(node.at,move) : node.at
     const pivot = parent && [...parent.slice(0,12),...anchors[node.parent],1]
-    const local = matrix(at,motion?.flipY,motion?.popUp,pivot)
-    positions[node.id] = local.slice(12,15)
+    const nodeFlipY = motion ? motion.flipY : (actions[node.id+'.flipY']?.[1] ?? 0)*radians
+    const popUpEvent = !motion && actionEvents(stage.actions[node.id+'.popUp'])[0]
+    const nodePopUp = motion ? motion.popUp : ((actions[node.id+'.popUp']?.[0] ?? 0) - (popUpEvent?.delta[0] ?? 0))*radians
+    const yaw = (stage.rotations?.[node.id] ?? 0)*radians + nodeFlipY
+    const local = matrix(at,yaw,nodePopUp,pivot)
     const spec = stage.boards?.[node.id]
     if (spec) {
       const drives = transition?.carrier?.split('.')[0]===node.id
-      boards[node.id] = hinge(spec,local,drives ? transition : null)
+      const board = spec.type==='flat-screen' ? flatBoard : hinge
+      boards[node.id] = board(spec,local,drives ? transition : null,node.id,n)
     }
     matrices[node.id] = boards[node.id]?.base ?? local
+    positions[node.id] = (spec?.type==='flat-screen' ? matrices[node.id] : local).slice(12,15)
     for (const [name, offset] of Object.entries(node.pivots)) {
       const channel = `${node.id}.${name}`
       const delta = actions[channel]
       let point = offset
-      if (paper && ['flipY','popUp','move','glow'].includes(name)) continue
+      if (paper && ['flipY','popUp','move','glow','show','highlight'].includes(name)) continue
       if (pose && (name === 'eyes' || name === pose.joint?.channel)) {
         const hand = pose.joint && actions[node.id+'.'+pose.joint.channel]
         point = deformPoint(offset,motion,pose,hand)
@@ -240,12 +323,43 @@ export const subtitleRect = [6, 81, 88, 14]
 export const shellRects = { left:[104/19.2,600/10.8,240/19.2,244/10.8],
   right:[1576/19.2,600/10.8,240/19.2,244/10.8] }
 
+export function safeZoneFor(state, brandRect = null) {
+  const shells = state.shell ?? []
+  const leftShell = shells.find(member => member.side === 'left')
+  const rightShell = shells.find(member => member.side === 'right')
+  const portrait = state.overlaySlot
+  const brandBottom = brandRect ? brandRect[1] + brandRect[3] : 0
+  const brandRight = brandRect ? brandRect[0] + brandRect[2] : 0
+  const shellLeft = leftShell ? leftShell.rect[0] + leftShell.rect[2] : 0
+  const shellRight = rightShell ? 100 - rightShell.rect[0] : 0
+  const top = Math.max(5, brandBottom)
+  const bottom = 100 - subtitleRect[1]
+  const left = shellLeft || (portrait?.safeSlot === 'left' ? slots.left[0] + slots.left[2] : 5)
+  const right = shellRight || (portrait?.safeSlot === 'right' ? 100 - slots.right[0] : 5)
+  const width = Math.max(0, 100 - left - right)
+  const height = Math.max(0, 100 - top - bottom)
+  return {
+    top, right, bottom, left, width, height,
+    rect: [left, top, width, height],
+    subtitleTop: subtitleRect[1],
+    subtitleHeight: subtitleRect[3],
+    subtitleInset: bottom,
+    brandBottom,
+    brandRight,
+    shellLeft,
+    shellRight,
+    shellTop: shells.length ? shells[0].rect[1] : 100,
+    shellBottom: shells.length ? 100 - (shells[0].rect[1] + shells[0].rect[3]) : 0
+  }
+}
+
 function shellAt(plan,frame,world,speaker) {
   return (plan.shellRuns ?? []).filter(run => active(run,frame)).map(run => {
     const {side,speakerId,enter,exit} = run
     const portal = n=>plan.edit.some(e=>e.span[0]===n && e.via?.kind==='portal')
     const delay = Number(portal(enter[0])), early = Number(portal(exit[1]))
-    const phase = Math.min((frame-enter[0]+1-delay)/Math.max(1,enter[1]-enter[0]-delay),
+    const arrival = enter[0]===0 ? 1 : (frame-enter[0]+1-delay)/Math.max(1,enter[1]-enter[0]-delay)
+    const phase = Math.min(arrival,
       (exit[1]-frame-early)/Math.max(1,exit[1]-exit[0]-early))
     const id = plan.stage.nodes.find(node => plan.stage.paper?.actors[node.id]?.speakerId === speakerId)?.id
     const speaking = (world.paper?.speakerId ?? speaker) === speakerId
@@ -269,7 +383,41 @@ function plateAt(plan, frame) {
     start = to
   }
   const progress = Math.min(1, (frame - start) * 5 * plan.fps.q / plan.fps.p)
-  return { speakerId: event.speakerId, progress, opacity: progress }
+  return { speakerId: event.speakerId, side: event.side ?? plan.speakers[event.speakerId], progress, opacity: progress }
+}
+
+function overlaysAt(plan, frame, primarySurface, transition) {
+  const list = plan.stage.overlays
+  if (!list?.length) return null
+  if (primarySurface.kind !== 'Stage' || transition?.faces || transition?.kind === 'portal') return []
+  const items = []
+  for (const item of list) {
+    if (!active(item, frame)) continue
+    const [start, end] = item.span
+    const duration = end - start
+    const localFrame = frame - start
+    const enterFrames = item.enterFrames ?? (item.kind === 'data-contrast' ? 10 : 8)
+    const exitFrames = item.exitFrames ?? 6
+    let stepIndex = null
+    if (item.kind === 'step-progress') {
+      if (item.steps.some(step => step.frame !== undefined)) {
+        stepIndex = Math.max(0, item.steps.findLastIndex(step => step.frame <= frame))
+      } else {
+        stepIndex = item.activeIndex ?? 0
+      }
+    }
+    items.push({
+      id: item.id, kind: item.kind, span: item.span, localFrame, duration, enterFrames, exitFrames,
+      ...(stepIndex !== null && { stepIndex })
+    })
+  }
+  return items
+}
+
+export function layoutOverridesFor(plan, primarySurface) {
+  const pages = plan.layoutOverrides?.pages
+  if (!pages || primarySurface?.kind !== 'Page') return null
+  return pages[primarySurface.instanceId] ?? pages[primarySurface.cardId] ?? null
 }
 
 export function evaluateFrame(plan, frame, cards = {}, brandRect) {
@@ -287,7 +435,7 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
     ({ ...run, highlighted: frame >= run.highlightFrame })) } : line
   const plate = plateAt(plan, frame)
   const activeSpeakerId = caption?.speakerId ?? null
-  const speakerSide = activeSpeakerId ? plan.speakers[activeSpeakerId] : null
+  const speakerSide = caption?.side ?? plate?.side ?? (activeSpeakerId ? plan.speakers[activeSpeakerId] : null)
   const shell = entry.shell ? shellAt(plan,frame,world,activeSpeakerId) : []
   let localFrame = null
   let page = null
@@ -300,8 +448,8 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
     const blocked = [subtitleRect, ...(page?.protectedRects ?? [])]
     if (brandRect) blocked.push(brandRect)
     if (shell.length || page?.texts) {
-      const reserved = card?.textureFrame ? card.inputs.reserved : [subtitleRect,...shell.map(item=>item.rect),
-        ...(brandRect ? [brandRect] : [])]
+      const reserved = card?.textureFrame ? card.inputs.reserved : [...(card?.inputs?.reserved ?? []),
+        subtitleRect,...shell.map(item=>item.rect),...(brandRect ? [brandRect] : [])]
       const required = page?.texts?.filter(t => t.readIntent === 'required').map(t => t.bounds) ?? []
       for (const rect of [...(page?.protectedRects ?? []),...required]) {
         if (reserved.some(other => intersects(rect,other))) throw Error(`page reserved collision at ${frame}: ${rect}`)
@@ -313,11 +461,15 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   const identity = activeSpeakerId ?? plate?.speakerId
   const hideSpeakerPlate = shell.some(item => item.speakerId === identity && item.progress > 0) ||
     Boolean(overlaySlot?.identifiesSpeaker && overlaySlot.speakerId === identity)
-  const fallback = shell.length && activeSpeakerId ? {speakerId:activeSpeakerId,progress:1,opacity:1} : null
-  const labels = primarySurface.kind === 'Stage' ? plan.titles.filter(item => active(item, frame)) : page?.labels ?? []
+  const fallback = shell.length && activeSpeakerId ? {speakerId:activeSpeakerId,side:speakerSide,progress:1,opacity:1} : null
+  const labels = primarySurface.kind === 'Stage' ? plan.titles.filter(item => active(item, frame)) :
+    [...(page?.labels ?? []),...(early(plan, frame) ? plan.titles.filter(item=>item.role==='hook' && active(item,frame)) : [])]
+  const overlays = overlaysAt(plan, frame, primarySurface, transition)
   return { schema: 'FrameState/v1', n: frame, stageFrame, ...(transition && {transition}), primarySurface, overlaySlot, localFrame, page, labels, caption,
+    ...(overlays !== null && {overlays}),
     ...(shell.length && {shell}), ...(plan.beats && {beats:plan.beats.filter(b => active(b,frame))}),
-    speakerPlate: hideSpeakerPlate ? null : fallback ?? plate,
+    ...(plan.layoutOverrides && {layoutOverrides:plan.layoutOverrides}),
+    speakerPlate: hideSpeakerPlate ? null : plate ?? fallback,
     captionContext: { activeSpeakerId, speakerSide, hideSpeakerPlate }, camera, lighting, ...world }
 }
 
@@ -335,15 +487,79 @@ export function checkOpening(plan, frame, data) {
   if (early(plan, frame)) checkComposition(plan, frame, data)
 }
 
+function validViewportRect(rect) {
+  return Boolean(rect && rect.length === 4 && rect.every(Number.isFinite) && rect[2] > 0 && rect[3] > 0 &&
+    rect[0] >= 0 && rect[1] >= 0 && rect[0] + rect[2] <= 100 && rect[1] + rect[3] <= 100)
+}
+
+function segmentOverlap(seg, rect, padX = 0, padY = 0) {
+  if (!seg || seg.length !== 4 || !rect || rect.length !== 4 || rect[2] <= 0 || rect[3] <= 0) return null
+  const [x1, y1, x2, y2] = seg
+  const minX = rect[0] - padX, maxX = rect[0] + rect[2] + padX
+  const minY = rect[1] - padY, maxY = rect[1] + rect[3] + padY
+  const dx = x2 - x1, dy = y2 - y1
+  let t0 = 0, t1 = 1
+  for (const [p, q] of [[-dx, x1 - minX], [dx, maxX - x1], [-dy, y1 - minY], [dy, maxY - y1]]) {
+    if (p === 0) {
+      if (q < 0) return null
+    } else {
+      const r = q / p
+      if (p < 0) {
+        if (r > t1) return null
+        if (r > t0) t0 = r
+      } else {
+        if (r < t0) return null
+        if (r < t1) t1 = r
+      }
+    }
+  }
+  if (t0 > t1) return null
+  const ax = x1 + t0 * dx, ay = y1 + t0 * dy
+  const bx = x1 + t1 * dx, by = y1 + t1 * dy
+  return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)]
+}
+
+function leaderPadding(value) {
+  if (value === undefined || value === null) return [0, 0]
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? [value, value] : null
+  if (Array.isArray(value) && value.length === 2 && value.every(v => Number.isFinite(v) && v >= 0)) return value
+  return null
+}
+
 export function checkComposition(plan, frame, data, allowed = [], opening = true) {
-  const { actors = [], props = [], hook, overflow, obstacles = [] } = data
-  const lead = actors.find(a => a.isLead)
+  const { actors = [], props = [], hook, overflow, obstacles = [], overlays = [] } = data
   const first = early(plan, frame)
   const checkLead = first && (opening || data.actors !== undefined)
-  const dom = [...(data.blockers ?? obstacles.map(rect => ({ id: 'label', rect }))),
+  const shellLead = checkLead && data.shellLead
+  const lead = shellLead || actors.find(a => a.isLead)
+  const baseDom = [...(data.blockers ?? obstacles.map(rect => ({ id: 'label', rect }))),
     { id: 'subtitle', rect: subtitleRect }]
-  if (hook) dom.push({ id: 'hook', rect: hook })
-  const report = { schema: 'ProjectionReport/v1', frame, actors, props, dom, exemptions: [] }
+  if (hook) baseDom.push({ id: 'hook', rect: hook })
+  const overlayBoxes = []
+  for (const item of overlays) {
+    const boxes = item.rects?.length ? item.rects : item.rect ? [item.rect] : []
+    for (let i = 0; i < boxes.length; i++) {
+      overlayBoxes.push({
+        id: item.id, key: boxes.length > 1 ? `${item.id}:${i}` : item.id, kind: item.kind,
+        rect: boxes[i], overflow: Boolean(item.overflow),
+        targetPoint: i === 0 ? item.targetPoint : null,
+        targetRect: i === 0 ? item.targetRect : null,
+        leaderSegments: i === 0 ? item.leaderSegments : null,
+        leaderHalfWidth: i === 0 ? item.leaderHalfWidth : null
+      })
+    }
+  }
+  const dom = [...baseDom, ...overlayBoxes.map(item => ({ id: 'overlay:' + item.id, kind: item.kind, rect: item.rect }))]
+  const report = {
+    schema: 'ProjectionReport/v1', frame, actors, props, dom, exemptions: [],
+    ...(overlayBoxes.length && {
+      overlays: overlayBoxes.map(({ id, kind, rect, targetRect, leaderSegments }) => ({
+        id, kind, rect, safeZoneCompliant: true,
+        ...(targetRect && { targetRect }),
+        ...(leaderSegments && { leaderSegments })
+      }))
+    })
+  }
 
   function conflict(actor, occluder, region, area, reason) {
     const target = actor.id
@@ -354,6 +570,83 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
     }
     const prefix = first ? 'opening unreadable' : 'composition unreadable'
     throw Error(`${prefix} at ${frame}: ${target} / ${occluder} ${region} ${reason} overlap=${JSON.stringify(area)}`)
+  }
+
+  function checkPointerGeometry(item, hit, label) {
+    const { id, key } = item
+    for (const blocker of baseDom) {
+      const area = hit(blocker.rect)
+      if (area) {
+        throw Error(`overlay collision at ${frame}: overlay:${id} / ${blocker.id} ${label} overlap=${JSON.stringify(area)}`)
+      }
+    }
+    for (const other of overlayBoxes) {
+      if (other.key === key) continue
+      const area = hit(other.rect) ?? (other.targetRect ? hit(other.targetRect) : null)
+      if (area) {
+        throw Error(`overlay collision at ${frame}: overlay:${id} / overlay:${other.id} ${label} overlap=${JSON.stringify(area)}`)
+      }
+    }
+    for (const actor of actors) {
+      if (actor.exemption) continue
+      for (const [region, box] of [['eye', actor.eyeRect], ['face', actor.faceRect], ['head', actor.headRect]]) {
+        const area = hit(box)
+        if (area) {
+          conflict(actor, 'overlay:' + id, region, area, `${label} occlusion`)
+          break
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < overlayBoxes.length; i++) {
+    const item = overlayBoxes[i]
+    const { id, kind, rect, overflow: ovf, targetPoint, targetRect, leaderSegments, leaderHalfWidth } = item
+    if (!validViewportRect(rect) || ovf) {
+      throw Error(`overlay unsafe at ${frame}: overlay:${id} (${kind}) viewport overflow or out of bounds rect=${JSON.stringify(rect)}`)
+    }
+    for (const blocker of baseDom) {
+      const area = overlap(rect, blocker.rect)
+      if (area) {
+        throw Error(`overlay collision at ${frame}: overlay:${id} / ${blocker.id} overlap=${JSON.stringify(area)}`)
+      }
+    }
+    for (let j = i + 1; j < overlayBoxes.length; j++) {
+      const other = overlayBoxes[j]
+      if (other.key === item.key) continue
+      const area = overlap(rect, other.rect)
+      if (area) {
+        throw Error(`overlay collision at ${frame}: overlay:${id} / overlay:${other.id} overlap=${JSON.stringify(area)}`)
+      }
+    }
+    if (targetRect) {
+      if (!validViewportRect(targetRect)) {
+        throw Error(`overlay unsafe at ${frame}: overlay:${id} (${kind}) pointer target out of bounds rect=${JSON.stringify(targetRect)}`)
+      }
+      checkPointerGeometry(item, box => overlap(targetRect, box), 'pointer target')
+    } else if (targetPoint) {
+      if (!Array.isArray(targetPoint) || targetPoint.length !== 2 || !targetPoint.every(Number.isFinite) ||
+          targetPoint[0] < 0 || targetPoint[0] > 100 || targetPoint[1] < 0 || targetPoint[1] > 100) {
+        throw Error(`overlay unsafe at ${frame}: overlay:${id} (${kind}) pointer target out of bounds point=${JSON.stringify(targetPoint)}`)
+      }
+      const pt = [targetPoint[0], targetPoint[1], targetPoint[0], targetPoint[1]]
+      checkPointerGeometry(item, box => segmentOverlap(pt, box, 0, 0), 'pointer target')
+    }
+    if (leaderSegments?.length) {
+      const pad = leaderPadding(leaderHalfWidth)
+      if (!pad) {
+        throw Error(`overlay unsafe at ${frame}: overlay:${id} (${kind}) invalid leader half-width`)
+      }
+      const [padX, padY] = pad
+      for (const seg of leaderSegments) {
+        if (!Array.isArray(seg) || seg.length !== 4 || !seg.every(Number.isFinite) ||
+            seg[0] - padX < 0 || seg[0] + padX > 100 || seg[1] - padY < 0 || seg[1] + padY > 100 ||
+            seg[2] - padX < 0 || seg[2] + padX > 100 || seg[3] - padY < 0 || seg[3] + padY > 100) {
+          throw Error(`overlay unsafe at ${frame}: overlay:${id} (${kind}) pointer leader out of bounds seg=${JSON.stringify(seg)}`)
+        }
+        checkPointerGeometry(item, box => segmentOverlap(seg, box, padX, padY), 'pointer leader')
+      }
+    }
   }
 
   for (const actor of actors) {
@@ -422,11 +715,22 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
       conflict(subject, 'hook', 'title', hook, 'missing, unsafe or overflow')
     }
     for (const { id, rect } of dom) {
-      if (intersects(face, rect)) conflict(subject, id, 'face', overlap(face, rect), 'occluded')
+      if ((!shellLead || id !== subject.id) && intersects(face, rect)) {
+        conflict(subject, id, 'face', overlap(face, rect), 'occluded')
+      }
       if (id !== 'hook' && intersects(hook, rect)) {
         conflict({ id: 'hook', isLead: true }, id, 'title', overlap(hook, rect), 'occluded')
       }
     }
   }
   return report
+}
+
+// Piecewise linear source time. Equal and decreasing keys hold and rewind, respectively.
+export function evidenceFrame(keys, localFrame, count, fps) {
+  if (!keys?.length) return Math.min(count-1,Math.floor(localFrame*30*fps.q/fps.p))
+  const i = keys.findIndex(k=>k.frame>localFrame)
+  if (i<=0) return keys[i===0 ? 0 : keys.length-1].sourceFrame
+  const a=keys[i-1], b=keys[i]
+  return a.sourceFrame+Math.trunc((b.sourceFrame-a.sourceFrame)*(localFrame-a.frame)/(b.frame-a.frame))
 }

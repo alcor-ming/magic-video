@@ -5,14 +5,22 @@ import struct
 from fractions import Fraction
 from pathlib import Path
 
+from contracts.assets.evidence import validate_clip
 from contracts.assets.model import FONT_HEADERS, URI
 from contracts.generation.canonical import named, require, strict_json
 from contracts.show.pages import validate_page
 from contracts.work.model import digest
+from core.domain.timeline.overlays import (
+    validate_board_surface_content,
+    validate_media_item,
+    validate_stage_overlays,
+)
 from core.domain.timeline.source import Source
-from core.domain.timeline.timebase import ID, LIMIT, alignment_detail
+from core.domain.timeline.timebase import ID, LIMIT, REFERENCE, alignment_detail
 from core.store.works.files import read
 from distribution.admission.media import font, inspect_media
+from distribution.admission.scene_module import inspect_scene_module
+from .layout_overrides import parse_layout_overrides, validate_layout_overrides
 
 
 def imported(path):
@@ -123,10 +131,21 @@ def box(x, path):
     valid(0 <= x[0] < x[2] <= 1 and 0 <= x[1] < x[3] <= 1, path)
 
 
-def span(item, path):
+def timeref(x):
+    return isinstance(x, str) and len(x) <= 224 and bool(REFERENCE.fullmatch(x))
+
+
+def span(item, path, allow_ref=False):
     x = item.get("span")
-    vector(x, 2, path + ".span")
-    valid(type(x[0]) is type(x[1]) is int and 0 <= x[0] < x[1], path + ".span")
+    valid(isinstance(x, list) and len(x) == 2, path + ".span")
+    for i, endpoint in enumerate(x):
+        epath = f"{path}.span[{i}]"
+        if type(endpoint) is int:
+            valid(0 <= endpoint <= LIMIT, epath)
+        else:
+            valid(allow_ref and timeref(endpoint), epath)
+    if type(x[0]) is type(x[1]) is int:
+        valid(x[0] < x[1], path + ".span")
     return x
 
 
@@ -192,6 +211,86 @@ def shape(item, path, required, optional=""):
         valid(key in item, path + "." + key)
     for key in item:
         valid(key in (required + " " + optional).split(), path + "." + key)
+
+
+def caption_skin(item, path):
+    required = "stripBg stripBorder textUnread textRead plateBorder plateText"
+    optional = "stripInner stripShadow plateBgTop plateBgMid plateBgBottom plateAccent"
+    shape(item, path, required, optional + " frameStyle ornament")
+    valid(item.get("frameStyle", "filigree") == "filigree", path + ".frameStyle")
+    for key in (required + " " + optional).split():
+        if key in item:
+            color(item[key], path + "." + key)
+    if "ornament" not in item:
+        return
+    art = item["ornament"]
+    at = path + ".ornament"
+    shape(art, at, "uri width height top edgeOffset overhang padNear padFar", "mirrorRight")
+    valid(type(art.get("mirrorRight", True)) is bool, at + ".mirrorRight")
+    for key in ("width", "height"):
+        valid(number(art[key]) and 0 < art[key] <= 400, at + "." + key)
+    for key in ("top", "edgeOffset"):
+        valid(number(art[key]) and -200 <= art[key] <= 200, at + "." + key)
+    for key in ("overhang", "padNear", "padFar"):
+        valid(number(art[key]) and 0 <= art[key] <= 300, at + "." + key)
+
+
+def hook_skin(item, path):
+    required = "paperTop paperMid paperBot outerBorder innerBorder spineTop spineBot textMain textAccent"
+    colors = "backBg backBorder cord eyeletRing ornament ornamentDot brush shadow"
+    shape(item, path, required, colors + " style brushOpacity anchor width rotateDeg accentTerms")
+    valid(item.get("style", "bookmark-filigree") == "bookmark-filigree", path + ".style")
+    for key in (required + " " + colors).split():
+        if key in item:
+            color(item[key], path + "." + key)
+    for key, lo, hi in (("brushOpacity", 0, 1), ("rotateDeg", -15, 15)):
+        if key in item:
+            valid(number(item[key]) and lo <= item[key] <= hi, path + "." + key)
+    if "width" in item:
+        valid(number(item["width"]) and 240 < item["width"] <= 1100, path + ".width")
+    if "anchor" in item:
+        vector(item["anchor"], 2, path + ".anchor")
+        for i, limit in enumerate((1600, 800)):
+            valid(0 <= item["anchor"][i] <= limit, f"{path}.anchor[{i}]")
+    if "accentTerms" in item:
+        terms = item["accentTerms"]
+        valid(isinstance(terms, list) and 1 <= len(terms) <= 6, path + ".accentTerms")
+        for i, term in enumerate(terms):
+            valid(named(term), f"{path}.accentTerms[{i}]")
+
+
+def brand_skin(item, path):
+    required = "bgTop bgBottom innerBorder outerBorder primaryColor"
+    colors = "outerGlow shadow secondaryColor separatorColor pillBorder pillBg pillColor"
+    shape(item, path, required, "style " + colors + " height radiusLeft radiusRight padLeft padRight emblem")
+    valid(item.get("style", "bookmark") == "bookmark", path + ".style")
+    for key in (required + " " + colors).split():
+        if key in item:
+            color(item[key], path + "." + key)
+    if "height" in item:
+        valid(number(item["height"]) and 24 < item["height"] <= 140, path + ".height")
+    for key, lo, hi in (("radiusLeft", 0, 60), ("radiusRight", 0, 60), ("padLeft", 8, 220), ("padRight", 8, 220)):
+        if key in item:
+            valid(number(item[key]) and lo <= item[key] <= hi, path + "." + key)
+    if "emblem" in item:
+        art = item["emblem"]
+        at = path + ".emblem"
+        shape(art, at, "uri size left top")
+        valid(number(art["size"]) and 0 < art["size"] <= 200, at + ".size")
+        for key in ("left", "top"):
+            valid(number(art[key]) and -120 <= art[key] <= 120, at + "." + key)
+
+
+def brand_style(item, path):
+    valid("dots" in item or "skin" in item, path)
+    if "dots" in item:
+        valid(isinstance(item["dots"], list) and len(item["dots"]) == 2, path + ".dots")
+        for i, dot in enumerate(item["dots"]):
+            color(dot, f"{path}.dots[{i}]")
+    if "anchor" in item:
+        vector(item["anchor"], 2, path + ".anchor")
+    if "skin" in item:
+        brand_skin(item["skin"], path + ".skin")
 
 
 def pixels(rect, path, size=4):
@@ -273,7 +372,7 @@ def paper_art(item, path, actor, state=False):
 
 
 def paper_stage(item, path):
-    shape(item, path, "type layers receivers", "background windowLight window speakerLight shots lamp beats nonFrontal")
+    shape(item, path, "type layers receivers", "background windowLight window speakerLight shots lamp beats nonFrontal overlays")
     mode = item.get("windowLight", "baked")
     valid(mode in ("baked", "projected"), path + ".windowLight")
     valid(("window" in item) == (mode == "projected"), path + ".window")
@@ -330,12 +429,14 @@ def paper_stage(item, path):
     for group in ("beats", "nonFrontal"):
         for row, at in rows(item, group, path):
             handle(row.get("node"), at + ".node")
-            start, end = span(row, at)
+            start, end = span(row, at, allow_ref=(group == "beats"))
             if group == "beats":
                 shape(row, at, "node span expression", "mixFrames")
                 handle(row["expression"], at + ".expression")
                 k = row.get("mixFrames", 4)
-                valid(type(k) is int and 3 <= k <= 5 and 2*k <= end-start, at + ".mixFrames")
+                valid(type(k) is int and 3 <= k <= 5, at + ".mixFrames")
+                if type(start) is type(end) is int:
+                    valid(2*k <= end-start, at + ".mixFrames")
             else:
                 shape(row, at, "node span reason")
                 valid(named(row["reason"]), at + ".reason")
@@ -363,12 +464,33 @@ def hinged_board(item, path):
     shape(textures, path+".textures", "", "lidBack screenBezel keyboardBase")
     for key, uri in textures.items():
         valid(named(uri) and URI.fullmatch(uri), path+".textures."+key)
-    surfaces = item["surfaces"]
+    board_surfaces(item["surfaces"], path, allow_content=True)
+
+
+def flat_screen(item, path):
+    shape(item, path, "type size surfaces", "uri restYawDeg receiver flipX")
+    vector(item["size"], 2, path+".size")
+    valid(min(item["size"]) > 0, path+".size")
+    yaw = item.get("restYawDeg", 0)
+    valid(number(yaw) and -180 <= yaw <= 180, path+".restYawDeg")
+    valid(type(item.get("flipX", False)) is bool, path+".flipX")
+    if "uri" in item:
+        valid(named(item["uri"]) and URI.fullmatch(item["uri"]), path+".uri")
+    if "receiver" in item:
+        handle(item["receiver"], path+".receiver")
+    board_surfaces(item["surfaces"], path)
+    for name, rect in item["surfaces"].items():
+        w, h = rect["size"]
+        bottom = rect["center"][1] - (w*abs(rect["right"][1])+h*abs(rect["up"][1]))/2
+        valid(bottom >= -1e-9, path+".surfaces."+name+".center")
+
+
+def board_surfaces(surfaces, path, *, allow_content=False):
     valid(isinstance(surfaces, dict) and surfaces, path+".surfaces")
     for name, rect in surfaces.items():
         at = path+".surfaces."+name
         handle(name, at)
-        shape(rect, at, "center right up size uvOrigin")
+        shape(rect, at, "center right up size uvOrigin", "defaultContent feeds" if allow_content else "")
         for key in ("center", "right", "up", "size"):
             vector(rect[key], 2 if key == "size" else 3, at+"."+key)
         valid(min(rect["size"]) > 0 and rect["uvOrigin"] == "top-left", at)
@@ -376,6 +498,51 @@ def hinged_board(item, path):
         for a, b, expected in ((right, right, 1), (up, up, 1), (right, up, 0)):
             valid(abs(sum(x*y for x, y in zip(a, b))-expected) < 1e-6, at+".basis")
         valid(right[0]*up[1]-right[1]*up[0] > 0, at+".normal")
+        if allow_content:
+            validate_board_surface_content(rect, at, valid=valid, shape=shape, handle=handle, color=color, span_fn=span)
+
+
+def validate_teaching_assets(spec, catalog):
+    image_kinds = ("png", "jpg", "jpeg", "image", "image/png", "image/jpg", "image/jpeg", "svg", "image/svg+xml")
+    scene_asset_kinds = (*image_kinds, "json", "text", "font")
+    for name, prop in spec.get("props", {}).items():
+        if prop.get("type") == "glb":
+            valid(catalog.assets[prop["uri"]].kind in ("glb", "model/gltf-binary"), "$.props."+name+".uri")
+        elif prop.get("type") == "flat-screen" and "uri" in prop:
+            require(catalog.assets[prop["uri"]].kind in ("png", "image/png", "image"),
+                    "kind-mismatch", "$.props."+name+".uri")
+        elif prop.get("type") == "hinged-board":
+            for sname, rect in prop.get("surfaces", {}).items():
+                base = f"$.props.{name}.surfaces.{sname}"
+                if "defaultContent" in rect:
+                    validate_media_item(rect["defaultContent"], base + ".defaultContent", catalog, valid=valid)
+                for i, feed in enumerate(rect.get("feeds", ())):
+                    validate_media_item(feed, f"{base}.feeds[{i}]", catalog, valid=valid)
+    for sname, stage in spec.get("stages", {}).items():
+        for i, overlay in enumerate(stage.get("overlays", ())):
+            if overlay.get("kind") == "corner-evidence":
+                validate_media_item(overlay, f"$.stages.{sname}.overlays[{i}]", catalog, valid=valid)
+    for name, page in spec.get("pages", {}).items():
+        kind = page.get("type")
+        if kind == "custom-gsap":
+            asset = catalog.assets[page["uri"]]
+            valid(asset.kind == "scene-module", "$.pages."+name+".uri")
+            inspect_scene_module(page["uri"], catalog.content[asset.uri])
+            for alias, uri in page.get("assets", {}).items():
+                item = catalog.assets[uri]
+                valid(item.kind.strip().casefold() in scene_asset_kinds, f"$.pages.{name}.assets.{alias}")
+            continue
+        if kind == "anatomy-zoom" and "uri" in page.get("subject", {}):
+            item = catalog.assets[page["subject"]["uri"]]
+            valid(item.kind.strip().casefold() in image_kinds, f"$.pages.{name}.subject.uri")
+            continue
+        if kind != "evidence-inset":
+            continue
+        asset = catalog.assets[page["uri"]]
+        valid(asset.kind == "json" and asset.size <= 65536, "$.pages."+name+".uri")
+        clip = strict_json(catalog.content[asset.uri])
+        validate_clip(clip, catalog.assets, asset.dependencies)
+        valid(all(k["sourceFrame"] < clip["frames"] for k in page.get("keys", [])), "$.pages."+name+".keys")
 
 
 def resources(value):
@@ -384,7 +551,10 @@ def resources(value):
     faces = set()
     for section, entries in value.items():
         root = "$." + section
-        if section in ("schema", "brand", "allowedOcclusions"):
+        if section == "hookSkin":
+            hook_skin(entries, root)
+            continue
+        if section in ("schema", "brand", "allowedOcclusions", "layoutOverrides"):
             continue
         valid(section in SECTIONS and isinstance(entries, dict), root)
         for key, item in entries.items():
@@ -407,17 +577,18 @@ def resources(value):
                 valid(face not in faces, path)
                 faces.add(face)
             elif section == "shells":
-                shape(item, path, "brandTextRef dots", "anchor")
+                shape(item, path, "brandTextRef", "dots anchor skin")
                 handle(item["brandTextRef"], path+".brandTextRef")
                 valid(item["brandTextRef"] in value.get("texts", {}), path+".brandTextRef")
-                valid(isinstance(item["dots"], list) and len(item["dots"]) == 2, path+".dots")
-                for dot in item["dots"]:
-                    color(dot, path+".dots")
-                vector(item.get("anchor", [100, 56]), 2, path+".anchor")
+                brand_style(item, path)
                 if "brand" in value:
                     valid(isinstance(value["brand"], dict) and value["brand"].get("textRef") == item["brandTextRef"],
                           path+".brandTextRef")
+                    if "skin" in item and "skin" in value["brand"]:
+                        valid(value["brand"]["skin"] == item["skin"], path + ".skin")
             elif section == "speakers":
+                if "captionSkin" in item:
+                    caption_skin(item["captionSkin"], path + ".captionSkin")
                 if "actorRef" in item:
                     handle(item["actorRef"], path+".actorRef")
                 if "portraitCrop" in item:
@@ -425,8 +596,19 @@ def resources(value):
                 for field in ("displayName", "name", "voiceProfile"):
                     if field in item:
                         valid(named(item[field]), path + "." + field)
+            elif section == "props" and item.get("type") in ("paper-model", "glb"):
+                glb = item["type"] == "glb"
+                shape(item, path, "type height "+("uri" if glb else "shape"), "receiver yaw color")
+                valid(number(item["height"]) and .01 <= item["height"] <= 3, path+".height")
+                valid(number(item.get("yaw", 0)), path+".yaw")
+                if not glb:
+                    valid(item["shape"] in ("crystal", "section-box", "fold"), path+".shape")
+                if "receiver" in item:
+                    handle(item["receiver"], path+".receiver")
             elif section == "props" and item.get("type") == "hinged-board":
                 hinged_board(item, path)
+            elif section == "props" and item.get("type") == "flat-screen":
+                flat_screen(item, path)
             elif section in ("actors", "props"):
                 if "speakerId" in item:
                     handle(item["speakerId"], path + ".speakerId")
@@ -441,7 +623,9 @@ def resources(value):
                     valid(number(scale) and scale > 0, at + ".scale")
                     if pose is not item:
                         valid("speakerId" not in pose, at + ".speakerId")
-                        intervals.append((*span(pose, at), at))
+                        pair = span(pose, at, allow_ref=paper)
+                        if type(pair[0]) is type(pair[1]) is int:
+                            intervals.append((*pair, at))
                 end = 0
                 for start, stop, at in sorted(intervals):
                     valid(start >= end, at + ".span")
@@ -466,6 +650,8 @@ def resources(value):
                         valid(number(scale) and scale > 0, at + ".scale")
                 if item["type"] == "paper-stage":
                     paper_stage(item, path)
+                validate_stage_overlays(item, path, valid=valid, shape=shape, handle=handle, color=color,
+                                        vector=vector, number=number, span_fn=span, timeref=timeref)
             elif section == "pages" and item.get("type") == "calibration-grid":
                 shape(item, path, "type", "background")
             elif section == "pages":
@@ -478,6 +664,11 @@ def resources(value):
                 if item.get("type") != "card-page":
                     validate_page(item, path, valid=valid, shape=shape, handle=handle, rows=rows,
                                   vector=vector, number=number)
+                    if item.get("type") == "diorama-3d":
+                        for node in item["nodes"]:
+                            valid(isinstance(value.get("props"), dict), path+".nodes.prop")
+                            prop = value["props"].get(node["prop"])
+                            valid(isinstance(prop, dict) and prop.get("type") in ("paper-model", "glb"), path+".nodes.prop")
                     continue
                 valid(item.get("cards"), path + ".cards")
                 for card, at in [(item, path), *rows(item, "cards", path)]:
@@ -488,15 +679,15 @@ def resources(value):
                     valid(type(n) is int and 0 <= n <= LIMIT, at + ".enterFrame")
     if "brand" in value:
         b = value["brand"]
-        valid(isinstance(b, dict) and set(b) in ({"text", "dots"}, {"textRef", "dots"}), "$.brand")
+        inspect_tree(b, "$.brand", uris)
+        shape(b, "$.brand", "", "text textRef dots anchor skin")
+        valid(("text" in b) != ("textRef" in b), "$.brand")
         if "textRef" in b:
             handle(b["textRef"], "$.brand.textRef")
             valid(b["textRef"] in value.get("texts", {}), "$.brand.textRef")
         else:
             valid(named(b["text"]), "$.brand.text")
-        valid(isinstance(b["dots"], list) and len(b["dots"]) == 2, "$.brand.dots")
-        for i, dot in enumerate(b["dots"]):
-            color(dot, f"$.brand.dots[{i}]")
+        brand_style(b, "$.brand")
     for rule, at in rows(value, "allowedOcclusions", "$"):
         valid(set(rule) == {"target", "occluder", "span", "reason"}, at)
         handle(rule["target"], at + ".target")
@@ -504,6 +695,13 @@ def resources(value):
         valid(rule["target"] != rule["occluder"], at + ".occluder")
         valid(named(rule["reason"]), at + ".reason")
         span(rule, at)
+    if "layoutOverrides" in value:
+        overrides = value["layoutOverrides"]
+        if isinstance(overrides, str):
+            require(named(overrides) and URI.fullmatch(overrides), "invalid-uri", "$.layoutOverrides")
+            uris.setdefault(overrides, "$.layoutOverrides")
+        else:
+            validate_layout_overrides(overrides, "$.layoutOverrides")
     return uris
 
 
@@ -514,10 +712,22 @@ def load(kind, path):
         require(suffix == ".wav", "unknown-format")
         return data, audio(data)
     if kind == "media":
-        require(suffix in (".png", ".jpg", ".jpeg", ".wav") or suffix[1:] in FONT_HEADERS, "unknown-format")
+        require(suffix in (".png", ".jpg", ".jpeg", ".wav", ".glb", ".svg", ".mjs", ".js", ".json")
+                or suffix[1:] in FONT_HEADERS, "unknown-format")
+        if suffix in (".mjs", ".js"):
+            inspect_scene_module(Path(path).name, data)
+            return data, dict(kind="scene-module")
+        if suffix == ".json":
+            parse_layout_overrides(data)
+            return data, dict(kind="json")
+        if suffix == ".glb":
+            from .model import clean_model
+            data = clean_model(data)
         size = inspect_media(Path(path).name, data, 8_000_000)
         if suffix[1:] in FONT_HEADERS:
             return data, dict(kind="font")
+        if suffix == ".svg":
+            return data, dict(kind="svg")
         return data, dict(kind=suffix[1:], dimensions=size or (), color="sRGB" if size else "")
     value = text(data)
     if kind == "show":

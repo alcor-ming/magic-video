@@ -248,8 +248,10 @@ async function verifyTree(page, root) {
   }
 }
 
+const FONT_SELECTOR = 'main div, main span, main p, main h1, main h2, main h3, main h4, main li, main th, main td, main strong, main small, main label, main text, main tspan'
+
 async function fonts(page, root) {
-  const { nodeIds } = await page('DOM.querySelectorAll', { nodeId: root.nodeId, selector: 'main div, main span' })
+  const { nodeIds } = await page('DOM.querySelectorAll', { nodeId: root.nodeId, selector: FONT_SELECTOR })
   const used = new Set()
   for (const nodeId of nodeIds) {
     const result = await page('CSS.getPlatformFontsForNode', { nodeId })

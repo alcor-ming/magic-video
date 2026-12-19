@@ -55,9 +55,68 @@ variant、import、align、adopt 均要求 `--expected-rev N`。典型顺序为 
 
 `texts/speakers/stages/actors/props/pages/fonts` 均为可选对象。清单中的资产自动进入闭包，无需逐项加 `--reference`。预览和正式交付分别按 preview、final-render 校验传递依赖。图层深度、偏移和纸边厚度用舞台单位，anchorY 从底边向上归一化，faceBox 从原图左上角按比例量取。姿态 states 采用左闭右开帧区间，卡片 enterFrame 使用页内帧。完整合成示例见 [舞台测试](../tests/host/layered_stage.test.mjs)。
 
-品牌牌在舞台和页面共用左上角位置与双点色。声明 brand 后不再显示卡片 badge。公开显示名优先用 displayName，旧 name 仍可用。voiceProfile 仅供创作侧选择声线，切勿把声线代号写入公开名或文案。
+舞台和页面共用品牌门牌。声明 brand 后不再显示卡片 badge。公开显示名优先用 displayName，旧 name 仍可用。voiceProfile 仅供创作侧选择声线，切勿把声线代号写入公开名或文案。
 
 导入和规划均按[资源契约](../contracts/show/README.md)校验。可按报错路径修正对应字段。分层舞台的 check 会逐帧检查，checkedFrames 记录检查帧数。预览和检查的 images 含[投影报告](../contracts/frame/README.md)。遇到遮挡，先按报告中的节点 ID 和相交框调整站位、纸牌或道具。确有意图时可在 allowedOcclusions 中给出例如 `{"target":"guest","occluder":"table","span":[90,120],"reason":"前景桌沿掠过下巴"}`，眼区与开场主角始终受保护。
+
+### 品牌门牌与徽章
+
+保留上例的 `dots` 即可沿用双点门牌。要换成书签式门牌，可用 `import --kind media --file compass.png --uri asset://work/compass` 导入透明徽章，再将清单中的 `brand` 替换为下列对象。只需要渐变色门牌时可省略 `emblem`。
+
+```json
+{
+  "textRef": "series", "anchor": [72, 46],
+  "skin": {
+    "bgTop": "#fff9e9", "bgBottom": "#fbe5bc", "innerBorder": "#d29b48",
+    "outerBorder": "#134f50", "primaryColor": "#134f50", "secondaryColor": "#834334",
+    "pillBg": "#b44a32", "pillColor": "#fff5dc",
+    "emblem": {"uri": "asset://work/compass", "size": 108, "left": -52, "top": -20}
+  }
+}
+```
+
+`brand.skin` 按中点「·」分隔文案，忽略空段。一段只显示主标题。两段时，若末段由 1 至 6 个英文字母、数字或 `#.-` 组成，就显示为胶囊标签，否则显示为副标题。三段及以上如「纸艺 · 光影实验室 · 03」，首段为主标题，中间各段用「 · 」连接，末段为标签。
+
+`brand.anchor` 定位门牌左上角，徽章偏移相对该点，均按 1920×1080 设计。检查时留足徽章外凸的空间，避免盖住演员或页面保护区。使用演示外壳时，`shells[id].skin` 可单独定义相同格式的皮肤。每个外壳都要给 `dots` 或 `skin`，旧双点外壳会继承顶层皮肤。外壳的 `anchor` 优先，`brandTextRef` 须与顶层 `textRef` 一致，若两处都写皮肤则内容也须一致。
+
+### 开场纸艺书签
+
+将下列字段并入资源清单，Show 中的 hook 标题引用 `opening`。用 `\n` 指定分行，建议每行不超过六个汉字。单行居中，第二行的强调词下方会出现笔刷底条。省略 `accentTerms` 会强调整个第二行，省略 `hookSkin` 会恢复原开场标题。
+
+```json
+{
+  "texts": {"opening": "一盏纸灯\n如何发光？"},
+  "hookSkin": {
+    "paperTop": "#fff9e9", "paperMid": "#f9eed8", "paperBot": "#f1e0be",
+    "outerBorder": "#134f50", "innerBorder": "#b97034",
+    "spineTop": "#287774", "spineBot": "#134f50",
+    "textMain": "#352039", "textAccent": "#b44a32",
+    "accentTerms": ["纸灯", "发光"], "brush": "#efaf72"
+  }
+}
+```
+
+书签沿用宿主离线字体。复用原有 `hook-burst` 节拍即可让书签绕圆眼微摆落印。默认位置为 [1068,124]，宽 726，倾角 -1.1°。预览时检查摆动两端和落印帧，整张书签须留在画面的 5%–95% 内，避开人脸、门牌和字幕。若报溢出，先缩短文案或调整分行。位置和颜色可按[资源契约](../contracts/show/README.md)调整。
+
+### 按段换边与角色字幕
+
+在 Show 中写 `captions: [intro, {cue: lift, side: right}, explain]`，只有 lift 强制靠右，另外两段随各自说话人的默认 side。同人换边会重新弹入，换边前的逐字屏仍需满足 0.8 秒。若报 `CAPTION_TIMING_CONFLICT`，请调整断句或换边点。
+
+用 `import --kind media --file crest.png --uri asset://work/crest` 导入角饰，再将下列对象设为资源清单中 `speakers.host.captionSkin` 的值。省略整个 ornament 可只留花框和名字。省略整个 captionSkin 则沿用暖纸条与头像胶囊。
+
+```json
+{
+  "stripBg": "#fff5dc", "stripBorder": "#226264", "stripInner": "#dfb265",
+  "stripShadow": "#14283088", "textUnread": "#8c6a51", "textRead": "#06464b",
+  "plateText": "#134f50", "plateBorder": "#226264", "plateAccent": "#c8903e",
+  "ornament": {
+    "uri": "asset://work/crest", "width": 136, "height": 112, "top": -24,
+    "edgeOffset": -72, "overhang": 72, "padNear": 69, "padFar": 40
+  }
+}
+```
+
+按 1920 宽标注，top 从名牌顶边量，edgeOffset 从当前侧量，负值向外。overhang 表示需为外伸部分预留的宽度，padNear 和 padFar 分别为靠角饰侧和另一侧的文字内边距。右侧默认镜像角饰，含文字的图建议设 `mirrorRight: false`。先预览最长一行与换边前后帧，再用 check 确认角饰避开脸、眼和页面保护区。字段限制见[资源契约](../contracts/show/README.md#showresourcesv1)。
 
 ## 修订与失效
 
@@ -117,7 +176,7 @@ JS
 * 正面原图为非交错 RGBA8 PNG，四周留五个透明像素。visibleBounds 取 alpha≥128 的紧框，
   feet 为脚底下一行的 [列,行]。height 按可见高度计米，thickness 为 0.002–0.005 米。
   backUri 的 alpha 必须逐像素相同，背字预镜像。headBox、faceBox、eyeBox 均为原图左上原点的归一化 xyxy。
-  faceRig.rect 用整数像素，部件留两像素透明边。每个 states 项须重给本姿态标定。
+  faceRig.rect 用整数像素，部件留两像素透明边。每个 states 项须重给本姿态标定，纸雕舞台的姿态 `states` 与表情 `beats` 的 `span` 均支持 `@cue`/`@word` 时间引用；`stage.actions` 同支点通道可按时间顺序声明多段不重叠动作。
 * 省略 speakerLight.enabled 时，追光随黄昏或夜间权重渐入，白天不压暗听者与背景。
   显式设为 true 时白天也追光，false 全程关闭。主讲 key 1.05–1.12，听者 listener 0.55–0.70，背景 0.85，
   handoff 0.18–0.25 秒，停顿保持阈值 0.35 秒。shots 逐项对应 camera，full 取全员，
@@ -130,6 +189,18 @@ JS
 | visibleBounds / floor boundary / unsafe patch | 核对真实像素边界、脚线和实心区 |
 | composition unreadable | 按帧号、对象对和区域调整镜头或遮挡物，眼区禁止豁免 |
 | bad paper key/version | 重新从同一闭包准备，拒绝跨修订混用 |
+
+### 让镜头直线进入桌面屏幕
+
+在 paper-stage 的 Show 中创建 kind=prop 的桌面节点，在 ShowResources.props 按
+[flat-screen 契约](../contracts/show/README.md#独立道具和转场) 定义外框尺寸和 screen 的米制矩形。
+外框 PNG 通过 `magic import --kind media` 导入，在道具的 uri 引用。画透明开口时，为屏面四缘留一点余量，
+以便在外框略微靠前的情况下完整露出屏幕。将 receiver 填为桌面接影面的 ID，节点 at 设置水平位置。
+
+把镜头的 aim 对准屏面中心，静止 A 面机位放在同一条屏面法线上，使开始推屏前后的镜头连续。
+B 段的 via 选 kind=portal、carrier=节点ID.screen、path.mode=approach。A 段返回时用相同 carrier，
+path.mode=reverse。可用 stage.clock=holdOnPage 固定两侧运镜及 B 段期间的桌面与机位，保留全局语音和字幕。
+确保 screen 的宽高比等于成片画幅。审片时检查入屏最后一帧和出屏第一帧的 screen.locked 为 true。
 
 ## 制作连续演示段
 
@@ -174,3 +245,24 @@ beats:
 文字溢出时改短文案或移动对象，避开字幕、系列牌与两角。离线字体还要覆盖 SIM、缺失计数数字和姓名。
 可参考[合成夹具](../tests/host/pages_fixture.mjs)，设置 B099_REVIEW 为隔离产物目录后运行
 `node --test tests/host/pages.test.mjs` 导出关键帧。
+
+### A 面空间辅讲与轻浮层创作
+
+在 `ShowResources/v1` 中可为 A 面同时组合三种辅讲手段，所有拍点均支持 `@cue` / `@word` 时间引用和 `beatId`：
+
+1. **铰链板屏面内容**：在 `props.<id>.surfaces.<name>` 下添加 `defaultContent` 或 `feeds`（`image`、`card`、`thumbnail`、`evidence`）。非 Portal 期间直接渲染在三维屏面；进入与退出 Portal 转场时自动交棒给 B 面，无闪屏或残留。
+2. **桌面道具拍点动作**：在 `show.yaml` 的 `stage.actions` 中使用 `<prop>.show`、`popUp`、`flipY`、`move`、`highlight`、`glow` 组合显隐、弹出、翻面、高亮与多段位移。
+3. **前景轻浮层**：在 `stages.<id>.overlays` 中声明 `keyword-pop`、`data-contrast`、`corner-evidence`、`step-progress`、`opinion-bubble`、`pointer-callout` 六类原语。优先使用默认安全区 `slot`（避让品牌门牌、双角壳与字幕条），`pointer-callout` 的 `targetAnchor` 可直接追踪三维舞台节点支点。`check` 与预览阶段会在 GSAP 定位后强制执行脸眼区及安全区碰撞门禁。
+
+### 自定义 GSAP 场景与版面微调导入
+
+除 7 个内置语义模板（`mechanism-flow`、`compare-matrix`、`data-chart`、`anatomy-zoom`、`timeline-story`、`artifact-diff` 与升级版 `save-card`）外，可为单期作品离线导入自定义 HTML/SVG + GSAP 场景模块与 `layoutOverrides.json`：
+
+```sh
+magic import --root "$WORKS" --generation "$GEN" --work sample --variant wide --expected-rev 5 \
+  --kind media --file scene.mjs --uri asset://work/custom-scene
+magic import --root "$WORKS" --generation "$GEN" --work sample --variant wide --expected-rev 6 \
+  --kind media --file layoutOverrides.json --uri asset://work/layout-overrides
+```
+
+自定义 `.mjs`/`.js` 须导出 `mount({ container, gsap, beats, safeZone, assets, fps })` 并返回 `{ seek(frame), dispose?(), destroy?() }`，导入与规划均执行离线准入扫描（拒绝外链、`fetch`/`WebSocket`、`<video>`/`<audio>`/`<iframe>`/`<canvas>`、远程字体、路径穿越及非确定性时钟）。在 `resources.json` 中通过 `pages.<id>.type = "custom-gsap"` 绑定模块 `uri` 与可选 `assets`，并通过顶层 `layoutOverrides: "asset://work/layout-overrides"` 绑定已提交的微调文件；所有依赖自动进入闭包并随正式交付和离线归档复现。

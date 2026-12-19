@@ -39,7 +39,8 @@ def shell_runs(edit, fps):
 
 CHAIN = ("draw", "place", "stamp", "sweep")
 PHYSICAL = ("pop", "flip", "impact", "extrude", "cut", *CHAIN)
-ACTIONS = (*PHYSICAL, "hook-burst", "morph", "insert", "open", "close", "store", "retrieve",
+SEMANTIC = ("reveal", "focus", "highlight", "compare", "zoom", "advance", "diff", "custom")
+ACTIONS = (*PHYSICAL, *SEMANTIC, "hook-burst", "morph", "insert", "open", "close", "store", "retrieve",
            "point", "click", "scroll", "error", "retry", "undo", "input")
 
 

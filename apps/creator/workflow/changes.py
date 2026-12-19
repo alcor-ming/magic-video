@@ -38,6 +38,12 @@ def fork(store, args, variants, view):
     variants[args.variant] = variant
 
 
+def work_media(store, uri, data, source="import", **info):
+    return plain(ResolvedAsset(uri, "work", store.work, "1", store.put(data), len(data), source=source,
+                               author="creator", owner=store.work, license="private",
+                               allowedPurposes=("preview", "final-render"), **info))
+
+
 def import_input(store, variant, generation, args):
     kind = args.kind
     old, changes, detail = variant["inputs"], set(), {}
@@ -56,21 +62,28 @@ def import_input(store, variant, generation, args):
         variant["ambiguities"] = ambiguous
     else:
         require(args.file, "missing-file")
-        data, info = inputs.load(kind, args.file)
+        if kind == "evidence":
+            require(args.clip_spec and domain_of(args.uri) == "work", "evidence-input")
+            spec = strict_json(inputs.imported(args.clip_spec))
+            clip, images = import_module("core.media.import.evidence").extract(args.file, args.uri, spec)
+            for uri, (image, size) in images.items():
+                variant["media"][uri] = work_media(store, uri, image, clip["source"], kind="png",
+                                                   dimensions=size, color="sRGB")
+            detail["clip"] = clip
+            data, info = encode(clip), dict(kind="json", source=clip["source"], dependencies=tuple(images))
+        else:
+            data, info = inputs.load(kind, args.file)
         if kind == "envelope":
             require("voice" in old, "missing-voice")
             envelope(data, variant["voice"])
-        if kind == "media":
+        if kind in ("media", "evidence"):
             uri = args.uri
             require(domain_of(uri) == "work", "domain-mismatch")
-            key = store.put(data)
-            asset = ResolvedAsset(uri, "work", store.work, "1", key, len(data), source="import",
-                                  author="creator", owner=store.work, license="private",
-                                  allowedPurposes=("preview", "final-render"), **info)
+            asset = work_media(store, uri, data, **info)
             if (uri in references(generation.view, variant, store)
-                    and variant["media"].get(uri, {}).get("sha256") != key):
+                    and variant["media"].get(uri, {}).get("sha256") != asset["sha256"]):
                 changes.add("resources")
-            variant["media"][uri] = detail["asset"] = plain(asset)
+            variant["media"][uri] = detail["asset"] = asset
         else:
             key = store.put(data)
             if old.get(kind) != key:
@@ -83,7 +96,7 @@ def import_input(store, variant, generation, args):
             elif kind == "audio":
                 variant["master"] = detail["master"] = info
     if args.reference:
-        require(kind in ("public", "overlay", "media"), "invalid-reference")
+        require(kind in ("public", "overlay", "media", "evidence"), "invalid-reference")
         if args.uri not in variant["references"]:
             variant["references"].append(args.uri)
             changes.add("resources")

@@ -7,11 +7,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
 
+from contracts.assets.evidence import validate_clip
 from contracts.assets.model import DISTRIBUTE, FONT_HEADERS, ResolvedAsset, known
-from contracts.generation.canonical import ContractError, named, plain, require
+from contracts.generation.canonical import ContractError, named, plain, require, strict_json
 from core.store.catalog.resolver import install, resolve
 from .archive import Budget, Limits
+from .glb import document, inspect_glb
 from .media import ZIP, inspect_media
+from .scene_module import inspect_scene_module
 from .static import TEXT, decode, scan_file, scan_text, suffix
 
 
@@ -19,6 +22,10 @@ def matches_kind(kind, extension):
     kind, extension = kind.strip().casefold(), extension.strip().casefold()
     if extension in FONT_HEADERS:
         return kind == "font"
+    if extension == "glb":
+        return kind in ("glb", "model/gltf-binary")
+    if kind == "scene-module":
+        return extension in ("mjs", "js")
     if kind == extension:
         return True
     if extension in TEXT and extension != "svg":
@@ -67,21 +74,36 @@ def allowlist_gate(root, manifest, *, local_fingerprints=()):
 
 def static_gate(entries, *, urls=()):
     for path, entry in entries.items():
-        scan_file(path, entry.data, urls)
+        if entry.asset.kind.strip().casefold() == "scene-module":
+            inspect_scene_module(path, entry.data)
+        else:
+            scan_file(path, entry.data, urls)
+        if suffix(path) == "glb":
+            document(entry.data, urls)
         scan_text(json.dumps(plain(entry.asset), ensure_ascii=False), urls)
 
 
 def binary_gate(entries, *, limits=Limits(), urls=(), local_fingerprints=()):
     budget = Budget(limits)
     expanded = {}
+    assets = {e.asset.uri: e.asset for e in entries.values()}
 
     def visit(path, entry, depth):
         budget.check()
         data = entry.data
         if depth:
             require(not private_hit(hashlib.sha256(data).hexdigest(), local_fingerprints), "local-match")
-        scan_file(path, data, urls)
-        dimensions = inspect_media(path, data, limits.pixels)
+        if depth == 0 and entry.asset.kind.strip().casefold() == "scene-module":
+            inspect_scene_module(path, data)
+            dimensions = None
+        else:
+            scan_file(path, data, urls)
+            dimensions = inspect_media(path, data, limits.pixels, urls=urls, fingerprints=local_fingerprints)
+        if suffix(path) == "json":
+            value = strict_json(decode(data))
+            if isinstance(value, dict) and value.get("schema") == "EvidenceClip/v1":
+                require(not depth, "evidence-closure")
+                validate_clip(value, assets, entry.asset.dependencies)
         if depth == 0 and dimensions:
             require(dimensions == entry.asset.dimensions, "dimension-mismatch")
         if data.startswith(ZIP):
@@ -103,6 +125,9 @@ def preview(path, data):
         payload = base64.b64encode(data).decode("ascii")
         body = (f"<style>@font-face{{font-family:sample;src:url(data:font/{extension};base64,{payload})}}"
                 "p{font:48px sample}</style><p>ABC abc 0123 字幕，。！？</p>")
+    elif extension == "glb":
+        summary = inspect_glb(data, 8_000_000)
+        body = "<pre>GLB v2 " + html.escape(json.dumps(summary, sort_keys=True)) + "</pre>"
     elif extension in ("png", "jpg", "jpeg", "svg", "wav"):
         mime = {"jpg": "jpeg", "svg": "svg+xml"}.get(extension, extension)
         payload = base64.b64encode(data).decode("ascii")
@@ -131,7 +156,7 @@ def approval_gate(expanded, approvals):
     for path, entry in expanded.items():
         extension = unicodedata.normalize("NFKC", suffix(path)).casefold()
         kind = unicodedata.normalize("NFKC", entry.asset.kind).strip().casefold()
-        required = (extension in FONT_HEADERS or extension in ("png", "jpg", "jpeg", "svg", "wav", "atlas", "json")
+        required = (extension in FONT_HEADERS or extension in ("glb", "png", "jpg", "jpeg", "svg", "wav", "atlas", "json")
                     or kind in ("example", "sample", "atlas")
                     or "examples" in (unicodedata.normalize("NFKC", part).casefold() for part in path.split("/")))
         if required or path in records:

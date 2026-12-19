@@ -1,11 +1,13 @@
+import { miniature } from './miniature.mjs'
 import { hingedBoard } from './hinged-board.mjs'
+import { flatScreen, flatScreenView } from './flat-screen.mjs'
 import { spatialView, clipBounds } from '../camera/space-rig.mjs'
 import { sweep } from '../inspect/sweep.mjs'
 import { maskPlane } from '../compile/mask.mjs'
 import { figure } from './actor.mjs'
 import { createContacts } from './contact.mjs'
 import { coverAt, frustumAt, parallaxAt } from './layout.mjs'
-import { evaluateFrame, globalFrame } from '../evaluate/frame.mjs'
+import { actionEvents, evaluateFrame, globalFrame } from '../evaluate/frame.mjs'
 import { maskTexture } from '../compile/mask.mjs'
 import { rig } from '../lighting/rig.mjs'
 import { inkFactory } from '../materials/ink.mjs'
@@ -18,7 +20,7 @@ import { inspector, projectPaper } from '../inspect/projection.mjs'
 
 const swatches = [0xb36451,0x549581,0x6274a6,0xe4b365,0xbc817a,0x919191]
 
-export function createPaperStage(context,config,resources,plan,prepared,mode,inspection) {
+export function createPaperStage(context,config,resources,plan,prepared,mode,inspection,assist) {
   const { THREE } = context
   const disposables = []
   const own = item => { disposables.push(item); return item }
@@ -67,10 +69,26 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
     for (const node of plan.stage.nodes) {
       const actor=plan.assets[node.asset].kind==='actor'
       const spec=(actor ? resources.actors : resources.props)[node.asset]
-      const f=own(spec.type==='hinged-board' ?
-        hingedBoard(THREE,node.id,spec,uri=>prepared.images[uri],
-          (color,map)=>paints.ink(color,map ? 'ART' : '',map,binding())) :
-        figure(THREE,node,spec,plan,prepared,paints,maps,binding(actor ? node.id : null),stats))
+      const model=['paper-model','glb'].includes(spec.type)
+      const isLampGlow = config.lamp?.glow === node.id + '.glow'
+      const paint=(color,map,extra)=>{
+        const b = binding()
+        if (map && spec.type==='flat-screen') {
+          b.uniforms.opacity = {value:1}
+          return paints.ink(color,'ART FRINGE LAYER',map,b)
+        }
+        if (extra) {
+          b.defines.PROP_GLOW = 1
+          Object.assign(b.uniforms, extra)
+        }
+        return paints.ink(color,map ? (model ? 'ART MODEL' : 'ART') : '',map,b)
+      }
+      const f=own(model ? miniature(THREE,node.id,spec,context.models,paint,{isLampGlow}) :
+        spec.type==='hinged-board' ? hingedBoard(THREE,node.id,spec,uri=>prepared.images[uri],paint,
+          {media:assist?.media,fps:plan.fps,family:assist?.family,paper:true,lights,
+            boardSpec:plan.stage.boards?.[node.id],isLampGlow}) :
+        spec.type==='flat-screen' ? flatScreen(THREE,node.id,spec,prepared.images[spec.uri],paint) :
+        figure(THREE,node,spec,plan,prepared,paints,maps,binding(actor ? node.id : null),stats,{isLampGlow}))
       figures.set(node.id,f)
       scene.add(...f.groups)
       objects.set(node.id,f.groups)
@@ -99,9 +117,10 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
     const spatial=plan.edit.some(({via})=>via && ['flat-to-depth','portal'].includes(via.kind))
     const extremes = new Set(plan.camera.map(key=>key.frame))
     for (const action of Object.values(plan.stage.actions)) {
-      if (!action.span) continue
-      const [start,end] = action.span
-      for (const s of [start, Math.floor((start+end)/2), end-1, end]) extremes.add(s)
+      for (const event of actionEvents(action)) {
+        const [start,end] = event.span
+        for (const s of [start, Math.floor((start+end)/2), end-1, end]) extremes.add(s)
+      }
     }
     const views = [...extremes].map(s=>{
       const state = evaluateFrame(plan,globalFrame(plan.stage,s,plan.frames))
@@ -184,7 +203,7 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       camera.near=state.transition ? .005 : .1
       camera.far=state.transition ? 1e6 : 36
       const base=paperCamera(THREE,camera,plan,state,figures)
-      const view=spatialView(base,state,plan)
+      const view=flatScreenView(base,state,plan.stage.boards) ?? spatialView(base,state,plan)
       if (view!==base) {
         view.focus=frameCamera(camera,{camera:view},view.aim)
         state.camera=view

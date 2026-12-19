@@ -75,8 +75,9 @@ export async function preparePaper(THREE, plan, bundle, io = {}) {
     peakBytes = Math.max(peakBytes, cacheBytes)
     if (cacheBytes > 384*1024**2) throw Error('paper budget ' + path)
   }
-  function register(item, path) {
+  function register(item, path, skip = null) {
     for (const [k,v] of Object.entries(item)) {
+      if (skip?.has(k)) continue
       if (v && typeof v === 'object') register(v,path+'.'+k)
       else if ((k === 'uri' || k.endsWith('Uri')) && !source.has(v)) {
         const asset = assets[v]
@@ -87,12 +88,17 @@ export async function preparePaper(THREE, plan, bundle, io = {}) {
       }
     }
   }
-  register(config,'$.stages.' + stage.stageId)
+  register(config,'$.stages.' + stage.stageId, new Set(['overlays']))
   const cast = stage.nodes.map(node => {
     const section = plan.assets[node.asset].kind+'s', path = '$.'+section+'.'+node.asset
     const spec = resources[section]?.[node.asset]
+    if (section === 'props' && ['paper-model','glb'].includes(spec?.type)) return {node,spec,path}
     if (section === 'props' && spec?.type === 'hinged-board') {
       for (const [key,uri] of Object.entries(spec.textures ?? {})) register({uri},path+'.textures.'+key)
+      return {node,spec,path}
+    }
+    if (section === 'props' && spec?.type === 'flat-screen') {
+      if (spec.uri) register({uri:spec.uri},path)
       return {node,spec,path}
     }
     if (!spec?.feet) throw Error('missing paper '+path)
@@ -123,7 +129,7 @@ export async function preparePaper(THREE, plan, bundle, io = {}) {
     windowMask = maskPlane(mask)
   } else if (config.window) throw Error('baked window conflict')
   for (const { node, spec, path } of cast) {
-    if (spec.type === 'hinged-board') continue
+    if (!spec.feet) continue
     const list = bindings[node.id] = []
     for (const [j,pose] of [spec,...(spec.states ?? [])].entries()) {
       const at = j ? path+'.states['+(j-1)+']' : path

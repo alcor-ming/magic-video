@@ -1,8 +1,10 @@
 from importlib import import_module
+from types import SimpleNamespace
 import unittest
 from contracts.generation.canonical import ContractError
 
-resources = import_module("core.media.import.inputs").resources
+inputs = import_module("core.media.import.inputs")
+resources = inputs.resources
 
 
 class PaperResources(unittest.TestCase):
@@ -58,3 +60,56 @@ class PaperResources(unittest.TestCase):
         ]:
             with self.subTest(field=field), self.assertRaisesRegex(ContractError, field):
                 check(dict(host, **invalid))
+
+    def test_paper_timeref_syntax(self):
+        uri = "asset://work/sheet"
+        actor = dict(height=1, feet=[[32, 120], [64, 120]], visibleBounds=[8, 8, 88, 120],
+                     headBox=[.1, .1, .9, .6], faceBox=[.2, .2, .8, .5],
+                     faceMetrics=dict(eyeBox=[.3, .25, .7, .35], foreheadY=.2, chinY=.5))
+        state = dict(actor, uri=uri, span=["@cue:intro.start", "@word:intro.w1.end + 4f"])
+        stage = dict(type="paper-stage", layers=[dict(id="wall", role="bg", uri=uri)],
+                     receivers=[dict(id="floor", kind="floor", center=[0, 0, 0], size=[3, 4], color="#abc")],
+                     beats=[dict(node="host", expression="smile", mixFrames=4,
+                                 span=["@word:intro.w1.start - 0.1s", "@cue:intro.end"])])
+        spec = dict(schema="ShowResources/v1", stages=dict(room=stage),
+                    actors=dict(host=dict(actor, uri=uri, receiver="floor", states=[state])))
+        self.assertEqual(set(resources(spec)), {uri})
+
+        # Invalid TimeRef syntax in paper states/beats, and TimeRef disallowed on layered-stage actors.
+        for bad_span in (["@cue:bad", 10], ["@word:intro.start", 10], ["not-a-ref", 10], [20, 10]):
+            bad = dict(spec, stages=dict(room=dict(stage, beats=[dict(stage["beats"][0], span=bad_span)])))
+            with self.assertRaisesRegex(ContractError, "beats"):
+                resources(bad)
+        layered_actor = dict(uri=uri, faceBox=[.2, .2, .8, .5],
+                             states=[dict(uri=uri, span=["@cue:intro.start", "@cue:intro.end"])])
+        with self.assertRaisesRegex(ContractError, r"states\[0\]\.span\[0\]"):
+            resources(dict(schema="ShowResources/v1", actors=dict(host=layered_actor)))
+
+    def test_flat_screen_resource_and_frame_kind(self):
+        uri = "asset://work/bezel"
+        screen = dict(center=[0, .28, 0], right=[1, 0, 0], up=[0, 1, 0],
+                      size=[.864, .486], uvOrigin="top-left")
+        prop = dict(type="flat-screen", size=[.936, .56], surfaces=dict(screen=screen))
+
+        def spec(item):
+            return dict(schema="ShowResources/v1", props=dict(display=item))
+
+        self.assertEqual(resources(spec(prop)), {})
+        framed = spec(dict(prop, uri=uri, restYawDeg=180, flipX=True, receiver="deskSurface"))
+        self.assertEqual(resources(framed), {uri: "$.props.display.uri"})
+        for kind in ("png", "image/png", "image", "glb"):
+            catalog = SimpleNamespace(assets={uri: SimpleNamespace(kind=kind)})
+            if kind == "glb":
+                with self.assertRaisesRegex(ContractError, "kind-mismatch"):
+                    inputs.validate_teaching_assets(framed, catalog)
+            else:
+                inputs.validate_teaching_assets(framed, catalog)
+        for key, value in [("size", [0, 1]), ("size", [True, 1]), ("restYawDeg", -181),
+                           ("flipX", 1), ("receiver", "bad.id"), ("textures", {"frame": uri}), ("surfaces", {})]:
+            with self.subTest(key=key, value=value), self.assertRaises(ContractError):
+                resources(spec(dict(prop, **{key: value})))
+        for change in [dict(right=[2, 0, 0]), dict(up=[1, 0, 0]), dict(right=[-1, 0, 0]),
+                       dict(center=[0, .02, 0]), dict(uvOrigin="bottom-left")]:
+            item = dict(prop, surfaces=dict(screen=dict(screen, **change)))
+            with self.subTest(change=change), self.assertRaisesRegex(ContractError, "surfaces.screen"):
+                resources(spec(item))

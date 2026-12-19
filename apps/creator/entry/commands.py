@@ -53,9 +53,10 @@ def commands():
         elif verb == "import":
             p.add_argument("--kind", required=True, choices=("source", "script", "audio", "voice", "envelope",
                                                             "alignment",
-                                                            "media", "public", "overlay", "resources",
+                                                            "media", "evidence", "public", "overlay", "resources",
                                                             "show", "metadata"))
             p.add_argument("--file")
+            p.add_argument("--clip-spec")
             p.add_argument("--uri")
             p.add_argument("--reference", action="store_true")
         elif verb == "align":
@@ -67,6 +68,7 @@ def commands():
             p.add_argument("--dev-root")
             p.add_argument("--draft-root")
             p.add_argument("--watch", action="store_true")
+            p.add_argument("--tweak", action="store_true")
             p.add_argument("--frames", type=int, nargs="+", default=[0])
         elif verb == "check":
             p.add_argument("--final", action="store_true")

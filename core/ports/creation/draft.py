@@ -11,11 +11,12 @@ from contracts.generation.canonical import ContractError, plain, require, strict
 from contracts.work.model import digest, envelope, handle
 from core.domain.timeline.compiler import compile_show
 from core.domain.timeline.source import Source
+from core.domain.work.overrides import resolve_layout_overrides
 from core.domain.work.plan import bind_paper, load_resources, stage_bundle
 from core.ports.creation.runtime import managed_directory
-from core.store.catalog.files import register_path
+from core.store.catalog.files import register_path, regular
 from core.store.generations.store import Store
-from core.store.works.files import child, directory, read
+from core.store.works.files import child, directory, exact_name, read
 
 
 def generation_location(value):
@@ -65,6 +66,15 @@ def local_path(folder, value, *, assets=False):
     return folder / value
 
 
+def draft_overrides(folder):
+    path = child(folder, "layoutOverrides.json")
+    if not os.path.lexists(path):
+        return None
+    exact_name(path)
+    regular(path.lstat(), False)
+    return import_module("core.media.import.layout_overrides").parse_layout_overrides(read(path, 1 << 20), "$.layoutOverrides")
+
+
 def managed(request):
     works = request["works"]
     root = managed_directory(request["directory"], works)
@@ -73,9 +83,11 @@ def managed(request):
     require(folder == Path(request["draft_folder"]), "dev-isolation")
     descriptor = strict_json(read(folder / "draft.json", 1 << 20))
     require(isinstance(descriptor, dict) and {"schema", "audioId"} <= descriptor.keys()
-            <= {"schema", "audioId", "resources", "assets", "audioFile", "envelopeFile"}
+            <= {"schema", "audioId", "resources", "assets", "audioFile", "envelopeFile", "layoutOverrides"}
             and descriptor["schema"] == "ManagedDraft/v1", "draft-error", "expected ManagedDraft/v1")
     require(descriptor.get("resources", "resources.json") == "resources.json", "draft-error", "resources path")
+    require(descriptor.get("layoutOverrides", "layoutOverrides.json") == "layoutOverrides.json",
+            "draft-error", "layoutOverrides path")
     sources = descriptor.get("assets", {})
     require(isinstance(sources, dict), "draft-error", "assets map")
 
@@ -103,7 +115,8 @@ def managed(request):
         require(domain_of(uri) == "work" and uri not in assets, "invalid-work-asset", uri)
         path = local_path(folder, relative, assets=True)
         data, metadata = media.load("media", path)
-        require(metadata["kind"] in ("png", "jpg", "jpeg", "font"), "invalid-work-asset", uri)
+        require(metadata["kind"] in ("png", "jpg", "jpeg", "font", "svg", "scene-module", "json"),
+                "invalid-work-asset", uri)
         assets[uri] = ResolvedAsset(uri, "work", work, "draft", digest(data), len(data),
                                     source="draft", author="local", owner="local", license="unknown",
                                     allowedPurposes=("preview",), **metadata)
@@ -112,6 +125,7 @@ def managed(request):
     gen = replace(gen, catalog=replace(gen.catalog, assets=assets, content=content, authorization=frozenset(authorization)))
 
     bundle = None
+    spec = None
     resources = child(folder, "resources.json")
     if "resources" in descriptor or os.path.lexists(resources):
         data = read(resources, 8 << 20)
@@ -120,6 +134,11 @@ def managed(request):
         spec, _ = load_resources(store, variant, gen.catalog, plan)
         plan = bind_paper(spec, plan, table, gen.catalog)
         bundle = stage_bundle(store, variant, gen)
+    overrides = draft_overrides(folder)
+    if overrides is None and spec is not None:
+        overrides = resolve_layout_overrides(spec, gen.catalog)
+    if overrides is not None:
+        plan = dict(plan, layoutOverrides=overrides)
     return dict(plan=plan, bundle=bundle, code=None if request.get("devRoot") else gen.code.decode(),
                 pin=pin, clock=clock)
 
@@ -131,6 +150,9 @@ if __name__ == "__main__":
             result = managed(request)
         else:
             result, _ = compile_show(request["show"], request["alignment"], request["audioId"])
+            if "layoutOverrides" in request and request["layoutOverrides"] is not None:
+                lo = import_module("core.media.import.layout_overrides").parse_layout_overrides(request["layoutOverrides"])
+                result = dict(result, layoutOverrides=lo)
             if request.get("withClock"):
                 table = Source(request["alignment"], "alignment.yaml").data
                 result = dict(plan=result, clock={key: table[key] for key in ("sampleRate", "samples")})

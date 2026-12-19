@@ -10,6 +10,9 @@ import {homography,screenProjection} from '../../web/stage3d-core/inspect/screen
 import {checkEdges,sweep} from '../../web/stage3d-core/inspect/sweep.mjs'
 import {parallaxAt} from '../../web/stage3d-core/world/layout.mjs'
 import {spatialFixture} from '../host/space_fixture.mjs'
+import {flatScreen,flatScreenView} from '../../web/stage3d-core/world/flat-screen.mjs'
+import {preparePaperBundle} from '../../web/stage3d-core/compile/node.mjs'
+import {unpackPaper} from '../../web/stage3d-core/compile/wire.mjs'
 
 const T=await withModules(dir=>import(pathToFileURL(join(dir,'three/build/three.module.js'))))
 const {plan}=spatialFixture()
@@ -155,4 +158,71 @@ test('actual parallax UV and alpha holes, swept eye and near corners block passa
     }),new RegExp('collision.*'+name))
   }
   for (const m of scene.children) {m.geometry.dispose(); m.material.dispose()}
+})
+
+test('flat board uses only planar meshes, receiver height and a normal-axis camera',async()=>{
+  const {plan,pack} = spatialFixture({flat:true})
+  const spec = pack.resources.props.device
+  const packet = await preparePaperBundle(plan,pack)
+  const prepared = unpackPaper(packet,packet.key,data=>Buffer.from(data,'base64'))
+  assert.equal(prepared.images[spec.uri].width,480)
+  assert.equal(plan.stage.boards.pc.receiverY,1)
+  assert.equal(plan.stage.boards.pc.uri,undefined)
+  const material = new T.MeshBasicMaterial()
+  const image = prepared.images[spec.uri]
+  const figure = flatScreen(T,'pc',spec,image,()=>material)
+  assert.equal(figure.groups.length,1)
+  const [group] = figure.groups
+  assert.deepEqual(group.children.map(mesh=>mesh.geometry.type),['PlaneGeometry','PlaneGeometry'])
+  assert.equal(group.children[0].userData.carrier,'pc.screen')
+  assert.equal(group.children[1].position.z,.001)
+  assert.equal(group.children[1].customDepthMaterial.alphaTest,.5)
+  assert.equal(flatScreenView(evaluateFrame(plan,119).camera,evaluateFrame(plan,119),plan.stage.boards),null)
+  const resting = evaluateFrame(plan,119).boards.pc
+  assert.equal(resting.lid,undefined)
+  let depth = Infinity
+  for (const n of [...Array.from({length:60},(_,i)=>i+120),...Array.from({length:48},(_,i)=>i+300)]) {
+    const state = evaluateFrame(plan,n)
+    assert.deepEqual(state.boards.pc,resting)
+    const {C,U,N} = resting.surfaces.screen
+    const view = flatScreenView(state.camera,state,plan.stage.boards)
+    assert.deepEqual(view.aim,C)
+    assert.deepEqual(view.up,U)
+    for (let i=0;i<3;i++) near(view.eye[i]-view.aim[i],N[i]*view.D)
+    assert.ok(n<=179 ? view.D<=depth : view.D>=depth)
+    depth = view.D
+    if (n===179 || n===300) near(view.D,.486/(2*Math.tan(view.fovY*Math.PI/360)))
+  }
+  const state = evaluateFrame(plan,150)
+  figure.update(state)
+  assert.equal(figure.sheet.anchors[0].clone().applyMatrix4(group.matrixWorld).y,1)
+  assert.equal(Math.min(...figure.body.map(p=>p.y)),1)
+  assert.equal(Math.max(...figure.body.map(p=>p.y)),1.56)
+  figure.dispose()
+  delete spec.uri
+  const bare = flatScreen(T,'pc',spec,undefined,()=>material)
+  assert.equal(bare.groups[0].children.length,2)
+  assert.equal(bare.groups[0].children[1].position.z,-.001)
+  bare.update(state)
+  assert.equal(Math.min(...bare.body.map(p=>p.y)),1)
+  bare.dispose()
+  const barePacket = await preparePaperBundle(plan,pack)
+  assert.equal(Object.keys(barePacket.table.images).length,Object.keys(prepared.images).length-1)
+  material.dispose()
+
+  const pc = plan.stage.boards.pc
+  pc.restYawDeg = 25
+  pc.flipX = true
+  pc.surfaces.screen.center[0] = .04
+  const mirrored = evaluateFrame(plan,150).boards.pc
+  assert.equal(mirrored.yaw,25)
+  assert.ok(new T.Matrix4().fromArray(mirrored.base).determinant()<0)
+  const {C,R,N} = mirrored.surfaces.screen
+  near(N[0],Math.sin(25*Math.PI/180))
+  near(R[0],Math.cos(25*Math.PI/180))
+  near(C[0],-.04*R[0])
+  plan.edit[2].via.path = {mode:'pivot',baseDeltaDeg:-25}
+  assert.equal(evaluateFrame(plan,179).boards.pc.yaw,0)
+  plan.edit[2].via.path = {mode:'pivot',yawDeg:10}
+  assert.equal(evaluateFrame(plan,179).boards.pc.yaw,25)
 })

@@ -183,8 +183,13 @@ def font(data, extension=None, weight=None):
         require(int.from_bytes(tables[b"OS/2"][4:6], "big") == int(weight), "font-weight")
 
 
-def inspect_media(path, data, pixels):
+def inspect_media(path, data, pixels, *, urls=(), fingerprints=()):
     extension = suffix(path)
+    if extension == "glb" or data.startswith(b"glTF"):
+        from .glb import inspect_glb
+        require(extension == "glb", "magic-mismatch")
+        inspect_glb(data, pixels, urls, fingerprints)
+        return
     if extension in FONT_HEADERS or data[:4] in FONT_HEADERS.values():
         return font(data, extension)
     for signature, extensions, check in (

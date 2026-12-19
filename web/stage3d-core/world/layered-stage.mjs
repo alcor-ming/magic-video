@@ -55,7 +55,7 @@ void main() {
   gl_FragColor = c * opacity;
 }`
 
-export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bitmaps, plan, masks = new Map()) {
+export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bitmaps, plan, masks = new Map(), assist) {
   const { THREE } = context
   const renderer = context.renderer()
   renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -138,7 +138,8 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
   const boards=new Map()
   for (const node of plan.stage.nodes) {
     if (plan.assets[node.asset].kind!=='prop' || propSpecs[node.asset]?.type!=='hinged-board') continue
-    const board=hingedBoard(THREE,node.id,propSpecs[node.asset],uri=>bitmaps.get(uri))
+    const board=hingedBoard(THREE,node.id,propSpecs[node.asset],uri=>bitmaps.get(uri),null,
+      {media:assist?.media,fps:plan.fps,family:assist?.family,paper:false,boardSpec:plan.stage.boards?.[node.id]})
     boards.set(node.id,board)
     scene.add(...board.groups)
   }
@@ -165,11 +166,17 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
       const { actions } = state
       const n=actor ? state.n : state.stageFrame
       const key = poses.find(({ span }) => span[0] <= n && n < span[1]) ?? spec
+      const hasShow = !actor && Object.hasOwn(actions, node.id + '.show')
+      const visibility = hasShow ? actions[node.id + '.show'] : 1
+      const visible = visibility > 0
+      mesh.visible = shadow.visible = visible
+      if (!visible) return key
       const ratio = paint(mesh, key, n)
       const speaking = actor && spec.speakerId && state.captionContext.activeSpeakerId === spec.speakerId
       const pulse = speaking ? Math.abs(Math.sin(time * 13)) : 0
       const breath = actor ? .004 * Math.sin(time * 2.8) : 0
-      const h = height * (key.scale ?? 1)
+      const popScale = !actor && visibility < 1 ? .05 + .95 * visibility : 1
+      const h = height * (key.scale ?? 1) * popScale
       const w = h * ratio
       const [x, y, z] = state.positions[node.id]
       const wave = actions[node.id + '.wave'] ?? actions[node.id + '.handR']
@@ -184,10 +191,12 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
       mesh.rotateZ(tilt)
       shadow.position.set(x, y - h * (spec.anchorY ?? 0), z - .002)
       shadow.scale.set(w * .94, .075 * h, 1)
-      const glow = actions[node.id + '.glow'] ?? 0
+      u.opacity.value = visibility
+      shadow.material.uniforms.opacity.value = visibility
+      const glow = Math.min(1, Math.max(actions[node.id + '.glow'] ?? 0, actions[node.id + '.highlight'] ?? 0))
       const [, dusk, night] = state.lighting
       u.tint.value.set(1 - night * .09, 1 - dusk * .05 - night * .07, 1 - dusk * .11)
-        .multiplyScalar(1 + (speaking ? .055 : 0) + glow * .4)
+        .multiplyScalar(1 + (speaking ? .055 : 0) + glow * .45)
       return key
     }
     return { mesh, node, spec, actor, pose }
@@ -322,14 +331,24 @@ export function createLayeredStage(context, stageSpec, actorSpecs, propSpecs, bi
     const boxes = new Map(figures.map(({ mesh }) => [mesh, project(mesh, whole)]))
     for (const figure of figures) {
       const { mesh, actor, node } = figure
+      if (!mesh.visible) continue
       const bodyRect = boxes.get(mesh)
       if (!intersects(bodyRect, viewport) || Math.abs(point(mesh, .5, .5).z) > 1) continue
       const order = mesh.renderOrder
       if (actor) cast.push(projection(figure, lead, bodyRect, order, boxes))
       else props.push({ id: node.id, bodyRect, order })
     }
+    let anchors2d
+    if (plan.stage.overlays?.some(o => o.targetAnchor)) {
+      anchors2d = Object.create(null)
+      const pt = new THREE.Vector3()
+      for (const [key, coords] of Object.entries(state.anchors ?? {})) {
+        pt.fromArray(coords).project(camera)
+        if (Math.abs(pt.z) <= 1) anchors2d[key] = [(1 + pt.x) * 50, (1 - pt.y) * 50]
+      }
+    }
     const primary = cast.find(a => a.isLead)
-    return { face: primary?.faceRect, visible: primary?.visible ?? false, actors: cast, props }
+    return { face: primary?.faceRect, visible: primary?.visible ?? false, actors: cast, props, ...(anchors2d && { anchors2d }) }
   }
 
   function dispose() {

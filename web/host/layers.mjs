@@ -1,9 +1,13 @@
-import { intersects, slots, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
+import { intersects, safeZoneFor, slots, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
+import { assistOverlayStyle } from './assist-overlays.mjs'
 
 const style = `
 *{box-sizing:border-box}
 body{margin:0;font-family:"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
-main,canvas,#page,#labels,svg{position:absolute;inset:0;width:100%;height:100%}
+main,canvas,#page,#labels,#page-svg,.mv-dom-page{position:absolute;inset:0;width:100%;height:100%}
+.mv-dom-page{overflow:hidden;isolation:isolate}
+.mv-dom-page[hidden]{display:none}
+#page-svg>svg,#portrait>svg,.plate i>svg,#labels svg{position:absolute;inset:0;width:100%;height:100%}
 #page{background:#fcf0d5;color:#502738}
 #labels{color:#552d27;font-weight:800}
 #labels div{position:absolute}
@@ -22,6 +26,8 @@ justify-content:center;font-size:2.36vw;font-weight:700;color:white;gap:.7vw}
 #caption>span{background:#251c30ed;padding:.55vw 1.2vw;border-radius:.5vw}
 #caption .plate{background:#ffcb78;color:#40232d}
 #caption.right{flex-direction:row-reverse}
+#shell{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+#shell .shell-card{position:absolute;display:block}
 `
 
 const theatre = `
@@ -56,6 +62,159 @@ background:#ffe3b5;border:.12vw solid #fff4de}
 .plate i{position:relative;overflow:hidden}
 `
 
+const vw = px => `${px / 19.2}vw`
+
+const bookmark = `
+.brand.skinned{position:absolute;display:inline-flex;align-items:center;gap:${vw(14)};white-space:nowrap;
+border:0;line-height:1;z-index:6;padding:0}
+.brand.skinned .brand-emblem{position:absolute;object-fit:contain;z-index:2;pointer-events:none;
+filter:drop-shadow(${vw(3)} ${vw(5)} ${vw(8)} #0a0e1c7a)}
+.brand.skinned .brand-primary{font-size:${vw(30)};font-weight:900;letter-spacing:${vw(1)}}
+.brand.skinned .brand-sep{width:${vw(8)};height:${vw(8)};transform:rotate(45deg);flex:none;display:inline-block}
+.brand.skinned .brand-secondary{font-size:${vw(29)};font-weight:800;letter-spacing:${vw(.6)}}
+.brand.skinned .brand-pill{padding:${vw(3)} ${vw(12)};border-radius:999px;font-size:${vw(26)};font-weight:900;line-height:1.1}
+`
+
+const hookStyle = `
+.hook.skinned{max-width:none;padding:0;border:0;background:none;box-shadow:none;
+height:3.6em;transform-origin:8% 23%;letter-spacing:-.05em;font-weight:900;line-height:1.16}
+.hook.skinned .copy{position:absolute;left:1.21em;top:.65em;width:5.55em;height:2.32em;
+display:flex;flex-direction:column;align-items:center;justify-content:center}
+.hook.skinned .line{font-size:.96em}
+.hook.skinned .accent{position:relative;color:var(--textAccent);isolation:isolate}
+.hook.skinned .line:nth-child(2) .accent::before{content:"";position:absolute;z-index:-1;
+left:-.04em;right:0;bottom:.06em;height:.24em;background:var(--brush,var(--textAccent));
+opacity:var(--brushOpacity,.45);transform:rotate(-1deg);
+clip-path:polygon(1% 14%,23% 6%,77% 8%,100% 0,99% 32%,100% 44%,98% 97%,57% 91%,12% 100%,0 88%)}
+`
+
+const hookArt = `<svg viewBox="0 0 726 360" aria-hidden="true">
+  <defs>
+    <linearGradient id="hook-paper" x2="0" y2="1">
+      <stop stop-color="var(--paperTop)"/><stop offset=".56" stop-color="var(--paperMid)"/>
+      <stop offset="1" stop-color="var(--paperBot)"/>
+    </linearGradient>
+    <linearGradient id="hook-spine" x2="0" y2="1">
+      <stop stop-color="var(--spineTop)"/><stop offset="1" stop-color="var(--spineBot)"/>
+    </linearGradient>
+    <path id="hook-card" d="M47 36H663 Q669 36 669 42 A16 16 0 0 0 685 58
+      Q689 71 698 71 Q704 71 704 77 V285 Q704 291 698 291 Q689 291 685 304
+      A16 16 0 0 0 669 320 Q669 326 663 326 H47 Q41 326 41 320 A16 16 0 0 0 25 304
+      Q21 291 12 291 Q6 291 6 285 V77 Q6 71 12 71 Q21 71 25 58 A16 16 0 0 0 41 42 Q41 36 47 36Z"/>
+    <clipPath id="hook-cut"><use href="#hook-card"/></clipPath>
+    <path id="hook-star" d="M0 -15 Q2 -3 12 0 Q2 3 0 15 Q-2 3 -12 0 Q-2 -3 0 -15Z"/>
+    <g id="hook-scroll">
+      <path d="M105 48 H650 Q657 48 659 55 Q663 66 674 68 Q677 78 687 81 Q692 82 692 88 V181
+        M616 48 Q630 48 637 56 C649 69 662 58 654 54 Q650 52 650 57
+        M692 125 Q692 113 684 104 C674 93 682 84 686 90 Q688 94 684 94"
+        fill="none" stroke="var(--innerBorder)" stroke-width="2"/>
+      <use href="#hook-star" transform="translate(665 82) scale(.8)" fill="var(--innerBorder)"/>
+    </g>
+  </defs>
+  <g style="filter:drop-shadow(0 6px 5px color-mix(in srgb,var(--shadow,var(--textMain)) 24%,transparent))">
+    <rect x="22" y="46" width="694" height="292" rx="24" transform="rotate(3 369 192)"
+      fill="var(--backBg,var(--paperBot))" stroke="var(--backBorder,var(--innerBorder))" stroke-width="4"/>
+    <use href="#hook-card" fill="url(#hook-paper)"/>
+    <g clip-path="url(#hook-cut)">
+      <path fill="url(#hook-spine)" d="M26 36H98V326H26Z"/>
+      <path stroke="var(--paperMid)" stroke-opacity=".65" stroke-width="1.5" d="M33 36V326 M91 36V326"/>
+    </g>
+    <use href="#hook-card" fill="none" stroke="var(--outerBorder)" stroke-width="7"/>
+    <use href="#hook-scroll"/><use href="#hook-scroll" transform="translate(0 362) scale(1 -1)"/>
+    <path d="M105 48V314 M19 90V272" stroke="var(--innerBorder)" stroke-width="2"/>
+    <g fill="var(--ornament,var(--paperTop))">
+      <path d="M62 127L84 165 62 203 40 165Z M62 133L44 165 62 197 80 165Z" fill-rule="evenodd"/>
+      <use href="#hook-star" transform="translate(62 165) scale(1.15 1.4)"/>
+      <path d="M61 213H63V241H61Z M61 101H63V117H61Z"/>
+    </g>
+    <g fill="var(--ornamentDot,var(--paperMid))">
+      <circle cx="62" cy="255" r="3"/><circle cx="62" cy="269" r="5"/><circle cx="62" cy="283" r="3"/>
+    </g>
+    <circle cx="62" cy="79" r="16" fill="var(--eyeletRing,var(--innerBorder))" stroke="var(--spineBot)" stroke-width="3"/>
+    <circle cx="62" cy="79" r="10" fill="var(--textMain)" stroke="var(--paperTop)" stroke-width="2"/>
+    <path d="M61 82 C52 52 29 49 33 23 C38 -11 93 5 76 44 Q65 65 64 81"
+      fill="none" stroke="var(--cord,var(--innerBorder))" stroke-width="5" stroke-linecap="round"/>
+    <path d="M60 81 C51 52 28 49 32 23 C37 -11 92 5 75 44 Q64 65 63 80"
+      fill="none" stroke="var(--paperTop)" stroke-opacity=".45" stroke-width="1.4"/>
+  </g>
+</svg>`
+
+function hookLine(parent, text, terms, second) {
+  const line = element(parent, 'span')
+  line.className = 'line'
+  const matches = new Uint8Array(text.length)
+  for (const term of terms ?? (second ? [text] : [])) {
+    if (!term) continue
+    for (let i = text.indexOf(term); i >= 0; i = text.indexOf(term, i + 1)) {
+      matches.fill(1, i, i + term.length)
+    }
+  }
+  for (let i = 0; i < text.length;) {
+    const start = i, accent = matches[i]
+    while (matches[i] === accent) i++
+    const part = text.slice(start, i)
+    if (accent) {
+      const span = element(line, 'span')
+      span.className = 'accent'
+      span.textContent = part
+    } else line.append(part)
+  }
+}
+
+function dressHook(hook, skin, burst, frame) {
+  const { anchor: [x, y] = [1068, 124], width = 726, rotateDeg = -1.1, accentTerms } = skin
+  const [start, end] = burst?.span ?? [0, 1]
+  const phase = burst ? (frame - start + .5) / (end - start) : 0
+  const pulse = Math.sin(Math.PI * phase)
+  const swing = Math.sin(2 * Math.PI * phase)
+  const scale = 1 + .020 * pulse - .005 * Math.sin(3 * Math.PI * phase)
+  const lines = hook.textContent.split(/\r\n?|\n/)
+  hook.classList.add('skinned')
+  Object.assign(hook.style, { left: vw(x), top: vw(y), width: vw(width), fontSize: vw(width / 7.26),
+    color: skin.textMain,
+    transform: `rotate(${rotateDeg + 2 * (swing + pulse)}deg) translateY(${.09 * pulse - .13 * swing}em) scale(${scale})` })
+  for (const [key, value] of Object.entries(skin)) {
+    if (key === 'brushOpacity' || typeof value === 'string' && value.startsWith('#')) {
+      hook.style.setProperty('--' + key, value)
+    }
+  }
+  hook.innerHTML = hookArt
+  const copy = element(hook, 'span')
+  copy.className = 'copy'
+  lines.forEach((text, i) => hookLine(copy, text, accentTerms, i === 1))
+  return lines.length > 2 || copy.scrollWidth > copy.clientWidth
+}
+
+const filigree = `
+#caption .paper-line.skinned{border:0;padding:0 ${vw(55)};line-height:${vw(123)};border-radius:${vw(8)}}
+#caption .plate.skinned{bottom:calc(100% - ${vw(14)});min-width:${vw(180)};height:${vw(66)};
+justify-content:center;background:none;border:0;border-radius:0;box-shadow:none;padding:0 ${vw(40)};
+border-image-slice:16 36 fill;border-image-width:${vw(16)} ${vw(36)};
+font-size:${vw(40)};font-weight:900;letter-spacing:${vw(1)};line-height:1;
+filter:drop-shadow(0 ${vw(5)} ${vw(8)} #2a1a1038) drop-shadow(${vw(3)} ${vw(4)} 0 #2a1a1029)}
+.plate.skinned .name{position:relative;top:${vw(-1)};text-shadow:0 ${vw(1)} #fffcf5e6}
+.plate.skinned .ornament{position:absolute;z-index:1;object-fit:contain;border:0;border-radius:0;background:none}
+`
+
+function frameImage({ plateBorder, plateAccent = '#c9a55c', plateBgTop = '#fffcf5',
+  plateBgMid = '#f9eed8', plateBgBottom = '#f1e0be' }) {
+  const image = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64" viewBox="0 0 160 64">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${plateBgTop}"/><stop offset=".55" stop-color="${plateBgMid}"/>
+      <stop offset="1" stop-color="${plateBgBottom}"/></linearGradient></defs>
+    <path d="M24 4 H136 C138 11 143 17 151 20 Q157 25 157 32 Q157 39 151 44 C143 47 138 53 136 60 H24
+      C22 53 17 47 9 44 Q3 39 3 32 Q3 25 9 20 C17 17 22 11 24 4 Z"
+      fill="url(#g)" stroke="${plateBorder}" stroke-width="3.6" stroke-linejoin="round"/>
+    <path d="M27 9.5 H133 C135.5 15.5 140 20.5 147 23.5 Q151 27.2 151 32 Q151 36.8 147 40.5
+      C140 43.5 135.5 48.5 133 54.5 H27 C24.5 48.5 20 43.5 13 40.5 Q9 36.8 9 32 Q9 27.2 13 23.5
+      C20 20.5 24.5 15.5 27 9.5 Z" fill="none" stroke="${plateAccent}" stroke-width="1.7" stroke-linejoin="round"/>
+    <g fill="${plateAccent}"><circle cx="28" cy="15" r="1.7"/><circle cx="28" cy="49" r="1.7"/>
+      <circle cx="132" cy="15" r="1.7"/><circle cx="132" cy="49" r="1.7"/>
+      <path d="M13.5 32 L17.5 29.3 L21.5 32 L17.5 34.7 Z M138.5 32 L142.5 29.3 L146.5 32 L142.5 34.7 Z"/>
+    </g></svg>`
+  return `url("data:image/svg+xml,${encodeURIComponent(image)}")`
+}
+
 function element(parent, tag, id) {
   const node = document.createElement(tag)
   if (id) node.id = id
@@ -73,6 +232,48 @@ function svg(parent, primitives, viewBox) {
     graphic.append(shape)
   }
   parent.append(graphic)
+}
+
+function dressBrand(plate, { text, skin }, icons) {
+  const { emblem, radiusLeft = 10, radiusRight = 22, padLeft = emblem ? 66 : 28, padRight = 28 } = skin
+  const shadows = [`inset 0 0 0 ${vw(2)} ${skin.innerBorder}`, `0 0 0 ${vw(3.5)} ${skin.outerBorder}`]
+  if (skin.outerGlow) shadows.push(`0 0 0 ${vw(5.5)} ${skin.outerGlow}`)
+  if (skin.shadow) shadows.push(`${vw(5)} ${vw(7)} 0 ${vw(4)} ${skin.shadow}`)
+  plate.classList.add('skinned')
+  Object.assign(plate.style, {
+    height: vw(skin.height ?? 68),
+    borderRadius: [radiusLeft, radiusRight, radiusRight, radiusLeft].map(vw).join(' '),
+    padding: `0 ${vw(padRight)} 0 ${vw(padLeft)}`,
+    background: `linear-gradient(180deg, ${skin.bgTop} 0%, ${skin.bgBottom} 100%)`,
+    boxShadow: shadows.join(', ')
+  })
+  const image = emblem && icons?.get('brand.emblem')
+  if (image) {
+    image.className = 'brand-emblem'
+    Object.assign(image.style, { width: vw(emblem.size), height: vw(emblem.size),
+      left: vw(emblem.left), top: vw(emblem.top) })
+    plate.append(image)
+  }
+  function part(role, content, color = skin.primaryColor) {
+    const node = element(plate, 'span')
+    node.className = 'brand-' + role
+    node.textContent = content
+    node.style.color = color
+    return node
+  }
+  const [primary, ...rest] = text.split(/\s*·\s*/).filter(Boolean)
+  const pill = rest.length > 1 || (rest.length === 1 && /^[A-Za-z0-9#.-]{1,6}$/.test(rest[0])) ? rest.pop() : null
+  part('primary', primary)
+  if (rest.length) {
+    part('sep', '').style.backgroundColor = skin.separatorColor ?? skin.innerBorder
+    part('secondary', rest.join(' · '), skin.secondaryColor ?? skin.primaryColor)
+  }
+  if (pill) {
+    Object.assign(part('pill', pill, skin.pillColor ?? skin.primaryColor).style, {
+      border: `${vw(2)} solid ${skin.pillBorder ?? skin.innerBorder}`, background: skin.pillBg ?? 'transparent'
+    })
+  }
+  return image
 }
 
 function portraitIcon(parent, portrait, speakers, icons) {
@@ -98,38 +299,83 @@ function avatar(parent) {
   ], '0 0 112 112')
 }
 
-function drawCaption(root, plan, state, speakers, texts, icons, paper) {
+function pauseLine(plan, n, id, side) {
+  const turn = plan.speakerPlates.find(event => event.on <= n && n < event.off)
+  let ref
+  for (const line of plan.captions) {
+    if (line.span[0] >= turn.off) break
+    if (line.span[0] < turn.on || line.speakerId !== id || (line.side ?? plan.speakers[id]) !== side) continue
+    if (line.span[0] > n) return ref ?? line
+    ref = line
+  }
+  return ref
+}
+
+function dressPlate(plate, side, speaker, frame, image) {
+  const { plateText, ornament } = speaker.captionSkin
+  plate.classList.add('skinned')
+  plate.style.borderImageSource = frame
+  plate.style.color = plateText
+  if (ornament) {
+    const right = side === 'right'
+    plate.style.paddingLeft = vw(right ? ornament.padFar : ornament.padNear)
+    plate.style.paddingRight = vw(right ? ornament.padNear : ornament.padFar)
+    image.className = 'ornament'
+    Object.assign(image.style, { width: vw(ornament.width), height: vw(ornament.height), top: vw(ornament.top),
+      [right ? 'left' : 'right']: '', [side]: vw(ornament.edgeOffset),
+      transform: right && ornament.mirrorRight !== false ? 'scaleX(-1)' : '' })
+    plate.append(image)
+  }
+  const name = element(plate, 'span')
+  name.className = 'name'
+  name.textContent = speaker.displayName ?? speaker.name
+}
+
+function drawCaption(root, plan, state, speakers, texts, icons, paper, frames) {
   const { caption, captionContext, speakerPlate } = state
   const id = plan.speakerPlates ? speakerPlate?.speakerId :
     !captionContext.hideSpeakerPlate && caption?.speakerId
   root.replaceChildren()
-  root.className = captionContext.speakerSide ?? (id ? plan.speakers[id] : '')
+  const side = captionContext.speakerSide
+  root.className = side ?? ''
   if (!caption && !id) return
+  const skin = speakers[caption?.speakerId ?? id].captionSkin
   const strip = paper ? element(root, 'div') : root
   if (paper) strip.className = 'strip'
+  let plate
   if (id) {
-    const plate = element(strip, 'span')
+    plate = element(strip, 'span')
     plate.className = 'plate'
     const speaker = speakers[id]
     if (paper) {
-      const progress = speakerPlate?.progress ?? 1
-      const remaining = 1 - progress
-      Object.assign(plate.style, { opacity: speakerPlate?.opacity ?? 1,
-        transform: `translateY(${14 * remaining * plan.width / 1920}px) scale(${1 - .1 * remaining})`,
-        backgroundColor: speaker.background ?? '', borderColor: speaker.accent ?? '' })
-      const icon = icons?.get(id + '.iconUri')
-      if (icon) plate.append(icon)
-      else avatar(element(plate, 'i'))
+      const remaining = 1 - (speakerPlate?.progress ?? 1)
+      plate.style.opacity = speakerPlate?.opacity ?? 1
+      const shift = skin ? vw(14 * remaining) : `${14 * remaining * plan.width / 1920}px`
+      plate.style.transform = `translateY(${shift}) scale(${1 - .1 * remaining})`
+      if (skin) dressPlate(plate, side, speaker, frames.get(id), icons.get(id + '.ornament'))
+      else {
+        plate.style.backgroundColor = speaker.background ?? ''
+        plate.style.borderColor = speaker.accent ?? ''
+        const icon = icons?.get(id + '.iconUri')
+        if (icon) plate.append(icon)
+        else avatar(element(plate, 'i'))
+      }
     }
-    plate.append(speaker.displayName ?? speaker.name)
+    if (!skin) plate.append(speaker.displayName ?? speaker.name)
   }
-  // Use the preceding screen for the side anchor even on a cold seek into a pause.
-  const ref = caption ?? plan.captions.findLast(line => line.span[1] <= state.n && line.speakerId === id)
-  if (!ref) return
+  const ref = caption ?? pauseLine(plan, state.n, id, side)
   const line = element(strip, 'span', caption ? 'line' : undefined)
   if (paper) {
     line.className = 'paper-line'
     line.style.display = 'block'
+  }
+  if (skin) {
+    line.classList.add('skinned')
+    line.style.background = skin.stripBg
+    line.style.color = skin.textRead
+    const inner = skin.stripInner ? `inset 0 0 0 ${vw(2)} ${skin.stripInner},` : ''
+    line.style.boxShadow = `${inner}0 0 0 ${vw(5.5)} ${skin.stripBorder},
+      ${vw(9)} ${vw(10)} 0 ${vw(5.5)} ${skin.stripShadow ?? '#00000059'}`
   }
   if (!caption) {
     line.style.visibility = 'hidden'
@@ -139,10 +385,19 @@ function drawCaption(root, plan, state, speakers, texts, icons, paper) {
     for (const run of ref.runs) {
       const glyph = element(line, 'span')
       glyph.textContent = run.text
-      glyph.style.color = run.highlighted ? '#2a1a10' : '#6b5a48'
+      glyph.style.color = run.highlighted ? skin?.textRead ?? '#2a1a10' : skin?.textUnread ?? '#6b5a48'
     }
   } else line.textContent = texts[ref.text]
   if (ref.runs && line.offsetWidth > root.clientWidth) throw Error(`caption overflow at ${state.n}`)
+  if (plate && skin) {
+    const art = skin.ornament
+    let inset = 16
+    if (art) {
+      const margin = (innerWidth - strip.getBoundingClientRect().width) * 960 / innerWidth
+      inset = Math.max(inset, Math.ceil(Math.max(art.overhang, -art.edgeOffset) - margin))
+    }
+    plate.style[side] = vw(inset)
+  }
 }
 
 function stamp(layer, frame, index) {
@@ -172,31 +427,83 @@ export function stampWorld(gl, frame) {
   gl.clearColor(...color)
 }
 
+function applySafeZone(targets, zone) {
+  const vars = {
+    '--mv-safe-top': `${zone.top}%`,
+    '--mv-safe-right': `${zone.right}%`,
+    '--mv-safe-bottom': `${zone.bottom}%`,
+    '--mv-safe-left': `${zone.left}%`,
+    '--mv-safe-width': `${zone.width}%`,
+    '--mv-safe-height': `${zone.height}%`,
+    '--mv-subtitle-top': `${zone.subtitleTop}%`,
+    '--mv-subtitle-height': `${zone.subtitleHeight}%`,
+    '--mv-subtitle-inset': `${zone.subtitleInset}%`,
+    '--mv-brand-bottom': `${zone.brandBottom}%`,
+    '--mv-brand-right': `${zone.brandRight}%`,
+    '--mv-shell-left': `${zone.shellLeft}%`,
+    '--mv-shell-right': `${zone.shellRight}%`,
+    '--mv-shell-top': `${zone.shellTop}%`,
+    '--mv-shell-bottom': `${zone.shellBottom}%`
+  }
+  for (const target of targets) {
+    for (const [name, value] of Object.entries(vars)) target.style.setProperty(name, value)
+  }
+}
+
 export function layers(root, plan, resources, diagnostics, icons) {
   const paper = Boolean(icons || plan.speakerPlates)
-  element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke : '')
+  const hasOverlays = Boolean(plan.stage.overlays?.length)
+  element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke + filigree : '') +
+    (resources.brand?.skin ? bookmark : '') + (resources.hookSkin ? hookStyle : '') +
+    (hasOverlays ? assistOverlayStyle : '')
   const canvas = element(root, 'canvas')
   canvas.width = plan.width
   canvas.height = plan.height
   const page = element(root, 'section', 'page')
+  const pageSvg = element(page, 'div', 'page-svg')
+  pageSvg.hidden = true
+  const pageDiag = element(page, 'div', 'page-diag')
+  pageDiag.hidden = true
+  const assistOverlays = element(root, 'section', 'assist-overlays')
+  assistOverlays.hidden = true
   const portrait = element(root, 'aside', 'portrait')
+  const shellLayer = element(root, 'section', 'shell')
+  shellLayer.hidden = true
+  let lastSafeZoneKey = ''
   const { speakers = resources, texts = resources, brand } = resources
-  function bounds(node) {
-    const rect = node.getBoundingClientRect()
-    return [rect.left / innerWidth * 100, rect.top / innerHeight * 100,
-      rect.width / innerWidth * 100, rect.height / innerHeight * 100]
+  const frames = new Map()
+  for (const [id, speaker] of Object.entries(speakers)) {
+    if (speaker.captionSkin) frames.set(id, frameImage(speaker.captionSkin))
+  }
+  function bounds(node, art) {
+    let { left, top, width, height } = node.getBoundingClientRect()
+    if (art) {
+      const rect = art.getBoundingClientRect()
+      const right = Math.max(left + width, rect.right)
+      const bottom = Math.max(top + height, rect.bottom)
+      left = Math.min(left, rect.left)
+      top = Math.min(top, rect.top)
+      width = right - left
+      height = bottom - top
+    }
+    return [left / innerWidth * 100, top / innerHeight * 100, width / innerWidth * 100, height / innerHeight * 100]
   }
   let brandRect
   if (brand) {
     const plate = element(root, 'div')
     plate.className = 'brand'
-    if (brand.anchor) {
-      plate.style.left = brand.anchor[0]/19.2+'%'
-      plate.style.top = brand.anchor[1]/10.8+'%'
+    const anchor = brand.anchor ?? (brand.skin ? [72, 46] : null)
+    if (anchor) {
+      plate.style.left = anchor[0]/19.2+'%'
+      plate.style.top = anchor[1]/10.8+'%'
     }
-    for (const color of brand.dots) element(plate, 'i').style.backgroundColor = color
-    plate.append(brand.text)
-    brandRect = bounds(plate)
+    let emblem
+    if (brand.skin) emblem = dressBrand(plate, brand, icons)
+    else {
+      for (const color of brand.dots) element(plate, 'i').style.backgroundColor = color
+      plate.append(brand.text)
+    }
+    brandRect = bounds(plate, emblem)
     if (brandRect[0]<0 || brandRect[1]<0 || brandRect[1]+brandRect[3]>81 || brandRect[0] + brandRect[2] > 98) throw Error('brand overflow')
   }
   const labels = element(root, 'section', 'labels')
@@ -204,24 +511,55 @@ export function layers(root, plan, resources, diagnostics, icons) {
   if (resources.pages && Object.values(resources.pages).some(p=>p.type)) labels.style.willChange = 'transform'
   const caption = plan.captions.length ? element(root, 'div', 'caption') : null
   caption?.setAttribute('role', 'status')
-  function compose(state) {
+  function compose(state, { textured = Boolean(state.page?.texts && state.page?.channel !== 'dom'), domPage = false, domInstance = null, shellCards = [], beforeMeasure = null } = {}) {
     const { n, overlaySlot, primarySurface } = state
     const isPage = primarySurface.kind === 'Page'
-    const textured = Boolean(state.page?.texts)
-    canvas.hidden = isPage && !textured && !state.transition?.faces
-    page.hidden = !isPage || textured
-    page.replaceChildren()
-    if (isPage && !textured) {
-      svg(page, state.page.pagePrimitives, '0 0 1920 1080')
-      if (icons) page.querySelector('svg').setAttribute('preserveAspectRatio', 'none')
-      if (diagnostics) stamp(page, n, 1)
+    const safeZone = safeZoneFor(state, brandRect)
+    const safeKey = `${safeZone.top}|${safeZone.right}|${safeZone.bottom}|${safeZone.left}|${safeZone.shellLeft}|${safeZone.shellRight}`
+    if (safeKey !== lastSafeZoneKey) {
+      applySafeZone([root, page, assistOverlays], safeZone)
+      lastSafeZoneKey = safeKey
     }
+    if (isPage) assistOverlays.hidden = true
+    const showDom = isPage && domPage && !state.transition?.faces
+    const showLegacySvg = isPage && !textured && !domPage && !state.transition?.faces
+    canvas.hidden = isPage && !textured && !state.transition?.faces
+    page.hidden = !showDom && !showLegacySvg
+    pageSvg.hidden = !showLegacySvg
+    pageSvg.replaceChildren()
+    pageDiag.hidden = !(diagnostics && (showDom || showLegacySvg))
+    pageDiag.replaceChildren()
+    if (!showDom) {
+      for (const node of page.querySelectorAll(':scope > .mv-dom-page')) node.hidden = true
+    }
+    if (showLegacySvg) {
+      svg(pageSvg, state.page.pagePrimitives, '0 0 1920 1080')
+      if (icons) pageSvg.querySelector('svg').setAttribute('preserveAspectRatio', 'none')
+    }
+    if (diagnostics && (showDom || showLegacySvg)) stamp(pageDiag, n, 1)
     portrait.hidden = !overlaySlot
     portrait.replaceChildren()
     if (overlaySlot) portraitIcon(portrait, overlaySlot, speakers, icons)
+    if (shellCards.length) {
+      shellLayer.replaceChildren()
+      shellLayer.hidden = false
+      for (const card of shellCards) {
+        const node = card.img
+        node.className = 'shell-card'
+        node.dataset.side = card.side
+        node.dataset.speaker = card.speakerId
+        Object.assign(node.style, {
+          left: `${card.x}px`, top: `${card.y}px`, width: `${card.width}px`, height: `${card.height}px`
+        })
+        shellLayer.append(node)
+      }
+    } else if (!shellLayer.hidden || shellLayer.childElementCount) {
+      shellLayer.replaceChildren()
+      shellLayer.hidden = true
+    }
     labels.replaceChildren()
     if (textured && diagnostics) stamp(labels,n,1)
-    for (const label of textured ? [] : state.labels) {
+    for (const label of textured ? state.labels.filter(l => l.role === 'hook') : state.labels) {
       const node = element(labels, 'div')
       node.className = label.role
       if (label.top !== undefined) node.style.top = `${label.top}%`
@@ -229,55 +567,69 @@ export function layers(root, plan, resources, diagnostics, icons) {
     }
     if (diagnostics) stamp(labels, n, 2)
     if (caption) {
-      drawCaption(caption, plan, state, speakers, texts, icons, paper)
+      drawCaption(caption, plan, state, speakers, texts, icons, paper, frames)
       if (diagnostics) stamp(caption, n, 3)
     }
     const hook = labels.querySelector('.hook')
     const burst = state.beats?.find(b=>b.action==='hook-burst' || b.intent==='hook-burst')
-    if (hook && burst) {
+    let overflow = false
+    if (hook && resources.hookSkin) overflow = dressHook(hook, resources.hookSkin, burst, n)
+    else if (hook && burst) {
       const [start,end] = burst.span
       const kick = Math.sin(Math.PI*(n-start+.5)/(end-start))
       hook.style.transform = `rotate(${-2+3*kick}deg) translateY(${-9*kick}px)`
     }
+    beforeMeasure?.(safeZone)
     const blockers = [...labels.querySelectorAll('div:not(.hook)')].map(node => ({ id: node.className, rect: bounds(node) }))
     if (brandRect) blockers.push({ id: 'brand', rect: brandRect })
-    if (textured) {
-      const entries = [...state.page.texts]
-      for (const member of state.shell ?? []) {
-        blockers.push({id:member.side,rect:member.rect})
-        entries.push({source:speakers[member.speakerId].displayName,size:35,weight:700})
-      }
-      if (Object.keys(resources.fonts).length) {
-        // CDP verifies glyph coverage for the exact runs baked into the texture.
-        for (const {source,size,weight} of entries) {
-          const probe = element(labels,'span')
-          probe.className = 'type-proof'
-          probe.setAttribute('aria-hidden','true')
-          probe.style.fontSize = size+'px'
-          probe.style.fontWeight = weight
-          probe.textContent = source
-        }
-      }
-      const areas = [subtitleRect,...blockers.map(b=>b.rect)]
-      if (overlaySlot) areas.push(bounds(portrait))
-      const plate = caption?.querySelector('.plate')
-      if (plate) {
-        const area = bounds(plate)
-        if (state.shell && state.page.protectedRects.some(rect=>intersects(rect,area))) throw Error('page plate collision at '+n)
+    const proofEntries = textured ? [...state.page.texts] : []
+    for (const member of state.shell ?? []) {
+      blockers.push({ id: member.side, rect: member.rect })
+      proofEntries.push({ source: speakers[member.speakerId].displayName, size: 35, weight: 700 })
+    }
+    const areas = []
+    if (isPage && caption) {
+      for (const node of caption.querySelectorAll('.plate,.ornament')) {
+        const area = bounds(node)
+        if ((state.shell || node.matches('.skinned,.ornament')) &&
+            state.page.protectedRects.some(rect => intersects(rect, area))) throw Error('page plate collision at '+n)
         areas.push(area)
       }
-      for (const {bounds:rect,readIntent,role} of state.page.texts) {
-        if (readIntent!=='required') continue
-        if (areas.some(other=>intersects(rect,other))) throw Error('page text overlaps at '+n)
+    }
+    if (showDom && domInstance) {
+      const reservedAreas = [...(domInstance.inputs?.reserved ?? []), subtitleRect, ...blockers.map(b => b.rect)]
+      if (overlaySlot) reservedAreas.push(bounds(portrait))
+      domInstance.measureDom(state, { reserved: reservedAreas, captionAreas: areas, frame: n })
+      for (const { bounds: rect, readIntent, role } of state.page?.texts ?? []) {
+        if (readIntent === 'required') blockers.push({ id: role, rect })
+      }
+    }
+    if (proofEntries.length && Object.keys(resources.fonts).length) {
+      // CDP verifies glyph coverage for rasterized page text and top-level shell nameplates.
+      for (const { source, size, weight } of proofEntries) {
+        const probe = element(labels, 'span')
+        probe.className = 'type-proof'
+        probe.setAttribute('aria-hidden', 'true')
+        probe.style.fontSize = size + 'px'
+        probe.style.fontWeight = weight
+        probe.textContent = source
+      }
+    }
+    if (isPage && !showDom && state.page?.texts?.length) {
+      areas.push(subtitleRect, ...blockers.map(b => b.rect))
+      if (overlaySlot) areas.push(bounds(portrait))
+      for (const { bounds: rect, readIntent, role } of state.page.texts) {
+        if (readIntent !== 'required') continue
+        if (areas.some(other => intersects(rect, other))) throw Error('page text overlaps at ' + n)
         areas.push(rect)
-        blockers.push({id:role,rect})
+        blockers.push({ id: role, rect })
       }
     }
     if (overlaySlot) blockers.push({id:'portrait',rect:bounds(portrait)})
     root.getBoundingClientRect()
     return { hook: hook && hook.checkVisibility() && bounds(hook),
-      overflow: hook && (hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),
-      blockers, obstacles: blockers.map(b => b.rect) }
+      overflow: hook && (overflow || hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),
+      blockers, obstacles: blockers.map(b => b.rect), safeZone }
   }
-  return { canvas, compose, brandRect }
+  return { canvas, page, assistOverlays, compose, brandRect }
 }

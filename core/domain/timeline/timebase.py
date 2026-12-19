@@ -80,7 +80,7 @@ def alignment_detail(source, path, cue, lines):
             source.fail(at + ".end", "outside cue")
     if cursor == cue["start"]:
         source.fail(path + ".chars", "no aligned characters")
-    if cue["text"] in lines and "".join(text) != lines[cue["text"]]:
+    if cue.get("text") in lines and "".join(text) != lines[cue["text"]]:
         source.fail(path + ".chars", "alignment text mismatch")
     words = {}
     previous = 0
@@ -96,6 +96,80 @@ def alignment_detail(source, path, cue, lines):
         timed = [x for x in chars[pair[0]:pair[1]] if x["aligned"]]
         words[key] = dict(start=timed[0]["start"], end=timed[-1]["end"]) if timed else None
     return words
+
+
+def parse_timeref(ref, cues, words, rate, fps, cache=None):
+    if not isinstance(ref, str) or len(ref) > 224:
+        raise ValueError("expected integer frame or quoted TimeRef")
+    match = REFERENCE.fullmatch(ref)
+    if not match:
+        raise ValueError("word alignment requires @word:cue.word.start or end" if ref.startswith("@word:")
+                         else "invalid TimeRef")
+    cue, group, word, side, op, frames, seconds = match.groups()
+    name = cue or group
+    if name not in cues:
+        raise ValueError(f"unknown cue {name}")
+    timing = cues[name][0]
+    if word:
+        if not words.get(name):
+            raise ValueError(f"word alignment required for {name}")
+        if word not in words[name]:
+            raise ValueError(f"unknown word {name}.{word}")
+        timing = words[name][word]
+        if not timing:
+            raise ValueError(f"word {name}.{word} has no aligned time")
+        name += "." + word
+    sign = -1 if op == "-" else 1
+    sample = timing[side]
+    if not rate:
+        raise ValueError("alignment sampleRate required for TimeRef")
+    value = (Fraction(sample, rate) + sign * Fraction(seconds or 0)) * fps + sign * int(frames or 0)
+    if cache is None:
+        number = ceil(value)
+    else:
+        if value not in cache:
+            cache[value] = ceil(value)
+        number = cache[value]
+    return value, number, f"{name}.{side}"
+
+
+def index_alignment(table):
+    from .source import Source
+    source = Source(table, "alignment.json")
+    cues, words = {}, {}
+    lines = table.get("lines", {})
+    for i, cue in enumerate(table.get("cues", ())):
+        name = cue.get("id")
+        if not isinstance(name, str):
+            continue
+        path = f"$.cues[{i}]"
+        words[name] = alignment_detail(source, path, cue, lines) if "chars" in cue else {}
+        cues[name] = (cue, path)
+    return cues, words
+
+
+def resolve_span(pair, path, *, frames, cues, words, rate, fps, valid, cache=None, report=None):
+    valid(isinstance(pair, list) and len(pair) == 2, path)
+    end_limit = Fraction(frames)
+    result = []
+    for i, ref in enumerate(pair):
+        right = bool(i)
+        epath = f"{path}[{i}]"
+        if type(ref) is int:
+            valid(0 <= ref <= (frames if right else frames - 1), epath)
+            number = ref
+        else:
+            try:
+                value, number, dep = parse_timeref(ref, cues, words, rate, fps, cache)
+            except ValueError:
+                valid(False, epath)
+            valid(0 <= value <= end_limit and (right or number < frames) and 0 <= number <= LIMIT, epath)
+            if report is not None:
+                report["positions"][epath] = number
+                report["dependencies"].setdefault(dep, []).append(epath)
+        result.append(number)
+    valid(result[0] < result[1], path + "[1]")
+    return result
 
 
 class Clock:
@@ -156,33 +230,12 @@ class Clock:
         if type(ref) is int:
             integer(self.show, path, ref)
             return Fraction(ref), ref
-        if not isinstance(ref, str) or len(ref) > 224:
-            self.show.fail(path, "expected integer frame or quoted TimeRef")
-        match = REFERENCE.fullmatch(ref)
-        if not match:
-            self.show.fail(path, "word alignment requires @word:cue.word.start or end" if ref.startswith("@word:")
-                           else "invalid TimeRef")
-        cue, group, word, side, op, frames, seconds = match.groups()
-        name = cue or group
-        if name not in self.cues:
-            self.show.fail(path, f"unknown cue {name}")
-        timing = self.cues[name][0]
-        if word:
-            if not self.words[name]:
-                self.show.fail(path, f"word alignment required for {name}")
-            if word not in self.words[name]:
-                self.show.fail(path, f"unknown word {name}.{word}")
-            timing = self.words[name][word]
-            if not timing:
-                self.show.fail(path, f"word {name}.{word} has no aligned time")
-            name += "." + word
-        self.dependencies.setdefault(f"{name}.{side}", []).append(path)
-        sign = -1 if op == "-" else 1
-        sample = timing[side]
-        value = (Fraction(sample, self.rate) + sign * Fraction(seconds or 0)) * self.fps + sign * int(frames or 0)
-        if value not in self.cache:
-            self.cache[value] = ceil(value)
-        return value, self.cache[value]
+        try:
+            value, number, dep = parse_timeref(ref, self.cues, self.words, self.rate, self.fps, self.cache)
+        except ValueError as error:
+            self.show.fail(path, str(error))
+        self.dependencies.setdefault(dep, []).append(path)
+        return value, number
 
     def frame(self, ref, path, *, right=False, local=False):
         value, number = self.resolve(ref, path)

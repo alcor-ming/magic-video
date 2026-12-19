@@ -35,7 +35,7 @@ async function review({ code, plan, frames, check, bundle, mode = 'final' }) {
         await evaluate(`(async () => { for (let n = ${first}; n < ${Math.min(first+90,checkedFrames)}; n++) {
           const {sync} = await bridge.seek(n)
           bridge.confirm(sync)
-        } })()`)
+        } })()`, 60000)
       }
     }
     const images = []

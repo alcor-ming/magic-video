@@ -34,6 +34,34 @@ def text(line):
 
 
 class Karaoke(unittest.TestCase):
+    def test_turns_follow_effective_side(self):
+        rows = [cue(name, i*1000, name, 900) for i, name in enumerate("abcd")]
+        visible = ["a", "{cue: b, side: right}", "{cue: c, side: right}", "d"]
+        for detailed in (True, False):
+            if not detailed:
+                for row in rows:
+                    del row["chars"]
+            plan, _ = compile_lines(*rows, visible=visible)
+            self.assertEqual([line["side"] for line in plan["captions"]], ["left", "right", "right", "left"])
+            self.assertEqual([(p["on"], p["side"]) for p in plan["speakerPlates"]],
+                             [(0, "left"), (30, "right"), (90, "left")])
+            plain, _ = compile_lines(*rows)
+            self.assertTrue(all("side" not in line for line in plain["captions"]))
+            self.assertEqual("speakerPlates" in plain, detailed)
+        a, b = cue("a", 0, "A", 300), cue("b", 300, "B", 500)
+        merged, _ = compile_lines(a, b, visible=["a", "{cue: b, side: left}"])
+        self.assertEqual(merged["captions"][0]["anchorIds"], ("a", "b"))
+        with self.assertRaisesRegex(CompileError, "CAPTION_TIMING_CONFLICT anchor=a "):
+            compile_lines(a, b, visible=visible[:2])
+
+    def test_override_fields(self):
+        for item, key in [("{cue: a}", "side"), ("{side: left}", "cue"),
+                          ("{cue: a, side: center}", "side"), ("{cue: a, side: right, extra: 1}", "extra"),
+                          ("{cue: absent, side: left}", "cue")]:
+            with self.subTest(item=item), self.assertRaises(CompileError) as caught:
+                compile_lines(cue("a", 0, "A"), visible=[item])
+            self.assertEqual(caught.exception.path, "$.captions[0]." + key)
+
     def test_word_offsets_and_dependencies(self):
         row = cue("intro", 201, "，甲乙。", 300)
         row["words"] = [dict(id="w", range=[0, 4])]

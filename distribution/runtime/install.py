@@ -18,7 +18,7 @@ from distribution.assembly.combine import API
 from distribution.launcher import load
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGES = ("three", "esbuild", "@esbuild/darwin-arm64", "@esbuild/win32-x64")
+PACKAGES = ("three", "gsap", "esbuild", "@esbuild/darwin-arm64", "@esbuild/win32-x64")
 SAMPLE = dict(audioId="lantern-48k", show="asset://public/sample/show",
               alignment="asset://public/sample/alignment")
 BUILD = """

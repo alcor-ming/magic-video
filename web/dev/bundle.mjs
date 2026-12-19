@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, parse, resolve, sep } from 'node:path'
 import { web, withModules } from '../../distribution/runtime/recipe.mjs'
-import { verifyGraph } from '../build/bundle.mjs'
+import { threeFiles, threeEdge, verifyGraph } from '../build/bundle.mjs'
 
 const root = dirname(web)
 const entry = join(web, 'host/entry.mjs')
@@ -26,10 +26,7 @@ export function bundle() {
   return withModules(async modules => {
     const esbuild = createRequire(import.meta.url)(join(modules, 'esbuild'))
     const three = join(modules, 'three')
-    const main = join(three, 'build/three.module.js')
-    const core = join(three, 'build/three.core.js')
-    const addon = join(three, 'examples/jsm/geometries/RoundedBoxGeometry.js')
-    const locked = new Set([main, core, addon])
+    const locked = new Set(threeFiles.map(file=>join(three,file)))
 
     function checked(path, runtime = false) {
       if (runtime) {
@@ -47,9 +44,8 @@ export function bundle() {
     const plugin = { name: 'draft-isolation', setup(build) {
       build.onResolve({ filter: /.*/ }, ({ path, importer, kind }) => {
         if (kind === 'entry-point') return checked(entry)
-        if (path === 'three' && [entry, addon].includes(importer)) return checked(main, true)
-        if (path === 'three/addons/geometries/RoundedBoxGeometry.js' && importer === entry) return checked(addon, true)
-        if (importer === main && path === './three.core.js') return checked(core, true)
+        const allowed = threeEdge(three,importer,path)
+        if (allowed) return checked(allowed,true)
         if (locked.has(importer) || !/^\.\.?\//.test(path) || /[?#\\]|(^|\/)(three|node_modules)(\/|$)/i.test(path)) {
           throw Error(`undeclared import ${path}`)
         }
