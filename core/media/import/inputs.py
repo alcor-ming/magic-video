@@ -457,7 +457,28 @@ def hinged_board(item, path):
     shape(textures, path+".textures", "", "lidBack screenBezel keyboardBase")
     for key, uri in textures.items():
         valid(named(uri) and URI.fullmatch(uri), path+".textures."+key)
-    surfaces = item["surfaces"]
+    board_surfaces(item["surfaces"], path)
+
+
+def flat_screen(item, path):
+    shape(item, path, "type size surfaces", "uri restYawDeg receiver flipX")
+    vector(item["size"], 2, path+".size")
+    valid(min(item["size"]) > 0, path+".size")
+    yaw = item.get("restYawDeg", 0)
+    valid(number(yaw) and -180 <= yaw <= 180, path+".restYawDeg")
+    valid(type(item.get("flipX", False)) is bool, path+".flipX")
+    if "uri" in item:
+        valid(named(item["uri"]) and URI.fullmatch(item["uri"]), path+".uri")
+    if "receiver" in item:
+        handle(item["receiver"], path+".receiver")
+    board_surfaces(item["surfaces"], path)
+    for name, rect in item["surfaces"].items():
+        w, h = rect["size"]
+        bottom = rect["center"][1] - (w*abs(rect["right"][1])+h*abs(rect["up"][1]))/2
+        valid(bottom >= -1e-9, path+".surfaces."+name+".center")
+
+
+def board_surfaces(surfaces, path):
     valid(isinstance(surfaces, dict) and surfaces, path+".surfaces")
     for name, rect in surfaces.items():
         at = path+".surfaces."+name
@@ -476,6 +497,9 @@ def validate_teaching_assets(spec, catalog):
     for name, prop in spec.get("props", {}).items():
         if prop.get("type") == "glb":
             valid(catalog.assets[prop["uri"]].kind in ("glb", "model/gltf-binary"), "$.props."+name+".uri")
+        elif prop.get("type") == "flat-screen" and "uri" in prop:
+            require(catalog.assets[prop["uri"]].kind in ("png", "image/png", "image"),
+                    "kind-mismatch", "$.props."+name+".uri")
     for name, page in spec.get("pages", {}).items():
         if page["type"] != "evidence-inset":
             continue
@@ -548,6 +572,8 @@ def resources(value):
                     handle(item["receiver"], path+".receiver")
             elif section == "props" and item.get("type") == "hinged-board":
                 hinged_board(item, path)
+            elif section == "props" and item.get("type") == "flat-screen":
+                flat_screen(item, path)
             elif section in ("actors", "props"):
                 if "speakerId" in item:
                     handle(item["speakerId"], path + ".speakerId")

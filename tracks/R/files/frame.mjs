@@ -118,17 +118,32 @@ function hinge(spec, root, motion) {
   // Three reverses front-face winding for negative determinants. Restore page handedness once here.
   if (spec.flipX) for (let i=0;i<3;i++) base[i]*=-1
   const lid = matrix(spec.hinge,0,(90-open)*radians,base)
+  return {base,lid,yaw,open,surfaces:boardSurfaces(spec,lid)}
+}
+
+function flatBoard(spec, root, motion) {
+  const delta = motion?.path.mode==='pivot' ? motion.path.baseDeltaDeg ?? 0 : 0
+  const yaw = (spec.restYawDeg ?? 0)+delta*S((motion?.progress ?? 0)*1.5)
+  const at = root.slice(12,15)
+  if (spec.receiverY !== undefined) at[1] = spec.receiverY
+  const heading = Math.atan2(root[8],root[10])
+  const base = matrix(at,heading+yaw*radians)
+  if (spec.flipX) for (let i=0;i<3;i++) base[i]*=-1
+  return {base,yaw,surfaces:boardSurfaces(spec,base)}
+}
+
+function boardSurfaces(spec, plane) {
   const surfaces = {}
   for (const [name,{center,right,up,size}] of Object.entries(spec.surfaces)) {
-    const R=transform(lid,right,0), U=transform(lid,up,0)
+    const R=transform(plane,right,0), U=transform(plane,up,0)
     if (spec.flipX) for (let i=0;i<3;i++) R[i]*=-1
     const N=R.map((_,i)=>R[(i+1)%3]*U[(i+2)%3]-R[(i+2)%3]*U[(i+1)%3])
-    const C=transform(lid,center)
+    const C=transform(plane,center)
     const corners=[[-1,1],[1,1],[1,-1],[-1,-1]].map(([x,y])=>
       C.map((v,i)=>v+(x*size[0]*R[i]+y*size[1]*U[i])/2))
     surfaces[name]={C,R,U,N,corners,size}
   }
-  return {base,lid,yaw,open,surfaces}
+  return surfaces
 }
 
 export function faceAt(actor,n,mouth,index) {
@@ -215,13 +230,14 @@ function pose(stage, n, frame, fps, transition) {
     const pivot = parent && [...parent.slice(0,12),...anchors[node.parent],1]
     const yaw = (stage.rotations?.[node.id] ?? 0)*radians + (motion?.flipY ?? 0)
     const local = matrix(at,yaw,motion?.popUp,pivot)
-    positions[node.id] = local.slice(12,15)
     const spec = stage.boards?.[node.id]
     if (spec) {
       const drives = transition?.carrier?.split('.')[0]===node.id
-      boards[node.id] = hinge(spec,local,drives ? transition : null)
+      const board = spec.type==='flat-screen' ? flatBoard : hinge
+      boards[node.id] = board(spec,local,drives ? transition : null)
     }
     matrices[node.id] = boards[node.id]?.base ?? local
+    positions[node.id] = (spec?.type==='flat-screen' ? matrices[node.id] : local).slice(12,15)
     for (const [name, offset] of Object.entries(node.pivots)) {
       const channel = `${node.id}.${name}`
       const delta = actions[channel]

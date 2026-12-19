@@ -337,6 +337,18 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
             media.hinged_board(art, "$.props."+node["asset"])
             valid(config, "$.stage.set")
             boards[node["id"]] = {k: v for k, v in art.items() if k not in ("textures", "receiver")}
+        elif art.get("type") == "flat-screen":
+            at = "$.props."+node["asset"]
+            media.flat_screen(art, at)
+            valid(config.get("type") == "paper-stage", "$.stage.set")
+            board = {k: v for k, v in art.items() if k not in ("uri", "receiver")}
+            board.setdefault("restYawDeg", 0)
+            board.setdefault("flipX", False)
+            if "receiver" in art:
+                receiver = next((r for r in config["receivers"] if r["id"] == art["receiver"]), None)
+                valid(receiver, at+".receiver")
+                board["receiverY"] = receiver["center"][1]
+            boards[node["id"]] = board
     for i, edit in enumerate(plan["edit"]):
         via = edit.get("via", {})
         if via.get("kind") == "portal":
@@ -346,6 +358,13 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
             valid(rect, at)
             w, h = rect["size"]
             valid(abs(w/h-plan["width"]/plan["height"]) < 1e-6, at+".aspect")
+            if boards[name]["type"] == "flat-screen":
+                path = via.get("motion", via["path"])
+                here = f"$.edit[{i}].via.path"
+                valid("openDeg" not in path, here+".openDeg")
+                if path["mode"] == "approach":
+                    for key in ("yawDeg", "baseDeltaDeg"):
+                        valid(path.get(key, 0) == 0, here+"."+key)
     if boards or rotations:
         stage = dict(stage)
         if rotations:

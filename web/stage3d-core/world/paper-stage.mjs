@@ -1,5 +1,6 @@
 import { miniature } from './miniature.mjs'
 import { hingedBoard } from './hinged-board.mjs'
+import { flatScreen, flatScreenView } from './flat-screen.mjs'
 import { spatialView, clipBounds } from '../camera/space-rig.mjs'
 import { sweep } from '../inspect/sweep.mjs'
 import { maskPlane } from '../compile/mask.mjs'
@@ -69,9 +70,17 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       const actor=plan.assets[node.asset].kind==='actor'
       const spec=(actor ? resources.actors : resources.props)[node.asset]
       const model=['paper-model','glb'].includes(spec.type)
-      const paint=(color,map)=>paints.ink(color,map ? (model ? 'ART MODEL' : 'ART') : '',map,binding())
+      const paint=(color,map)=>{
+        const bind = binding()
+        if (map && spec.type==='flat-screen') {
+          bind.uniforms.opacity = {value:1}
+          return paints.ink(color,'ART FRINGE LAYER',map,bind)
+        }
+        return paints.ink(color,map ? (model ? 'ART MODEL' : 'ART') : '',map,bind)
+      }
       const f=own(model ? miniature(THREE,node.id,spec,context.models,paint) :
         spec.type==='hinged-board' ? hingedBoard(THREE,node.id,spec,uri=>prepared.images[uri],paint) :
+        spec.type==='flat-screen' ? flatScreen(THREE,node.id,spec,prepared.images[spec.uri],paint) :
         figure(THREE,node,spec,plan,prepared,paints,maps,binding(actor ? node.id : null),stats))
       figures.set(node.id,f)
       scene.add(...f.groups)
@@ -187,7 +196,7 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       camera.near=state.transition ? .005 : .1
       camera.far=state.transition ? 1e6 : 36
       const base=paperCamera(THREE,camera,plan,state,figures)
-      const view=spatialView(base,state,plan)
+      const view=flatScreenView(base,state,plan.stage.boards) ?? spatialView(base,state,plan)
       if (view!==base) {
         view.focus=frameCamera(camera,{camera:view},view.aim)
         state.camera=view

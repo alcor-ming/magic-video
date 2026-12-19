@@ -190,6 +190,18 @@ JS
 | composition unreadable | 按帧号、对象对和区域调整镜头或遮挡物，眼区禁止豁免 |
 | bad paper key/version | 重新从同一闭包准备，拒绝跨修订混用 |
 
+### 让镜头直线进入桌面屏幕
+
+在 paper-stage 的 Show 中创建 kind=prop 的桌面节点，在 ShowResources.props 按
+[flat-screen 契约](../contracts/show/README.md#独立道具和转场) 定义外框尺寸和 screen 的米制矩形。
+外框 PNG 通过 `magic import --kind media` 导入，在道具的 uri 引用。画透明开口时，为屏面四缘留一点余量，
+以便在外框略微靠前的情况下完整露出屏幕。将 receiver 填为桌面接影面的 ID，节点 at 设置水平位置。
+
+把镜头的 aim 对准屏面中心，静止 A 面机位放在同一条屏面法线上，使开始推屏前后的镜头连续。
+B 段的 via 选 kind=portal、carrier=节点ID.screen、path.mode=approach。A 段返回时用相同 carrier，
+path.mode=reverse。可用 stage.clock=holdOnPage 固定两侧运镜及 B 段期间的桌面与机位，保留全局语音和字幕。
+确保 screen 的宽高比等于成片画幅。审片时检查入屏最后一帧和出屏第一帧的 screen.locked 为 true。
+
 ## 制作连续演示段
 
 先按[演出契约](../contracts/show/README.md)声明 page 资产、帧数及 B 段。每次剪入同一个资源都给新实例 ID。

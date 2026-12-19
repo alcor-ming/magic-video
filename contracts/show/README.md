@@ -164,6 +164,23 @@ receiver 指向纸舞台接收面。textures 可选 lidBack、screenBezel、keyb
 }
 ```
 
+在 paper-stage 上可用 flat-screen。道具原点在底边中心，+Y 向上，+Z 朝观众。
+size 为外框宽、高，surfaces 至少含一个局部矩形，沿用上面的正交归一基和 top-left UV 原点。
+屏面下缘须在底边或其上方。restYawDeg 可选，默认为 0，允许 −180 至 180。flipX 默认为 false，
+反射道具和外框图案，页面阅读方向保持正向。receiver 可选，填接影面的 ID 后，求值将底边中心的
+世界 Y 对齐该面的 center[1]。省略 receiver 时使用节点的世界位置。道具始终直立，并继承节点的水平方向。
+可选 uri 指向留出透明屏区的 PNG，按 size 铺满外框。省略 uri 时用纯色纸片托住屏面。
+透明屏区须覆盖载体矩形的投影，交棒时整屏须无遮挡。
+
+```json
+{
+  "type":"flat-screen", "size":[0.936,0.56], "uri":"asset://work/screen-frame",
+  "receiver":"deskSurface",
+  "surfaces":{"screen":{"center":[0,0.28,0],"right":[1,0,0],"up":[0,1,0],
+    "size":[0.864,0.486],"uvOrigin":"top-left"}}
+}
+```
+
 stage.clock 缺省 continuous。holdOnPage 将所有 B 段和相接的 A 侧 portal 窗口合并为 stage.hold，
 stage.prefix 从零累计暂停帧数。动作两端、发光、灯光与机位键写全局帧，编译时映射为舞台帧。
 允许跨暂停的动作，拒绝暂停内部端点或同轨映射撞键。道具精灵按舞台帧播放。
@@ -182,7 +199,10 @@ edit:
 慢转场不得早于 ceil(5p/2q)，窗口互斥。flat-to-depth 从进入 A 的首帧开始，
 holdFrames 至少 1，余下至少 2 帧，W 为起始水平视宽，fov 为水平角度，shift 为 NDC 竖移。
 disc 至少一面为 B，翻转期间使用出段末态与入段首态。portal 两侧必须分别是 A、B，
-A 侧至少两帧。pivot 旋转底座，approach 默认保持底座，reverse 复用同载体入场轨迹。
+A 侧至少两帧。hinged-board 的 pivot 旋转底座，approach 默认保持底座。
+flat-screen 的 approach 固定道具朝向，镜头沿载体法线直推，yawDeg 和 baseDeltaDeg 只允许显式填 0。
+flat-screen 的 pivot 可用 baseDeltaDeg 改变道具朝向，默认为 0。openDeg 仅用于 hinged-board。
+reverse 复用同载体的入场路径与缓动，沿反向退出。
 入屏 prerollFrames 不超过 sourceIn，返台 postrollFrames 不超过刚离开页面的剩余源长。
 Work 绑定检查载体及画幅比例，生成 stage.boards。校准页可用 type=calibration-grid 加可选 background。
 

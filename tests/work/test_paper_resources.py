@@ -1,8 +1,10 @@
 from importlib import import_module
+from types import SimpleNamespace
 import unittest
 from contracts.generation.canonical import ContractError
 
-resources = import_module("core.media.import.inputs").resources
+inputs = import_module("core.media.import.inputs")
+resources = inputs.resources
 
 
 class PaperResources(unittest.TestCase):
@@ -82,3 +84,32 @@ class PaperResources(unittest.TestCase):
                              states=[dict(uri=uri, span=["@cue:intro.start", "@cue:intro.end"])])
         with self.assertRaisesRegex(ContractError, r"states\[0\]\.span\[0\]"):
             resources(dict(schema="ShowResources/v1", actors=dict(host=layered_actor)))
+
+    def test_flat_screen_resource_and_frame_kind(self):
+        uri = "asset://work/bezel"
+        screen = dict(center=[0, .28, 0], right=[1, 0, 0], up=[0, 1, 0],
+                      size=[.864, .486], uvOrigin="top-left")
+        prop = dict(type="flat-screen", size=[.936, .56], surfaces=dict(screen=screen))
+
+        def spec(item):
+            return dict(schema="ShowResources/v1", props=dict(display=item))
+
+        self.assertEqual(resources(spec(prop)), {})
+        framed = spec(dict(prop, uri=uri, restYawDeg=180, flipX=True, receiver="deskSurface"))
+        self.assertEqual(resources(framed), {uri: "$.props.display.uri"})
+        for kind in ("png", "image/png", "image", "glb"):
+            catalog = SimpleNamespace(assets={uri: SimpleNamespace(kind=kind)})
+            if kind == "glb":
+                with self.assertRaisesRegex(ContractError, "kind-mismatch"):
+                    inputs.validate_teaching_assets(framed, catalog)
+            else:
+                inputs.validate_teaching_assets(framed, catalog)
+        for key, value in [("size", [0, 1]), ("size", [True, 1]), ("restYawDeg", -181),
+                           ("flipX", 1), ("receiver", "bad.id"), ("textures", {"frame": uri}), ("surfaces", {})]:
+            with self.subTest(key=key, value=value), self.assertRaises(ContractError):
+                resources(spec(dict(prop, **{key: value})))
+        for change in [dict(right=[2, 0, 0]), dict(up=[1, 0, 0]), dict(right=[-1, 0, 0]),
+                       dict(center=[0, .02, 0]), dict(uvOrigin="bottom-left")]:
+            item = dict(prop, surfaces=dict(screen=dict(screen, **change)))
+            with self.subTest(change=change), self.assertRaisesRegex(ContractError, "surfaces.screen"):
+                resources(spec(item))

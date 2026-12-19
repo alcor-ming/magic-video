@@ -201,6 +201,23 @@ class Resources(Journey):
         self.add("media", art, "--uri", WORK)
         self.assertIn(WORK, self.cli("plan")["formal"]["closure"])
 
+    def test_flat_screen_frame_in_work_and_stage_bundle_closure(self):
+        self.ready()
+        manifest = self.base / "resources.json"
+        surface = dict(center=[0, .28, 0], right=[1, 0, 0], up=[0, 1, 0],
+                       size=[.864, .486], uvOrigin="top-left")
+        prop = dict(type="flat-screen", size=[.936, .56], surfaces=dict(screen=surface), uri=WORK)
+        manifest.write_bytes(encode(dict(schema="ShowResources/v1", props=dict(display=prop))))
+        self.add("resources", manifest)
+        self.cli("plan", error="missing-asset")
+        art = self.base / "frame.png"
+        art.write_bytes(png())
+        self.add("media", art, "--uri", WORK)
+        self.assertIn(WORK, self.cli("plan")["formal"]["closure"])
+        gen = open_generation(self.gen)
+        bundle = stage_bundle(self.store, self.store.load()[2]["wide"], gen)
+        self.assertEqual(base64.b64decode(bundle["assets"][WORK]["base64"]), art.read_bytes())
+
     def test_overlay(self):
         path = self.gen / "generation.json"
         data = json.loads(path.read_bytes())

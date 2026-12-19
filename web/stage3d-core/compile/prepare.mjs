@@ -96,6 +96,10 @@ export async function preparePaper(THREE, plan, bundle, io = {}) {
       for (const [key,uri] of Object.entries(spec.textures ?? {})) register({uri},path+'.textures.'+key)
       return {node,spec,path}
     }
+    if (section === 'props' && spec?.type === 'flat-screen') {
+      if (spec.uri) register({uri:spec.uri},path)
+      return {node,spec,path}
+    }
     if (!spec?.feet) throw Error('missing paper '+path)
     register(spec,path)
     return { node, spec, path }

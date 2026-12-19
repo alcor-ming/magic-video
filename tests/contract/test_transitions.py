@@ -139,3 +139,24 @@ class Transitions(unittest.TestCase):
         device["surfaces"] = dict(other=rect)
         with self.assertRaisesRegex(ContractError, "carrier"):
             bind_paper(spec, plan, {})
+
+    def test_flat_carrier_reuses_approach_and_reverse_path(self):
+        data = show()
+        data["edit"][1]["via"]["path"] = dict(mode="approach", ease="quintic", prerollFrames=12)
+        plan = compile_data(data)
+        self.assertEqual(plan["edit"][3]["via"]["motion"], dict(mode="approach", ease="quintic"))
+        self.assertEqual(plan["edit"][3]["via"]["path"], dict(mode="reverse"))
+        rect = dict(size=[.864, .486], center=[0, .28, 0], right=[1, 0, 0], up=[0, 1, 0],
+                    uvOrigin="top-left")
+        prop = dict(type="flat-screen", size=[.936, .56], surfaces=dict(screen=rect))
+        spec = dict(props={"red-lantern": prop},
+                    stages={"window-theatre": dict(type="paper-stage", layers=[], receivers=[])})
+        for field, value in [("yawDeg", 12), ("baseDeltaDeg", -20), ("openDeg", 90)]:
+            bad = deepcopy(data)
+            bad["edit"][1]["via"]["path"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ContractError, r"via.path."+field):
+                bind_paper(spec, compile_data(bad), {})
+        for surface, change in [("other", {}), ("screen", dict(size=[.49, .49]))]:
+            prop["surfaces"] = {surface: dict(rect, **change)}
+            with self.subTest(surface=surface), self.assertRaisesRegex(ContractError, "carrier"):
+                bind_paper(spec, plan, {})
