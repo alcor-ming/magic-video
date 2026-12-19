@@ -102,3 +102,8 @@ source、localFrame、N、front、像素 Q、行主序 H、最大角点误差 er
 同尺寸、角点误差不超过 0.25 px 且全屏无遮挡才走全屏页的同一 texelFetch 分支。
 每个 seek 先串行写隔离目标，fence 后归还租约，全部 waitUntil 完成并再次确认请求有效时才呈现。
 可设置 B100_REVIEW 为外部目录运行 `node --test tests/host/space.test.mjs` 导出校准图与测量记录。
+
+### A 面空间辅讲与前景轻浮层状态
+
+- **屏面与道具状态**：当铰链板屏面配置了 `feeds` 或 `defaultContent` 时，`FrameState.boards[id].surfaces[name].content` 报告当前帧模式（`portal`、`feed`、`default` 或 `idle`）、`feedId`、`kind`、`localFrame` 与淡入系数 `fade`；未绑定屏面内容时省略该字段以保持向后兼容。道具 `.show` 与 `.highlight` 通道在 `FrameState.actions` 中求值为 `[0,1]` 标量并在 `paper.props[id]` 中反映可见性与高亮状态；乱序和冷跳 `hf-seek` 均保证 RGBA 零像素差。
+- **前景轻浮层与避让门禁**：A 面轻浮层挂载于唯一 `<main>` 内的 `<section id="assist-overlays">`（位于 `<canvas>` / `#page` 之上、`#portrait` / `#shell` / `.brand` / `#labels` / `#caption` 之下，B 面与 Portal 帧自动隐藏），共享 `--mv-safe-*` / `--mv-subtitle-*` / `--mv-brand-*` / `--mv-shell-*` 安全区 CSS 变量，且不新增第二 `<canvas>`。所有入退场、进度条、气泡错峰与指向线绘制均注册在宿主冻结的单一暂停 GSAP 时间线 `assist-overlays` 上，随 `hf-seek` 同步精确求值。每次 `motion.seek` 完成后实测轻浮层真实 DOM 边界框并送入 `checkComposition`：除记录在 `ProjectionReport.dom` 与 `ProjectionReport.overlays` 外，强制拦截视口越界/内容溢出、与字幕/品牌/双角壳/头像/标题/其他轻浮层的碰撞、与全员脸眼头区的遮挡以及 `pointer-callout` 尖端落入眼区。

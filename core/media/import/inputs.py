@@ -10,6 +10,11 @@ from contracts.assets.model import FONT_HEADERS, URI
 from contracts.generation.canonical import named, require, strict_json
 from contracts.show.pages import validate_page
 from contracts.work.model import digest
+from core.domain.timeline.overlays import (
+    validate_board_surface_content,
+    validate_media_item,
+    validate_stage_overlays,
+)
 from core.domain.timeline.source import Source
 from core.domain.timeline.timebase import ID, LIMIT, REFERENCE, alignment_detail
 from core.store.works.files import read
@@ -365,7 +370,7 @@ def paper_art(item, path, actor, state=False):
 
 
 def paper_stage(item, path):
-    shape(item, path, "type layers receivers", "background windowLight window speakerLight shots lamp beats nonFrontal")
+    shape(item, path, "type layers receivers", "background windowLight window speakerLight shots lamp beats nonFrontal overlays")
     mode = item.get("windowLight", "baked")
     valid(mode in ("baked", "projected"), path + ".windowLight")
     valid(("window" in item) == (mode == "projected"), path + ".window")
@@ -457,7 +462,7 @@ def hinged_board(item, path):
     shape(textures, path+".textures", "", "lidBack screenBezel keyboardBase")
     for key, uri in textures.items():
         valid(named(uri) and URI.fullmatch(uri), path+".textures."+key)
-    board_surfaces(item["surfaces"], path)
+    board_surfaces(item["surfaces"], path, allow_content=True)
 
 
 def flat_screen(item, path):
@@ -478,12 +483,12 @@ def flat_screen(item, path):
         valid(bottom >= -1e-9, path+".surfaces."+name+".center")
 
 
-def board_surfaces(surfaces, path):
+def board_surfaces(surfaces, path, *, allow_content=False):
     valid(isinstance(surfaces, dict) and surfaces, path+".surfaces")
     for name, rect in surfaces.items():
         at = path+".surfaces."+name
         handle(name, at)
-        shape(rect, at, "center right up size uvOrigin")
+        shape(rect, at, "center right up size uvOrigin", "defaultContent feeds" if allow_content else "")
         for key in ("center", "right", "up", "size"):
             vector(rect[key], 2 if key == "size" else 3, at+"."+key)
         valid(min(rect["size"]) > 0 and rect["uvOrigin"] == "top-left", at)
@@ -491,6 +496,8 @@ def board_surfaces(surfaces, path):
         for a, b, expected in ((right, right, 1), (up, up, 1), (right, up, 0)):
             valid(abs(sum(x*y for x, y in zip(a, b))-expected) < 1e-6, at+".basis")
         valid(right[0]*up[1]-right[1]*up[0] > 0, at+".normal")
+        if allow_content:
+            validate_board_surface_content(rect, at, valid=valid, shape=shape, handle=handle, color=color, span_fn=span)
 
 
 def validate_teaching_assets(spec, catalog):
@@ -500,6 +507,17 @@ def validate_teaching_assets(spec, catalog):
         elif prop.get("type") == "flat-screen" and "uri" in prop:
             require(catalog.assets[prop["uri"]].kind in ("png", "image/png", "image"),
                     "kind-mismatch", "$.props."+name+".uri")
+        elif prop.get("type") == "hinged-board":
+            for sname, rect in prop.get("surfaces", {}).items():
+                base = f"$.props.{name}.surfaces.{sname}"
+                if "defaultContent" in rect:
+                    validate_media_item(rect["defaultContent"], base + ".defaultContent", catalog, valid=valid)
+                for i, feed in enumerate(rect.get("feeds", ())):
+                    validate_media_item(feed, f"{base}.feeds[{i}]", catalog, valid=valid)
+    for sname, stage in spec.get("stages", {}).items():
+        for i, overlay in enumerate(stage.get("overlays", ())):
+            if overlay.get("kind") == "corner-evidence":
+                validate_media_item(overlay, f"$.stages.{sname}.overlays[{i}]", catalog, valid=valid)
     for name, page in spec.get("pages", {}).items():
         if page["type"] != "evidence-inset":
             continue
@@ -615,6 +633,8 @@ def resources(value):
                         valid(number(scale) and scale > 0, at + ".scale")
                 if item["type"] == "paper-stage":
                     paper_stage(item, path)
+                validate_stage_overlays(item, path, valid=valid, shape=shape, handle=handle, color=color,
+                                        vector=vector, number=number, span_fn=span, timeref=timeref)
             elif section == "pages" and item.get("type") == "calibration-grid":
                 shape(item, path, "type", "background")
             elif section == "pages":

@@ -1,4 +1,5 @@
 import { intersects, safeZoneFor, slots, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
+import { assistOverlayStyle } from './assist-overlays.mjs'
 
 const style = `
 *{box-sizing:border-box}
@@ -448,12 +449,16 @@ function applySafeZone(targets, zone) {
 
 export function layers(root, plan, resources, diagnostics, icons) {
   const paper = Boolean(icons || plan.speakerPlates)
+  const hasOverlays = Boolean(plan.stage.overlays?.length)
   element(document.head, 'style').textContent = style + (icons ? theatre : '') + (paper ? karaoke + filigree : '') +
-    (resources.brand?.skin ? bookmark : '') + (resources.hookSkin ? hookStyle : '')
+    (resources.brand?.skin ? bookmark : '') + (resources.hookSkin ? hookStyle : '') +
+    (hasOverlays ? assistOverlayStyle : '')
   const canvas = element(root, 'canvas')
   canvas.width = plan.width
   canvas.height = plan.height
   const page = element(root, 'section', 'page')
+  const assistOverlays = element(root, 'section', 'assist-overlays')
+  assistOverlays.hidden = true
   const portrait = element(root, 'aside', 'portrait')
   const shellLayer = element(root, 'section', 'shell')
   shellLayer.hidden = true
@@ -505,9 +510,10 @@ export function layers(root, plan, resources, diagnostics, icons) {
     const safeZone = safeZoneFor(state, brandRect)
     const safeKey = `${safeZone.top}|${safeZone.right}|${safeZone.bottom}|${safeZone.left}|${safeZone.shellLeft}|${safeZone.shellRight}`
     if (safeKey !== lastSafeZoneKey) {
-      applySafeZone([root, page], safeZone)
+      applySafeZone([root, page, assistOverlays], safeZone)
       lastSafeZoneKey = safeKey
     }
+    if (isPage) assistOverlays.hidden = true
     canvas.hidden = isPage && !textured && !state.transition?.faces
     page.hidden = !isPage || textured
     page.replaceChildren()
@@ -601,5 +607,5 @@ export function layers(root, plan, resources, diagnostics, icons) {
       overflow: hook && (overflow || hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),
       blockers, obstacles: blockers.map(b => b.rect), safeZone }
   }
-  return { canvas, compose, brandRect }
+  return { canvas, assistOverlays, compose, brandRect }
 }

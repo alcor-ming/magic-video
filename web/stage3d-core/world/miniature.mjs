@@ -58,13 +58,16 @@ export function modelLibrary(T,Loader) {
   }}
 }
 
-export function miniature(T,id,spec,models,paint) {
+export function miniature(T,id,spec,models,paint,options={}) {
   const group = new T.Group(), body = new T.Group(), owned = []
   const color = spec.color ?? '#e46743'
+  const glowUniform = { value: 0 }
+  const glowColor = { value: new T.Color('#ffd470') }
+  const extra = { propGlow: glowUniform, propGlowColor: glowColor }
   group.add(body)
   function part(geo,tint,x,y,z) {
     owned.push(geo)
-    const m = new T.Mesh(geo,paint(tint))
+    const m = new T.Mesh(geo,paint(tint,undefined,extra))
     m.position.set(x,y,z)
     body.add(m)
     return m
@@ -73,7 +76,7 @@ export function miniature(T,id,spec,models,paint) {
   if (spec.type==='glb') {
     const scene = models.clone(spec.uri)
     scene.traverse(m=>{
-      if (m.isMesh) m.material = paint(spec.color ?? m.material.color,m.material.map)
+      if (m.isMesh) m.material = paint(spec.color ?? m.material.color,m.material.map,extra)
     })
     body.add(scene)
   } else if (spec.shape==='section-box') {
@@ -110,7 +113,7 @@ export function miniature(T,id,spec,models,paint) {
   if (spec.type==='glb' || cover) {
     for (const edge of [-1,1]) anchors.push(new T.Vector3(0,0,edge*size.z*scale*.49))
   }
-  const f = {id,spec:{...spec,feet:anchors},pose:spec,sheet:{group,anchors},groups:[group],
+  const f = {id,spec:{...spec,feet:anchors},pose:spec,sheet:{group,anchors},groups:[group],visible:true,visibility:1,
     setSection(value) {
       if (cover) {
         cover.position.set(-.41+.41*Math.cos(value*2.2),.5,.435+.41*Math.sin(value*2.2))
@@ -118,10 +121,21 @@ export function miniature(T,id,spec,models,paint) {
       }
     },
     update(state) {
+      const hasShow = Object.hasOwn(state.actions, id+'.show')
+      const visibility = hasShow ? state.actions[id+'.show'] : 1
+      const visible = visibility > 0
+      f.visible = visible
+      f.visibility = visibility
+      group.visible = visible
+      const glow = options.isLampGlow ? 0 : (state.actions[id+'.glow'] ?? 0)
+      const highlight = state.actions[id+'.highlight'] ?? 0
+      glowUniform.value = Math.min(1, Math.max(glow, highlight))
+      f.body = []
+      if (!visible) return
       group.matrix.fromArray(state.matrices[id]).decompose(group.position,group.quaternion,group.scale)
+      if (visibility < 1) group.scale.multiplyScalar(.05 + .95 * visibility)
       group.updateMatrixWorld(true)
       const bounds = new T.Box3().setFromObject(group)
-      f.body = []
       for (const x of [bounds.min.x,bounds.max.x]) for (const y of [bounds.min.y,bounds.max.y])
         for (const z of [bounds.min.z,bounds.max.z]) f.body.push(new T.Vector3(x,y,z))
     },

@@ -10,6 +10,7 @@ from contracts.generation.canonical import plain, require, strict_json
 from contracts.generation.view import WorkPin
 from contracts.work.model import FormalSnapshot, alignment_track, encode, envelope
 from core.domain.timeline.compiler import action_events, compile_show
+from core.domain.timeline.overlays import compile_board_surface, compile_stage_overlays
 from core.domain.timeline.pages import bind_pages
 from core.domain.timeline.timebase import index_alignment, resolve_span
 from core.store.catalog.resolver import Catalog, resolve_closure
@@ -324,6 +325,11 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
     valid = media.valid
     stage, frames = plan["stage"], plan["frames"]
     config = spec.get("stages", {}).get(stage["stageId"], {})
+    cues, words = index_alignment(table) if table else ({}, {})
+    rate = table.get("sampleRate") if table else None
+    fps_frac = Fraction(plan["fps"]["p"], plan["fps"]["q"])
+    time_cache = {}
+    beats_map = {b["beatId"]: b for b in plan.get("beats", ())}
     boards, rotations = {}, {}
     for node in stage["nodes"]:
         if plan["assets"][node["asset"]]["kind"] != "prop":
@@ -334,9 +340,19 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
             if art.get("yaw"):
                 rotations[node["id"]] = art["yaw"]
         if art.get("type") == "hinged-board":
-            media.hinged_board(art, "$.props."+node["asset"])
+            at_prop = "$.props." + node["asset"]
+            media.hinged_board(art, at_prop)
             valid(config, "$.stage.set")
-            boards[node["id"]] = {k: v for k, v in art.items() if k not in ("textures", "receiver")}
+            board = {k: v for k, v in art.items() if k not in ("textures", "receiver", "surfaces")}
+            surfaces = {}
+            for sname, rect in art["surfaces"].items():
+                surfaces[sname] = compile_board_surface(
+                    rect, f"{at_prop}.surfaces.{sname}",
+                    frames=frames, cues=cues, words=words, rate=rate, fps_frac=fps_frac,
+                    beats=beats_map, catalog=catalog, valid=valid, cache=time_cache, report=report,
+                )
+            board["surfaces"] = surfaces
+            boards[node["id"]] = board
         elif art.get("type") == "flat-screen":
             at = "$.props."+node["asset"]
             media.flat_screen(art, at)
@@ -365,12 +381,27 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
                 if path["mode"] == "approach":
                     for key in ("yawDeg", "baseDeltaDeg"):
                         valid(path.get(key, 0) == 0, here+"."+key)
-    if boards or rotations:
+    stage_anchors = {
+        f"{node['id']}.{pivot}"
+        for node in stage["nodes"]
+        for pivot in node["pivots"]
+        if pivot not in ("flipY", "popUp", "move", "glow", "show", "highlight")
+    }
+    compiled_overlays = None
+    if config and config.get("overlays"):
+        compiled_overlays = compile_stage_overlays(
+            config, "$.stages." + stage["stageId"], plan,
+            cues=cues, words=words, rate=rate, fps_frac=fps_frac,
+            catalog=catalog, valid=valid, cache=time_cache, report=report, anchors=stage_anchors,
+        )
+    if boards or rotations or compiled_overlays:
         stage = dict(stage)
         if rotations:
             stage["rotations"] = rotations
         if boards:
             stage["boards"] = boards
+        if compiled_overlays:
+            stage["overlays"] = compiled_overlays
         plan = dict(plan, stage=stage)
     if config.get("type") != "paper-stage":
         for node in stage["nodes"]:
@@ -384,10 +415,6 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
     root = "$.stages." + stage["stageId"]
     actors, props, cast, arts, anchors = {}, set(), {}, {}, set()
     state_spans, prop_poses = {}, {}
-    cues, words = index_alignment(table)
-    rate = table["sampleRate"]
-    fps_frac = Fraction(plan["fps"]["p"], plan["fps"]["q"])
-    time_cache = {}
     receivers = {r["id"] for r in config["receivers"]}
     ids = receivers | {l["id"] for l in config["layers"]}
     fps = plan["fps"]["p"]/plan["fps"]["q"]
@@ -396,14 +423,15 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
         return resolve_span(item["span"], path + ".span", frames=frames, cues=cues, words=words,
                             rate=rate, fps=fps_frac, valid=valid, cache=time_cache, report=report)
 
-    def images(item, at):
+    def images(item, at, skip=()):
         if catalog:
             uris = {}
-            media.inspect_tree(item, at, uris)
+            target = {k: v for k, v in item.items() if k not in skip} if skip else item
+            media.inspect_tree(target, at, uris)
             for uri, path in uris.items():
                 require(catalog.assets[uri].kind in ("png", "image", "image/png"), "kind-mismatch", path)
 
-    images(config, root)
+    images(config, root, skip=("overlays",))
     for i, node in enumerate(stage["nodes"]):
         name, key = node["id"], node["asset"]
         here = f"$.stage.nodes[{i}]"
@@ -417,7 +445,9 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
         if actor or art.get("type") not in ("paper-model", "glb"):
             if name not in boards:
                 media.paper_art(art, at, actor)
-            images(art, at)
+                images(art, at)
+            else:
+                images(art, at, skip=("surfaces",))
         if "receiver" in art:
             valid(art["receiver"] in receivers, at + ".receiver")
         if not actor:
@@ -440,7 +470,7 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
                 intervals.append((*pair, path))
             if "joint" in pose:
                 channel = pose["joint"]["channel"]
-                valid(channel in node["pivots"] and channel not in ("flipY", "popUp", "move", "eyes", "glow"),
+                valid(channel in node["pivots"] and channel not in ("flipY", "popUp", "move", "eyes", "glow", "show", "highlight"),
                       path + ".joint.channel")
         end_cursor = 0
         for start, stop, path in sorted(intervals):
@@ -471,7 +501,7 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
                             valid(0 <= peak <= base, epath)
                             if ev["after"] == "hold":
                                 held = peak
-            elif pivot not in ("move", "glow"):
+            elif pivot not in ("move", "glow", "show", "highlight"):
                 anchors.add(ref)
     valid(actors, "$.stage.nodes")
     for i, key in enumerate(plan["camera"]):

@@ -53,6 +53,10 @@ uniform sampler2D artwork;
   uniform vec4 beams[CAST];
   uniform float weight, activeWeight, keyGain, dim;
 #endif
+#ifdef PROP_GLOW
+  uniform float propGlow;
+  uniform vec3 propGlowColor;
+#endif
 uniform vec2 dye;
 uniform float fire, mood, lightScale;
 uniform int diagnostic;
@@ -222,6 +226,13 @@ void main() {
   #endif
   #ifdef SCENERY
     result += base.rgb * fillSky * 1.6;
+  #endif
+  #ifdef PROP_GLOW
+    if (propGlow > 0.) {
+      float rim = pow(1. - abs(dot(normalW, normalize(cameraPosition - worldPoint))), 1.6);
+      vec3 aura = mix(base.rgb * .45, propGlowColor, .52 + .48 * rim);
+      result += aura * propGlow * .62 * lightScale;
+    }
   #endif
   if (diagnostic == 1) result = base.rgb;
   if (diagnostic == 2) result = direct;

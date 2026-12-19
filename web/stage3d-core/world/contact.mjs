@@ -60,9 +60,10 @@ export function createContacts(THREE, receiver, figures) {
     let i = 0
     for (const f of members) {
       const matrix = f.sheet.group.matrixWorld, basis = matrix.elements
+      const vis = f.visible === false ? 0 : (f.visibility ?? 1)
       for (const anchor of f.sheet.anchors) {
         const point = anchor.clone().applyMatrix4(matrix)
-        const strength = enabled ? 1-THREE.MathUtils.smoothstep(point.y-receiver.center[1],0,.18) : 0
+        const strength = enabled && vis > 0 ? vis * (1-THREE.MathUtils.smoothstep(point.y-receiver.center[1],0,.18)) : 0
         feet[i].set(point.x,point.z,strength,Math.min(.165,f.pose.height*.27))
         axes[i++].set(basis[0],basis[2]).normalize()
       }

@@ -121,6 +121,8 @@ def parse_timeref(ref, cues, words, rate, fps, cache=None):
         name += "." + word
     sign = -1 if op == "-" else 1
     sample = timing[side]
+    if not rate:
+        raise ValueError("alignment sampleRate required for TimeRef")
     value = (Fraction(sample, rate) + sign * Fraction(seconds or 0)) * fps + sign * int(frames or 0)
     if cache is None:
         number = ceil(value)

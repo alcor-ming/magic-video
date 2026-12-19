@@ -245,3 +245,11 @@ beats:
 文字溢出时改短文案或移动对象，避开字幕、系列牌与两角。离线字体还要覆盖 SIM、缺失计数数字和姓名。
 可参考[合成夹具](../tests/host/pages_fixture.mjs)，设置 B099_REVIEW 为隔离产物目录后运行
 `node --test tests/host/pages.test.mjs` 导出关键帧。
+
+### A 面空间辅讲与轻浮层创作
+
+在 `ShowResources/v1` 中可为 A 面同时组合三种辅讲手段，所有拍点均支持 `@cue` / `@word` 时间引用和 `beatId`：
+
+1. **铰链板屏面内容**：在 `props.<id>.surfaces.<name>` 下添加 `defaultContent` 或 `feeds`（`image`、`card`、`thumbnail`、`evidence`）。非 Portal 期间直接渲染在三维屏面；进入与退出 Portal 转场时自动交棒给 B 面，无闪屏或残留。
+2. **桌面道具拍点动作**：在 `show.yaml` 的 `stage.actions` 中使用 `<prop>.show`、`popUp`、`flipY`、`move`、`highlight`、`glow` 组合显隐、弹出、翻面、高亮与多段位移。
+3. **前景轻浮层**：在 `stages.<id>.overlays` 中声明 `keyword-pop`、`data-contrast`、`corner-evidence`、`step-progress`、`opinion-bubble`、`pointer-callout` 六类原语。优先使用默认安全区 `slot`（避让品牌门牌、双角壳与字幕条），`pointer-callout` 的 `targetAnchor` 可直接追踪三维舞台节点支点。`check` 与预览阶段会在 GSAP 定位后强制执行脸眼区及安全区碰撞门禁。

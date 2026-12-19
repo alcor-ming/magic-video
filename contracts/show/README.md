@@ -256,3 +256,9 @@ redactions 用未旋转源图左上角起算的像素 [x,y,w,h]，无敏感区�
 清单依赖每个切块的 URI 和摘要，first、count、cols、rows 表示从零开始的行优先网格。
 bounds 在 1920×1080 设计面内计量，protectedRects 用百分比。小窗与角标必须一起避开保留区。
 省略 keys 时按作品帧率折算，尾帧保持。显式键间线性推进整帧，源帧递减为倒放，相等为定格。
+
+### A 面空间辅讲套件与前景轻浮层
+
+- **铰链板非 Portal 屏面绑定**：`props.<id>`（`type: "hinged-board"`）的每个 `surfaces.<name>` 可选提供 `defaultContent` 和有序不重叠的 `feeds` 列表。每项含唯一 `id`、`kind`（`image`、`card`、`thumbnail`、`evidence`）、时间范围（`span` 支持整数帧或 `@cue`/`@word` TimeRef，也可由 `beatId` 加可选 `duration` 驱动）及可选 `transitionFrames`（0–30）。`image` 支持 PNG/JPEG 与 `fit/badge/caption`；`card` 接受声明式 `title/kicker/badge/body/lines/metric/metricLabel/uri` 与颜色；`thumbnail`/`evidence` 支持 `EvidenceClip/v1` 清单（配 `sourceFrame` 或 `keys`）或静态图缩略图。规划期统一量化为全局整数帧并写入 `stage.boards[nodeId].surfaces[name]` 与 `CompileReport`；进入 Portal 窗口时由 `page-pass` 接管，离开后无缝恢复。
+- **A 面桌面道具拍点动画**：`stage.actions` 在原有 `move`、`popUp`、`flipY`（均支持同通道多段不重叠事件、`@cue`/`@word` 与可选 `ease`）和 `glow` 关键帧之外，为道具节点新增多段 `target: <prop>.show`（`span, after, enterFrames?, exitFrames?`）与 `target: <prop>.highlight`（`span, after, enterFrames?, exitFrames?, intensity?`）通道。省略 `.show` 时道具常驻可见；隐藏时同时关闭接触影与遮挡代理。非灯源道具的 `.glow` 与 `.highlight` 共同驱动纸雕与桌面模型的高亮发光，并在 `lightScale=0` 时保持全黑。
+- **A 面前景辅讲轻浮层**：`ShowResources/v1` 的 `stages.<id>.overlays`（`paper-stage` 与 `layered-stage` 均可用）声明 A 面 DOM + GSAP 轻浮层数组，规划期编译到 `ShowPlan/v1` 的 `stage.overlays` 并记录 `CompileReport` 位置与依赖。每项含唯一 `id`、`kind`、`span` 或 `beatId`（支持 `@cue`/`@word`）、可选 `slot` / `bounds`（1920×1080 像素）、`enterFrames` / `exitFrames` 与调色。六类原语为：`keyword-pop`（关键词弹卡）、`data-contrast`（数据反差卡）、`corner-evidence`（角落证物小卡，支持图片或 `EvidenceClip/v1`）、`step-progress`（步骤进度锚点，支持按步骤 `frame`/`beatId` 推进）、`opinion-bubble`（双人观点气泡，绑定 `speakers`）和 `pointer-callout`（指向标注，支持 3D `targetAnchor` 或 2D `targetPoint`）。

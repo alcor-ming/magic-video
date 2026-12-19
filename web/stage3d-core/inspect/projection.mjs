@@ -196,6 +196,11 @@ export function projectPaper({state,plan,camera,figures,detector,view}) {
     const { id,pose,art,sheet } = f
     const required = f.actor ? shot?.preset === 'full' || id === shot?.partner || id === speaker?.id ||
       (id === lead && (opening || !!shot)) : id === shot?.prop
+    if (!f.actor && f.visible === false) {
+      if (required) throw Error(`frame ${n} ${id} / viewport required prop hidden`)
+      offscreen.push(id)
+      continue
+    }
     const bodyRect = bounds(camera,f.body)
     const order = -sheet.group.position.clone().applyMatrix4(camera.matrixWorldInverse).length()
     const depth = f.body.map(p=>-p.clone().applyMatrix4(camera.matrixWorldInverse).z)
@@ -258,7 +263,16 @@ export function projectPaper({state,plan,camera,figures,detector,view}) {
     if (item.required && item.coc > .7) throw Error(`frame ${n} ${item.id} / focus CoC=${item.coc}`)
   }
   detector.measure(camera,regions,n)
+  let anchors2d
+  if (plan.stage.overlays?.some(o => o.targetAnchor)) {
+    anchors2d = Object.create(null)
+    const pt = new camera.position.constructor()
+    for (const [key, coords] of Object.entries(state.anchors ?? {})) {
+      pt.fromArray(coords).project(camera)
+      if (Math.abs(pt.z) <= 1) anchors2d[key] = [(1 + pt.x) * 50, (1 - pt.y) * 50]
+    }
+  }
   const primary = actors.find(a=>a.isLead)
   return {face:primary?.faceRect,visible:primary?.visible ?? false,actors,props,gestures,offscreen,
-    camera:view,focus:view.focus}
+    camera:view,focus:view.focus,...(anchors2d && {anchors2d})}
 }

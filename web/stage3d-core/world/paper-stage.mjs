@@ -20,7 +20,7 @@ import { inspector, projectPaper } from '../inspect/projection.mjs'
 
 const swatches = [0xb36451,0x549581,0x6274a6,0xe4b365,0xbc817a,0x919191]
 
-export function createPaperStage(context,config,resources,plan,prepared,mode,inspection) {
+export function createPaperStage(context,config,resources,plan,prepared,mode,inspection,assist) {
   const { THREE } = context
   const disposables = []
   const own = item => { disposables.push(item); return item }
@@ -70,18 +70,25 @@ export function createPaperStage(context,config,resources,plan,prepared,mode,ins
       const actor=plan.assets[node.asset].kind==='actor'
       const spec=(actor ? resources.actors : resources.props)[node.asset]
       const model=['paper-model','glb'].includes(spec.type)
-      const paint=(color,map)=>{
-        const bind = binding()
+      const isLampGlow = config.lamp?.glow === node.id + '.glow'
+      const paint=(color,map,extra)=>{
+        const b = binding()
         if (map && spec.type==='flat-screen') {
-          bind.uniforms.opacity = {value:1}
-          return paints.ink(color,'ART FRINGE LAYER',map,bind)
+          b.uniforms.opacity = {value:1}
+          return paints.ink(color,'ART FRINGE LAYER',map,b)
         }
-        return paints.ink(color,map ? (model ? 'ART MODEL' : 'ART') : '',map,bind)
+        if (extra) {
+          b.defines.PROP_GLOW = 1
+          Object.assign(b.uniforms, extra)
+        }
+        return paints.ink(color,map ? (model ? 'ART MODEL' : 'ART') : '',map,b)
       }
-      const f=own(model ? miniature(THREE,node.id,spec,context.models,paint) :
-        spec.type==='hinged-board' ? hingedBoard(THREE,node.id,spec,uri=>prepared.images[uri],paint) :
+      const f=own(model ? miniature(THREE,node.id,spec,context.models,paint,{isLampGlow}) :
+        spec.type==='hinged-board' ? hingedBoard(THREE,node.id,spec,uri=>prepared.images[uri],paint,
+          {media:assist?.media,fps:plan.fps,family:assist?.family,paper:true,lights,
+            boardSpec:plan.stage.boards?.[node.id],isLampGlow}) :
         spec.type==='flat-screen' ? flatScreen(THREE,node.id,spec,prepared.images[spec.uri],paint) :
-        figure(THREE,node,spec,plan,prepared,paints,maps,binding(actor ? node.id : null),stats))
+        figure(THREE,node,spec,plan,prepared,paints,maps,binding(actor ? node.id : null),stats,{isLampGlow}))
       figures.set(node.id,f)
       scene.add(...f.groups)
       objects.set(node.id,f.groups)

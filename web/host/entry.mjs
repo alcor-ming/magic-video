@@ -7,6 +7,7 @@ import { createContext } from '../stage3d-core/contract/context.mjs'
 import { evaluateFrame, globalFrame, checkComposition, shellRects, subtitleRect } from '../stage3d-core/evaluate/frame.mjs'
 import { createLayeredStage } from '../stage3d-core/world/layered-stage.mjs'
 import { createPaperStage } from '../stage3d-core/world/paper-stage.mjs'
+import { prepareAssistMedia } from '../stage3d-core/world/board-screen.mjs'
 import { preparePaper } from '../stage3d-core/compile/prepare.mjs'
 import { decodePaperPNG, pngInfo } from '../stage3d-core/compile/png.mjs'
 import { maskPlane } from '../stage3d-core/compile/mask.mjs'
@@ -17,6 +18,7 @@ import { calibrationPage } from '../stage3d-core/render/grid.mjs'
 import { pagePass } from '../stage3d-core/render/page-pass.mjs'
 import { createShellRenderer, portraitSources } from '../stage3d-core/render/shell.mjs'
 import { layers, stampWorld } from './layers.mjs'
+import { createAssistOverlays } from './assist-overlays.mjs'
 import { createMotionRuntime } from './motion.mjs'
 import { installSync } from './sync.mjs'
 
@@ -98,7 +100,7 @@ function bindingsFor(spec = {}) {
   return bindings
 }
 
-async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspection, packet) {
+async function bindBundle(bundle, bindings, plan, bitmaps, icons, sources, mode, inspection, packet) {
   const { resources: spec, assets } = bundle
   if (spec.schema !== 'ShowResources/v1') throw Error('expected ShowResources/v1')
   const { actors, props } = bindings
@@ -110,12 +112,12 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspecti
     if (stage.type === 'paper-stage') {
       if (id === plan.stage.stageId) {
         const prepared = await preparePaper(THREE,plan,bundle,{packet})
-        bindings.stages[id] = context => createPaperStage(context,stage,spec,plan,prepared,mode,inspection)
+        bindings.stages[id] = (context, assist) => createPaperStage(context,stage,spec,plan,prepared,mode,inspection,assist)
       }
       continue
     }
     if (stage.type !== 'layered-stage') throw Error(`unsupported stage ${id}`)
-    bindings.stages[id] = context => createLayeredStage(context, stage, actors, props, bitmaps, plan, masks)
+    bindings.stages[id] = (context, assist) => createLayeredStage(context, stage, actors, props, bitmaps, plan, masks, assist)
   }
   for (const {shell} of plan.edit) {
     if (!shell) continue
@@ -130,7 +132,6 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, mode, inspecti
     const dots = theme.dots ?? bindings.brand?.dots ?? []
     bindings.brand = { text: bindings.texts[theme.brandTextRef], dots, anchor, skin }
   }
-  const sources = new Map()
   const portraits = new Set(Object.values(spec.speakers ?? {}).flatMap(s =>
     [s.portrait, s.iconUri, s.captionSkin?.ornament?.uri]))
   for (const uri of portraitSources(plan,spec)) portraits.add(uri)
@@ -245,6 +246,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   const bindings = bindingsFor(bundle?.resources)
   const bitmaps = new Map()
   const icons = new Map()
+  const sources = new Map()
   const paper = plan.stage.type === 'paper-stage'
   if (preparedPaper !== undefined && !paper) throw Error('unexpected preparedPaper')
   if (!['final','preview'].includes(mode) || (paper && !bundle?.resources) ||
@@ -253,12 +255,13 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   const instances = Object.create(null)
   const models = modelLibrary(THREE,GLTFLoader)
   const motion = createMotionRuntime(plan)
-  let pool, compositor, shellRenderer, stage, canvas, lost = false, disposed = false
+  let pool, compositor, shellRenderer, assistOverlays, stage, canvas, lost = false, disposed = false
   const onLoss = () => { lost = true }
   function dispose() {
     if (disposed) return
     disposed = true
     canvas?.removeEventListener('webglcontextlost',onLoss)
+    assistOverlays?.dispose()
     motion.dispose()
     for (const page of Object.values(instances)) page.dispose()
     shellRenderer?.dispose()
@@ -270,10 +273,11 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     for (const bitmap of bitmaps.values()) bitmap.close()
     bitmaps.clear()
     icons.clear()
+    sources.clear()
     for (const face of fonts) document.fonts.delete(face)
   }
   try {
-    if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons, mode, inspection, preparedPaper)
+    if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons, sources, mode, inspection, preparedPaper)
     for (const prop of Object.values(bindings.props)) {
       if (prop.type !== 'glb') continue
       const {MeshoptDecoder} = await import('three/addons/libs/meshopt_decoder.module.js')
@@ -292,18 +296,21 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       if (!(speaker?.displayName ?? speaker?.name)) throw Error(`missing $.speakers.${id}.displayName`)
     }
     await preloadFonts(root, bindings.fonts, bundle?.assets, fonts)
+    const assistMedia = await prepareAssistMedia(plan, bundle?.assets, bitmaps, sources)
     freeze(bindings)
     root.dataset.compositionId = plan.id
     const family = getComputedStyle(root).fontFamily
     shellRenderer = plan.shellRuns?.length ? createShellRenderer(plan, bindings, bitmaps, family) : null
-    const { canvas:world, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
+    const { canvas:world, assistOverlays:assistLayer, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
+    const assist = { media: assistMedia, family: getComputedStyle(root).fontFamily }
+    assistOverlays = plan.stage.overlays?.length ? createAssistOverlays(assistLayer, plan, bindings, motion, assistMedia) : null
     canvas = world
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true })
     if (!gl) throw Error('WebGL2 unavailable for stage')
     canvas.addEventListener('webglcontextlost',onLoss)
     const gpu = inspectContext(gl)
     const { context, verify } = createContext(THREE, RoundedBoxGeometry, gl, models)
-    stage = bindings.stages[plan.stage.stageId](context)
+    stage = bindings.stages[plan.stage.stageId](context, assist)
     const identity = verify(stage)
     const check = () => {
       if (window.__deliveryMediaClean?.() === false) throw Error('page media prohibited')
@@ -388,6 +395,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
         for (const lease of leases) lease.release()
       }
       const shellCards = shellRenderer ? await shellRenderer.prepare(state) : []
+      const overlayUrls = assistOverlays ? await assistOverlays.prepareAssets(state) : null
       guard()
       return ()=>{
         guard()
@@ -401,16 +409,19 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
         const labels = page ? state.labels.map(label=>plan.titles.includes(label) ?
           {...label,text:bindings.texts[label.text]} : label) : state.labels
         const layout = compose({...state,labels}, { textured, shellCards })
+        assistOverlays?.apply(state, projection?.anchors2d, overlayUrls)
         motion.seek(frame, frame * plan.fps.q / plan.fps.p)
+        const overlayRects = assistOverlays ? assistOverlays.measure(state) : []
+        if (overlayRects.length) layout.overlays = overlayRects
         let shellLead
         if (page && state.shell?.length) {
           const m = state.shell.find(member=>member.side==='left') ?? state.shell[0]
           shellLead = {id:m.side,isLead:true,calibrated:true,faceRect:m.rect,faceHeightPct:m.rect[3],visible:m.progress>0}
         }
-        if ((projection && (paper || root.querySelector('#caption .skinned'))) || (shellLead && layout.hook)) {
+        if ((projection && (paper || root.querySelector('#caption .skinned'))) || (shellLead && layout.hook) || overlayRects.length) {
           subtitleBlockers(root,layout)
         }
-        const projectionReport = checkComposition(plan, frame, { ...layout, ...projection, shellLead },
+        const projectionReport = checkComposition(plan, frame, { ...layout, ...projection, shellLead, overlays: overlayRects },
           bundle?.resources?.allowedOcclusions, opening)
         if (inspection && diagnosticIndex(options)) {
           const {width,height} = canvas

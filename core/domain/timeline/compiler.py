@@ -33,6 +33,14 @@ def action_events(action):
     return (action,) if "span" in action else ()
 
 
+def _ease_value(u, kind=None):
+    if kind == "quintic":
+        return u**3 * (10 + u * (-15 + 6 * u))
+    if kind == "hermite":
+        return u * (1 + u * (1 - u))
+    return u * u * (3 - 2 * u)
+
+
 def aim_position(nodes, actions, target, frame):
     def delta(channel):
         events = action_events(actions.get(channel))
@@ -46,8 +54,7 @@ def aim_position(nodes, actions, target, frame):
             elif frame >= end:
                 amount = int(action["after"] == "hold")
             else:
-                t = (frame - start) / (end - start)
-                amount = t * t * (3 - 2 * t)
+                amount = _ease_value((frame - start) / (end - start), action.get("ease"))
             if amount:
                 for i, value in enumerate(action["delta"]):
                     total[i] += amount * value
@@ -168,7 +175,8 @@ class Compiler:
                     self.show.fail(path, "parent cycle")
             ordered.update(reversed(list(chain.items())))
         actions, self._action_paths = {}, {}
-        for path, action in rows(self.show, "$.stage.actions", stage["actions"], "target", "span after delta keys"):
+        action_optional = "span after delta keys enterFrames exitFrames intensity ease"
+        for path, action in rows(self.show, "$.stage.actions", stage["actions"], "target", action_optional):
             target = action["target"]
             if not isinstance(target, str):
                 self.show.fail(path + ".target", "invalid or duplicate channel")
@@ -179,28 +187,68 @@ class Compiler:
                 action["keys"] = self.keys(path + ".keys", action["keys"], "value")
                 actions[target] = action
                 self._action_paths[target] = [path]
-            else:
-                self.anchor(path + ".target", target)
-                fields(self.show, path, action, "target span delta after")
-                vector(self.show, path + ".delta", action["delta"])
+            elif (target.endswith(".show") and target[:-5] in nodes) or (
+                    target.endswith(".highlight") and target[:-10] in nodes):
+                is_show = target.endswith(".show")
+                owner = target[:-5] if is_show else target[:-10]
+                if self.assets[nodes[owner]["asset"]]["kind"] != "prop":
+                    self.show.fail(path + ".target", "show/highlight actions apply to props only")
+                fields(self.show, path, action, "target span after",
+                       "enterFrames exitFrames" if is_show else "enterFrames exitFrames intensity")
                 if action["after"] not in ("hold", "reset"):
                     self.show.fail(path + ".after", "expected hold or reset")
                 action["span"] = self.clock.span(action["span"], path + ".span")
+                for edge_key in ("enterFrames", "exitFrames"):
+                    if edge_key in action:
+                        val = integer(self.show, path + "." + edge_key, action[edge_key], 0)
+                        if val > 600:
+                            self.show.fail(path + "." + edge_key, "transition exceeds 600 frames")
+                if "intensity" in action:
+                    val = action["intensity"]
+                    if type(val) not in (int, float) or not 0 < val <= 1:
+                        self.show.fail(path + ".intensity", "expected intensity in (0, 1]")
+                event_keys = ("span", "after", "enterFrames", "exitFrames", "intensity")
                 if target not in actions:
                     actions[target] = action
                     self._action_paths[target] = [path]
                 else:
                     existing = actions[target]
-                    if "keys" in existing:
+                    if "keys" in existing or "delta" in existing:
                         self.show.fail(path + ".target", "invalid or duplicate channel")
                     if "events" in existing:
                         events = existing["events"]
                     else:
-                        events = [{k: existing[k] for k in ("span", "delta", "after")}]
+                        events = [{k: existing[k] for k in event_keys if k in existing}]
                         actions[target] = dict(target=target, events=events)
                     if action["span"][0] < events[-1]["span"][1]:
                         self.show.fail(path + ".span[0]", "overlapping or out-of-order channel action")
-                    events.append({k: action[k] for k in ("span", "delta", "after")})
+                    events.append({k: action[k] for k in event_keys if k in action})
+                    self._action_paths[target].append(path)
+            else:
+                self.anchor(path + ".target", target)
+                fields(self.show, path, action, "target span delta after", "ease")
+                vector(self.show, path + ".delta", action["delta"])
+                if action["after"] not in ("hold", "reset"):
+                    self.show.fail(path + ".after", "expected hold or reset")
+                if "ease" in action:
+                    ease(self.show, path, action)
+                action["span"] = self.clock.span(action["span"], path + ".span")
+                event_keys = ("span", "delta", "after", "ease")
+                if target not in actions:
+                    actions[target] = action
+                    self._action_paths[target] = [path]
+                else:
+                    existing = actions[target]
+                    if "keys" in existing or ("delta" not in existing and "events" not in existing):
+                        self.show.fail(path + ".target", "invalid or duplicate channel")
+                    if "events" in existing:
+                        events = existing["events"]
+                    else:
+                        events = [{k: existing[k] for k in event_keys if k in existing}]
+                        actions[target] = dict(target=target, events=events)
+                    if action["span"][0] < events[-1]["span"][1]:
+                        self.show.fail(path + ".span[0]", "overlapping or out-of-order channel action")
+                    events.append({k: action[k] for k in event_keys if k in action})
                     self._action_paths[target].append(path)
         return dict(stageId=self.stage_id, nodes=list(ordered.values()), actions=actions,
                     **({"clock": stage["clock"]} if "clock" in stage else {}))
