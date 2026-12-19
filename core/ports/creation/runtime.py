@@ -91,7 +91,8 @@ def offline(**request):
 
 
 def require_formal_preview(args):
-    require(args.dev_root is None and not args.watch and getattr(args, "draft_root", None) is None, "dev-isolation")
+    require(args.dev_root is None and not args.watch and not getattr(args, "tweak", False) and
+            getattr(args, "draft_root", None) is None, "dev-isolation")
 
 
 def managed_directory(path, works):
@@ -126,6 +127,8 @@ def preview_dev(args):
         command += ["--managed", str(Path(args.generation).absolute()), str(directory(args.root))]
     if (sheet := getattr(args, "feed_sheet", None)) is not None:
         command += ["--feed-sheet", str(sheet)]
+    if getattr(args, "tweak", False):
+        command += ["--tweak"]
     if args.watch:
         return subprocess.call(command + ["--watch"], cwd=ROOT)
     proc = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=90)

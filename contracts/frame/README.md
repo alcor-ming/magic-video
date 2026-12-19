@@ -107,3 +107,11 @@ source、localFrame、N、front、像素 Q、行主序 H、最大角点误差 er
 
 - **屏面与道具状态**：当铰链板屏面配置了 `feeds` 或 `defaultContent` 时，`FrameState.boards[id].surfaces[name].content` 报告当前帧模式（`portal`、`feed`、`default` 或 `idle`）、`feedId`、`kind`、`localFrame` 与淡入系数 `fade`；未绑定屏面内容时省略该字段以保持向后兼容。道具 `.show` 与 `.highlight` 通道在 `FrameState.actions` 中求值为 `[0,1]` 标量并在 `paper.props[id]` 中反映可见性与高亮状态；乱序和冷跳 `hf-seek` 均保证 RGBA 零像素差。
 - **前景轻浮层与避让门禁**：A 面轻浮层挂载于唯一 `<main>` 内的 `<section id="assist-overlays">`（位于 `<canvas>` / `#page` 之上、`#portrait` / `#shell` / `.brand` / `#labels` / `#caption` 之下，B 面与 Portal 帧自动隐藏），共享 `--mv-safe-*` / `--mv-subtitle-*` / `--mv-brand-*` / `--mv-shell-*` 安全区 CSS 变量，且不新增第二 `<canvas>`。所有入退场、进度条、气泡错峰与指向线绘制均注册在宿主冻结的单一暂停 GSAP 时间线 `assist-overlays` 上，随 `hf-seek` 同步精确求值。每次 `motion.seek` 完成后实测轻浮层真实 DOM 边界框并送入 `checkComposition`：除记录在 `ProjectionReport.dom` 与 `ProjectionReport.overlays` 外，强制拦截视口越界/内容溢出、与字幕/品牌/双角壳/头像/标题/其他轻浮层的碰撞、与全员脸眼头区的遮挡以及 `pointer-callout` 尖端落入眼区。
+
+### B 面实 DOM GSAP 通道与转场快照交棒
+
+实 DOM B 面页（7 个语义模板及 `custom-gsap`）在落定帧直接渲染于 `#page` 内，位于统一顶层 `#shell`、`.brand` 与 `#caption` 下方，隐藏 WebGL `<canvas>`，严禁创建第二 `<canvas>`。所有可微调节点带 `data-node-id`，由暂停态 GSAP 时间轴在 `hf-seek` 中按 `localFrame * q / p` 同步确定性求值，并立即休眠 `gsap.ticker` 防漂移；随后在 `getBoundingClientRect()` 测量与 `checkComposition()` 前应用 `layoutOverrides`（经独立 CSS `translate`、`fontSize`、`spacing` 与 GSAP `transform` 正交叠加），统一核验字幕、品牌、双角壳保留区及文本溢出。声明离线字体时，CDP 检查覆盖 `#page` 内所有 HTML 与 SVG 文本节点。
+
+`custom-gsap` 模块必须实现离线确定性挂载契约：`mount({ container, gsap, beats, safeZone, assets, fps })` 返回含 `seek(frame)` 及可选 `dispose()`/`destroy()` 的句柄；模块经离线准入门禁校验（零外链/网络 API、零媒体/嵌入标签、零远程字体、零路径穿越与时钟漂移 API）。
+
+Portal 入屏/返台与 Disc 翻转窗口期间，宿主通过无第二 `<canvas>` 的离线 SVG `<foreignObject>` + 内联 `@font-face` + 安全区 CSS 变量栅格化出与落定 DOM 等像素的 `SurfaceLease` 绑定至 3D 屏面或翻转盘；转场结束落定后无缝切回真实 DOM。

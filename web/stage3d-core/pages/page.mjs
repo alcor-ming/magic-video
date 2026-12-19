@@ -1,10 +1,12 @@
 import { diorama } from './diorama.mjs'
+import { createDomPage } from './dom-runtime.mjs'
 import { prepareClip } from './evidence.mjs'
 import { intersects } from '../evaluate/frame.mjs'
 import { drawing, fibers, raster } from './art.mjs'
 import { board, saveCard } from './board.mjs'
 import { cardPage, cutaway } from './card.mjs'
 import { machine } from './machine.mjs'
+import { DOM_TEMPLATES, isDomPageSpec } from './templates/index.mjs'
 import { simulation } from './ui.mjs'
 
 const templates = new Map([['blueprint-board',board],['desk-machine',machine],['sim-ui',simulation],
@@ -72,7 +74,31 @@ export function surfacePool(THREE,width,height) {
       throw error
     }
   }
-  return {borrow,dispose() {
+  function borrowImage(image, alpha = false) {
+    if (disposed) throw Error('surface pool disposed')
+    const slot = free.get(alpha) ?? allocate(alpha)
+    free.delete(alpha)
+    active.add(slot)
+    const { texture, ctx } = slot
+    let released = false
+    function release() {
+      if (released) return
+      released = true
+      if (!active.delete(slot)) return
+      if (free.has(alpha) || disposed) texture.dispose()
+      else free.set(alpha, slot)
+    }
+    try {
+      ctx.reset()
+      ctx.drawImage(image, 0, 0, width, height)
+      texture.needsUpdate = true
+      return { texture, width, height, origin: 'top-left', colorSpace: 'srgb', alpha, release }
+    } catch (error) {
+      release()
+      throw error
+    }
+  }
+  return {borrow,borrowImage,dispose() {
     disposed = true
     for (const slot of free.values()) slot.texture.dispose()
     free.clear()
@@ -83,6 +109,10 @@ export function surfacePool(THREE,width,height) {
 }
 
 export function createPage(source,inputs,pool) {
+  if (isDomPageSpec(source)) {
+    const spec = schedule(source, inputs)
+    return createDomPage(spec, inputs, pool, DOM_TEMPLATES.get(source.type))
+  }
   let custom
   let draw = typeof source.evaluate === 'function' ? cutaway : templates.get(source.type)
   const setup = source.type==='diorama-3d' ? diorama : source.type==='evidence-inset' ? prepareClip : null

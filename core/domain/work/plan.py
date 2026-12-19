@@ -13,6 +13,7 @@ from core.domain.timeline.compiler import action_events, compile_show
 from core.domain.timeline.overlays import compile_board_surface, compile_stage_overlays
 from core.domain.timeline.pages import bind_pages
 from core.domain.timeline.timebase import index_alignment, resolve_span
+from core.domain.work.overrides import resolve_layout_overrides
 from core.store.catalog.resolver import Catalog, resolve_closure
 
 
@@ -96,6 +97,7 @@ def load_resources(store, variant, catalog, plan=None):
                         "kind-mismatch", path + ".skin.emblem.uri")
         media.validate_fonts(spec, catalog)
         media.validate_teaching_assets(spec, catalog)
+        resolve_layout_overrides(spec, catalog)
     for speaker in spec.get("speakers", {}).values():
         speaker.pop("voiceProfile", None)
     return spec, uris
@@ -165,6 +167,9 @@ def compile_revision(store, variant, view, catalog, purpose="preview"):
     if "resources" in inputs:
         loaded = load_resources(store, variant, catalog, plan)
         plan = bind_paper(loaded[0], plan, table, catalog, report=report)
+        overrides = resolve_layout_overrides(loaded[0], catalog)
+        if overrides is not None:
+            plan = dict(plan, layoutOverrides=overrides)
     closure = dependencies(view, variant, catalog, purpose, store=store, plan=plan, loaded=loaded)
     return plain(plan), report, dict(closure)
 

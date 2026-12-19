@@ -262,3 +262,22 @@ bounds 在 1920×1080 设计面内计量，protectedRects 用百分比。小窗�
 - **铰链板非 Portal 屏面绑定**：`props.<id>`（`type: "hinged-board"`）的每个 `surfaces.<name>` 可选提供 `defaultContent` 和有序不重叠的 `feeds` 列表。每项含唯一 `id`、`kind`（`image`、`card`、`thumbnail`、`evidence`）、时间范围（`span` 支持整数帧或 `@cue`/`@word` TimeRef，也可由 `beatId` 加可选 `duration` 驱动）及可选 `transitionFrames`（0–30）。`image` 支持 PNG/JPEG 与 `fit/badge/caption`；`card` 接受声明式 `title/kicker/badge/body/lines/metric/metricLabel/uri` 与颜色；`thumbnail`/`evidence` 支持 `EvidenceClip/v1` 清单（配 `sourceFrame` 或 `keys`）或静态图缩略图。规划期统一量化为全局整数帧并写入 `stage.boards[nodeId].surfaces[name]` 与 `CompileReport`；进入 Portal 窗口时由 `page-pass` 接管，离开后无缝恢复。
 - **A 面桌面道具拍点动画**：`stage.actions` 在原有 `move`、`popUp`、`flipY`（均支持同通道多段不重叠事件、`@cue`/`@word` 与可选 `ease`）和 `glow` 关键帧之外，为道具节点新增多段 `target: <prop>.show`（`span, after, enterFrames?, exitFrames?`）与 `target: <prop>.highlight`（`span, after, enterFrames?, exitFrames?, intensity?`）通道。省略 `.show` 时道具常驻可见；隐藏时同时关闭接触影与遮挡代理。非灯源道具的 `.glow` 与 `.highlight` 共同驱动纸雕与桌面模型的高亮发光，并在 `lightScale=0` 时保持全黑。
 - **A 面前景辅讲轻浮层**：`ShowResources/v1` 的 `stages.<id>.overlays`（`paper-stage` 与 `layered-stage` 均可用）声明 A 面 DOM + GSAP 轻浮层数组，规划期编译到 `ShowPlan/v1` 的 `stage.overlays` 并记录 `CompileReport` 位置与依赖。每项含唯一 `id`、`kind`、`span` 或 `beatId`（支持 `@cue`/`@word`）、可选 `slot` / `bounds`（1920×1080 像素）、`enterFrames` / `exitFrames` 与调色。六类原语为：`keyword-pop`（关键词弹卡）、`data-contrast`（数据反差卡）、`corner-evidence`（角落证物小卡，支持图片或 `EvidenceClip/v1`）、`step-progress`（步骤进度锚点，支持按步骤 `frame`/`beatId` 推进）、`opinion-bubble`（双人观点气泡，绑定 `speakers`）和 `pointer-callout`（指向标注，支持 3D `targetAnchor` 或 2D `targetPoint`）。
+
+### B 面语义模板、自定义 GSAP 场景与版面微调
+
+`ShowResources/v1.pages` 在保留既有画布页的基础上，新增 6 个内置拍点驱动的 HTML/SVG + GSAP 实 DOM 语义模板与升级版 `save-card`（共 7 个），以及单期离线自定义场景 `custom-gsap`：
+
+| type | 主要字段与拍点 |
+|---|---|
+| `mechanism-flow` | 必填 `steps[{id,label,detail?,tag?,metric?,icon?,color?}]`（1–8），可选 `direction`（`horizontal`/`vertical`）、`links[{from,to,label?}]`。 |
+| `compare-matrix` | 必填 `columns[{id,label,tag?,accent?,highlight?}]`（2–5）与 `rows[{id,label,cells,note?}]`（1–6），可选 `winner`。单元格为字符串或 `{text,status}`（`good`/`warn`/`bad`/`neutral`）。 |
+| `data-chart` | 必填 `series[{id,label,value,color?,note?,highlight?}]`（1–10），可选 `chartKind`（`bar`/`horizontal-bar`/`line`/`donut`）、`unit`、`baseline`、`callout`。 |
+| `anatomy-zoom` | 必填 `subject{title,subtitle?,uri?,parts?}` 与 `callouts[{id,label,anchor,detail?,side?,partId?,color?}]`（1–6）。`anchor` 为归一化 `[0,1]` 坐标，`subject.uri` 引用离线图。 |
+| `timeline-story` | 必填 `milestones[{id,time,label,detail?,tag?,metric?,color?}]`（1–7），可选 `orientation`（`horizontal`/`stepped`）。 |
+| `artifact-diff` | 必填 `before`、`after`（各含 `label,tag?,lines[{id?,text,kind?}]`，`kind` 取 `context`/`added`/`removed`/`changed`），可选 `summary`。 |
+| `save-card`（升级） | 保持必填 `title`、至多 3 条 `points`、片尾 ≥3 秒与结论字高 ≥7%。显式设 `channel: "dom"` 或给出 `subtitle`/`badge`/`footer`/`theme`/`accent`/`events` 时走实 DOM GSAP 通道；默认无扩展字段保持兼容旧画布通道。 |
+| `custom-gsap` | 必填 `uri` 指向通过 `magic import --kind media` 导入的离线 `.mjs`/`.js`（`kind: "scene-module"`），可选 `assets` 别名映射（自动进入依赖闭包）、`config` 与 `events`。 |
+
+上述模板共支持可选 `title`、`subtitle`、`badge`、`theme`（`editorial`/`studio-dark`/`blueprint`）、`protectedRects` 与 `events[{action,target,frame|beatId,duration?}]`。拍点动作扩展支持 `reveal`、`focus`、`highlight`、`compare`、`zoom`、`advance`、`diff`、`custom`。
+
+`ShowResources/v1` 可选顶层 `layoutOverrides` 指向通过 `magic import --kind media` 导入的 `LayoutOverrides/v1` JSON 资产 URI 或内联对象，结构为 `{"schema":"LayoutOverrides/v1","pages":{"<instanceId|cardId>":{"<nodeId>":{"x":0,"y":0,"fontSize":48,"spacing":16}}}}`，并在规划期写入 `ShowPlan/v1.layoutOverrides`。

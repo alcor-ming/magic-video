@@ -14,6 +14,7 @@ from core.store.catalog.resolver import install, resolve
 from .archive import Budget, Limits
 from .glb import document, inspect_glb
 from .media import ZIP, inspect_media
+from .scene_module import inspect_scene_module
 from .static import TEXT, decode, scan_file, scan_text, suffix
 
 
@@ -23,6 +24,8 @@ def matches_kind(kind, extension):
         return kind == "font"
     if extension == "glb":
         return kind in ("glb", "model/gltf-binary")
+    if kind == "scene-module":
+        return extension in ("mjs", "js")
     if kind == extension:
         return True
     if extension in TEXT and extension != "svg":
@@ -71,7 +74,10 @@ def allowlist_gate(root, manifest, *, local_fingerprints=()):
 
 def static_gate(entries, *, urls=()):
     for path, entry in entries.items():
-        scan_file(path, entry.data, urls)
+        if entry.asset.kind.strip().casefold() == "scene-module":
+            inspect_scene_module(path, entry.data)
+        else:
+            scan_file(path, entry.data, urls)
         if suffix(path) == "glb":
             document(entry.data, urls)
         scan_text(json.dumps(plain(entry.asset), ensure_ascii=False), urls)
@@ -87,8 +93,12 @@ def binary_gate(entries, *, limits=Limits(), urls=(), local_fingerprints=()):
         data = entry.data
         if depth:
             require(not private_hit(hashlib.sha256(data).hexdigest(), local_fingerprints), "local-match")
-        scan_file(path, data, urls)
-        dimensions = inspect_media(path, data, limits.pixels, urls=urls, fingerprints=local_fingerprints)
+        if depth == 0 and entry.asset.kind.strip().casefold() == "scene-module":
+            inspect_scene_module(path, data)
+            dimensions = None
+        else:
+            scan_file(path, data, urls)
+            dimensions = inspect_media(path, data, limits.pixels, urls=urls, fingerprints=local_fingerprints)
         if suffix(path) == "json":
             value = strict_json(decode(data))
             if isinstance(value, dict) and value.get("schema") == "EvidenceClip/v1":

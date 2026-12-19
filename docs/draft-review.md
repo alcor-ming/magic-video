@@ -41,3 +41,23 @@ python3 -B -m apps.creator.entry preview --dev --root "$WORK_STORE" \
 正式 `preview` 和 `check` 均可传 `--feed-sheet /path/to/feed-sheet.png`。`check` 先跑开场门禁。草稿预览也支持此选项，记录同一构建的带水印画面。
 
 输出为 2400 × 298 PNG，取样时刻为 0、0.5、1、1.5、2 秒。画面以区域平均法缩至 480 × 270，每格上方标注请求时刻、量化帧号及相邻画面差异。短片超出末帧的时刻统一取末帧。旁置的 `feed-sheet.json` 包含源截图摘要、每对画面的归一化绝对像素差和 `meanFrameDiff0to2s`。输出父目录须已存在，路径须在 Work store 和安装代之外。
+
+## 开发预览 DOM 点选微调
+
+在 `magic preview --dev`（托管草稿或合成草稿）的草稿变体目录中，可放置并监听 `layoutOverrides.json`（`LayoutOverrides/v1`）。通过公开 CLI 附加 `--tweak` 启用交互微调：
+
+```sh
+# 单次草稿微调预览（输出带浮层截图、tweakNodes 与当前 layoutOverrides）
+python3 -B -m apps.creator.entry preview --dev --tweak --json --root "$WORK_STORE" \
+  --generation "$GENERATION" --draft-root "$DRAFT_ROOT" \
+  --work sample --variant wide --frames 248
+
+# 启动本机 127.0.0.1 浏览器点选微调服务（首行输出 url / browserUrl，刷新保留已落盘覆盖）
+python3 -B -m apps.creator.entry preview --dev --tweak --watch --json --root "$WORK_STORE" \
+  --generation "$GENERATION" --draft-root "$DRAFT_ROOT" \
+  --work sample --variant wide --frames 248
+```
+
+开发浮层挂载于 `<main>` 之外的 `#mv-dev-tweak`，支持在浏览器中点选模板或自定义场景里带 `data-node-id` 的 DOM 节点，即时调整 `x`/`y` 偏移、字号 `fontSize` 与间距 `spacing`，并原子写回当前隔离草稿目录内的 `layoutOverrides.json`，同时触发同帧热更。
+
+草稿微调严守 `DRAFT` 边界：非 `--dev` 的正式 `magic preview --tweak` 会被 `dev-isolation` 拒绝，绝不修改正式 Work store 或安装代。确认满意后，通过 `magic import --kind media --file layoutOverrides.json --uri asset://work/layout-overrides --expected-rev N`（或 `core/domain/work/overrides.py` 的 CAS 写入接口）按作品修订号正式提交。

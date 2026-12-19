@@ -414,6 +414,12 @@ function overlaysAt(plan, frame, primarySurface, transition) {
   return items
 }
 
+export function layoutOverridesFor(plan, primarySurface) {
+  const pages = plan.layoutOverrides?.pages
+  if (!pages || primarySurface?.kind !== 'Page') return null
+  return pages[primarySurface.instanceId] ?? pages[primarySurface.cardId] ?? null
+}
+
 export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   if (!Number.isSafeInteger(frame) || frame < 0 || frame >= plan.frames) throw RangeError(`invalid frame ${frame}`)
   const entry = plan.edit.find(item => active(item, frame))
@@ -462,6 +468,7 @@ export function evaluateFrame(plan, frame, cards = {}, brandRect) {
   return { schema: 'FrameState/v1', n: frame, stageFrame, ...(transition && {transition}), primarySurface, overlaySlot, localFrame, page, labels, caption,
     ...(overlays !== null && {overlays}),
     ...(shell.length && {shell}), ...(plan.beats && {beats:plan.beats.filter(b => active(b,frame))}),
+    ...(plan.layoutOverrides && {layoutOverrides:plan.layoutOverrides}),
     speakerPlate: hideSpeakerPlate ? null : plate ?? fallback,
     captionContext: { activeSpeakerId, speakerSide, hideSpeakerPlate }, camera, lighting, ...world }
 }

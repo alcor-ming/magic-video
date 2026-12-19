@@ -19,6 +19,8 @@ from core.domain.timeline.source import Source
 from core.domain.timeline.timebase import ID, LIMIT, REFERENCE, alignment_detail
 from core.store.works.files import read
 from distribution.admission.media import font, inspect_media
+from distribution.admission.scene_module import inspect_scene_module
+from .layout_overrides import parse_layout_overrides, validate_layout_overrides
 
 
 def imported(path):
@@ -501,6 +503,8 @@ def board_surfaces(surfaces, path, *, allow_content=False):
 
 
 def validate_teaching_assets(spec, catalog):
+    image_kinds = ("png", "jpg", "jpeg", "image", "image/png", "image/jpg", "image/jpeg", "svg", "image/svg+xml")
+    scene_asset_kinds = (*image_kinds, "json", "text", "font")
     for name, prop in spec.get("props", {}).items():
         if prop.get("type") == "glb":
             valid(catalog.assets[prop["uri"]].kind in ("glb", "model/gltf-binary"), "$.props."+name+".uri")
@@ -519,7 +523,20 @@ def validate_teaching_assets(spec, catalog):
             if overlay.get("kind") == "corner-evidence":
                 validate_media_item(overlay, f"$.stages.{sname}.overlays[{i}]", catalog, valid=valid)
     for name, page in spec.get("pages", {}).items():
-        if page["type"] != "evidence-inset":
+        kind = page.get("type")
+        if kind == "custom-gsap":
+            asset = catalog.assets[page["uri"]]
+            valid(asset.kind == "scene-module", "$.pages."+name+".uri")
+            inspect_scene_module(page["uri"], catalog.content[asset.uri])
+            for alias, uri in page.get("assets", {}).items():
+                item = catalog.assets[uri]
+                valid(item.kind.strip().casefold() in scene_asset_kinds, f"$.pages.{name}.assets.{alias}")
+            continue
+        if kind == "anatomy-zoom" and "uri" in page.get("subject", {}):
+            item = catalog.assets[page["subject"]["uri"]]
+            valid(item.kind.strip().casefold() in image_kinds, f"$.pages.{name}.subject.uri")
+            continue
+        if kind != "evidence-inset":
             continue
         asset = catalog.assets[page["uri"]]
         valid(asset.kind == "json" and asset.size <= 65536, "$.pages."+name+".uri")
@@ -537,7 +554,7 @@ def resources(value):
         if section == "hookSkin":
             hook_skin(entries, root)
             continue
-        if section in ("schema", "brand", "allowedOcclusions"):
+        if section in ("schema", "brand", "allowedOcclusions", "layoutOverrides"):
             continue
         valid(section in SECTIONS and isinstance(entries, dict), root)
         for key, item in entries.items():
@@ -678,6 +695,13 @@ def resources(value):
         valid(rule["target"] != rule["occluder"], at + ".occluder")
         valid(named(rule["reason"]), at + ".reason")
         span(rule, at)
+    if "layoutOverrides" in value:
+        overrides = value["layoutOverrides"]
+        if isinstance(overrides, str):
+            require(named(overrides) and URI.fullmatch(overrides), "invalid-uri", "$.layoutOverrides")
+            uris.setdefault(overrides, "$.layoutOverrides")
+        else:
+            validate_layout_overrides(overrides, "$.layoutOverrides")
     return uris
 
 
@@ -688,13 +712,22 @@ def load(kind, path):
         require(suffix == ".wav", "unknown-format")
         return data, audio(data)
     if kind == "media":
-        require(suffix in (".png", ".jpg", ".jpeg", ".wav", ".glb") or suffix[1:] in FONT_HEADERS, "unknown-format")
+        require(suffix in (".png", ".jpg", ".jpeg", ".wav", ".glb", ".svg", ".mjs", ".js", ".json")
+                or suffix[1:] in FONT_HEADERS, "unknown-format")
+        if suffix in (".mjs", ".js"):
+            inspect_scene_module(Path(path).name, data)
+            return data, dict(kind="scene-module")
+        if suffix == ".json":
+            parse_layout_overrides(data)
+            return data, dict(kind="json")
         if suffix == ".glb":
             from .model import clean_model
             data = clean_model(data)
         size = inspect_media(Path(path).name, data, 8_000_000)
         if suffix[1:] in FONT_HEADERS:
             return data, dict(kind="font")
+        if suffix == ".svg":
+            return data, dict(kind="svg")
         return data, dict(kind=suffix[1:], dimensions=size or (), color="sRGB" if size else "")
     value = text(data)
     if kind == "show":

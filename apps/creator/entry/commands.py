@@ -68,6 +68,7 @@ def commands():
             p.add_argument("--dev-root")
             p.add_argument("--draft-root")
             p.add_argument("--watch", action="store_true")
+            p.add_argument("--tweak", action="store_true")
             p.add_argument("--frames", type=int, nargs="+", default=[0])
         elif verb == "check":
             p.add_argument("--final", action="store_true")

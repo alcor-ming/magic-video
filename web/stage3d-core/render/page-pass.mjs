@@ -102,9 +102,19 @@ export function pagePass(T,renderer,width,height,legacy=false) {
     const output=target(slot)
     pass(output,lease.texture,lease.target ? 0 : 1)
     if (!diagnostics) return
-    const source=lease.target ? new Uint8Array(width*height*4) :
-      lease.texture.image.getContext('2d').getImageData(0,0,width,height).data
-    if (lease.target) renderer.readRenderTargetPixels(lease.target,0,0,width,height,source)
+    let source
+    if (lease.target) {
+      source = new Uint8Array(width*height*4)
+      renderer.readRenderTargetPixels(lease.target,0,0,width,height,source)
+    } else if (typeof lease.texture.image.getContext === 'function') {
+      source = lease.texture.image.getContext('2d').getImageData(0,0,width,height).data
+    } else {
+      const probe = new OffscreenCanvas(width,height)
+      const ctx = probe.getContext('2d')
+      ctx.drawImage(lease.texture.image,0,0,width,height)
+      source = ctx.getImageData(0,0,width,height).data
+      probe.width = probe.height = 0
+    }
     const result=new Uint8Array(source.length)
     renderer.readRenderTargetPixels(output,0,0,width,height,result)
     for (let i=0;i<source.length;i++) {

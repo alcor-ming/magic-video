@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, parse, relative } from 'node:path'
 import { web } from '../../distribution/runtime/recipe.mjs'
@@ -52,7 +52,11 @@ function synthetic({ devRoot, directory, work, variant }) {
   const path = join(directory, work, variant)
   const descriptor = JSON.parse(input(join(path, 'synthetic.json')))
   if (descriptor.schema !== 'SyntheticWork/v1' || !descriptor.audioId) throw Error('expected synthetic work')
-  return { files: ['show.yaml', 'alignment.yaml'].map(name => join(path, name)), audioId: descriptor.audioId }
+  return {
+    files: ['show.yaml', 'alignment.yaml', 'layoutOverrides.json'].map(name => join(path, name)),
+    overridesFile: join(path, 'layoutOverrides.json'),
+    audioId: descriptor.audioId,
+  }
 }
 
 function compile(python, request) {
@@ -81,7 +85,7 @@ function managed(options) {
   const descriptor = join(folder, 'draft.json')
   return {
     files() {
-      const paths = [descriptor, ...['show.yaml', 'alignment.yaml', 'resources.json'].map(name => join(folder, name))]
+      const paths = [descriptor, ...['show.yaml', 'alignment.yaml', 'resources.json', 'layoutOverrides.json'].map(name => join(folder, name))]
       try {
         const { assets, audioFile, envelopeFile } = JSON.parse(input(descriptor))
         for (const path of [...Object.values(assets ?? {}), audioFile, envelopeFile]) {
@@ -128,17 +132,35 @@ export function revisions() {
   })
 }
 
-async function present(open, { code, snapshot, bundle, clock }, n, inspectAudio) {
+async function present(open, { code, snapshot, bundle, clock }, n, inspectAudio, tweakOptions = null) {
   return open(code, snapshot.plan, { opening: false, bundle }, async ({ evaluate, capture, evidence }) => {
     await evaluate("(() => { const badge = document.createElement('strong'); badge.id='draft';" +
       "badge.style.cssText='position:fixed;top:0;left:0;padding:.5vw 1vw;background:#ae0053;" +
       "color:white;font:bold 3vw monospace;z-index:2147483647';badge.textContent=" +
       JSON.stringify(snapshot.stale ? staleMark : 'DRAFT') + "; document.body.append(badge) })()")
-    const { png, state } = await capture(n)
+    let { png, state } = await capture(n)
+    let tweakNodes
+    if (tweakOptions?.enabled && state.primarySurface?.kind === 'Page') {
+      const { buildTweakOverlayScript } = await import('./tweak-overlay.mjs')
+      await evaluate(buildTweakOverlayScript({
+        initialOverrides: snapshot.plan.layoutOverrides ?? { schema: 'LayoutOverrides/v1', pages: {} },
+        pageId: state.primarySurface.instanceId,
+        initialSelect: tweakOptions.select ?? null,
+      }))
+      tweakNodes = await evaluate(`(() => {
+        const root = document.querySelector('#page > .mv-dom-page:not([hidden])')
+        if (!root) return []
+        return [...new Set([...root.querySelectorAll('[data-node-id]')].filter(el => el.dataset.tweakable !== 'false').map(el => el.dataset.nodeId))]
+      })()`)
+      const recaptured = await capture(n)
+      png = recaptured.png
+      state = recaptured.state
+    }
     const mediaElements = inspectAudio ? await evaluate("document.querySelectorAll('audio,video').length") : undefined
     if (mediaElements) throw Error('draft host must be silent')
     return freeze({ ...marks, watermark: snapshot.watermark, n: state.n, snapshot,
       stale: snapshot.stale, error: snapshot.error, ...(inspectAudio ? { mediaElements, clock } : {}),
+      ...(tweakOptions?.enabled ? { tweakNodes: tweakNodes ?? [] } : {}),
       png: png.toString('base64'), renderer: evidence.gl.renderer, pid: evidence.host.pid })
   })
 }
@@ -148,8 +170,9 @@ export async function withDraft(options, run) {
   const source = fixed ? managed(options) : synthetic(options)
   const inputFiles = fixed ? source.files : () => source.files
   const compileInputs = fixed ? source.compile : () => {
-    const [show, alignment] = inputFiles().map(input)
-    const result = compile(options.python, { show, alignment, audioId: source.audioId, withClock: Boolean(options.audioSync) })
+    const [show, alignment] = source.files.slice(0, 2).map(input)
+    const layoutOverrides = existsSync(source.overridesFile) ? input(source.overridesFile) : null
+    const result = compile(options.python, { show, alignment, audioId: source.audioId, withClock: Boolean(options.audioSync), layoutOverrides })
     return options.audioSync ? result : { plan: result }
   }
   const builds = revisions()
@@ -207,13 +230,15 @@ export async function withDraft(options, run) {
         const fallback = error => ({ ...displayed, snapshot: staleSnapshot(displayed.snapshot, error, fixed) })
         try {
           if (rejected?.seq === pending.snapshot.buildSeq) pending = fallback(pending.snapshot.error ?? rejected.error)
-          result = await present(open, pending, n, fixed || options.audioSync)
+          const tweakOpts = options.tweak ? { enabled: true, select: options.tweakNode ?? null } : null
+          result = await present(open, pending, n, fixed || options.audioSync, tweakOpts)
         } catch (error) {
           if (id !== request || !displayed || (!fixed && n !== frame) ||
               pending.snapshot.buildSeq === displayed.snapshot.buildSeq) throw error
           if (fixed) rejected = { seq: pending.snapshot.buildSeq, error: error.message }
           pending = fallback(error.message)
-          result = await present(open, pending, n, fixed || options.audioSync)
+          const tweakOpts = options.tweak ? { enabled: true, select: options.tweakNode ?? null } : null
+          result = await present(open, pending, n, fixed || options.audioSync, tweakOpts)
         }
         if (id !== request) throw Error('superseded draft seek')
         if (version() !== last) continue

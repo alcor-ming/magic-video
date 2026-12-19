@@ -72,7 +72,7 @@ function bindingsFor(spec = {}) {
       bindings.hookSkin = entries
       continue
     }
-    if (['schema', 'brand', 'allowedOcclusions'].includes(section)) continue
+    if (['schema', 'brand', 'allowedOcclusions', 'layoutOverrides'].includes(section)) continue
     if (!Object.hasOwn(bindings, section) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
       throw Error(`invalid $.${section}`)
     }
@@ -301,7 +301,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
     root.dataset.compositionId = plan.id
     const family = getComputedStyle(root).fontFamily
     shellRenderer = plan.shellRuns?.length ? createShellRenderer(plan, bindings, bitmaps, family) : null
-    const { canvas:world, assistOverlays:assistLayer, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
+    const { canvas:world, page:pageHost, assistOverlays:assistLayer, compose, brandRect } = layers(root, plan, bindings, diagnostics, bundle?.resources && icons)
     const assist = { media: assistMedia, family: getComputedStyle(root).fontFamily }
     assistOverlays = plan.stage.overlays?.length ? createAssistOverlays(assistLayer, plan, bindings, motion, assistMedia) : null
     canvas = world
@@ -332,14 +332,14 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       pool ??= surfacePool(THREE,plan.width,plan.height)
       const inputs = freeze({family,shell,fps:plan.fps,fonts:Object.keys(bindings.fonts),brand:bindings.brand,
         reserved:[...reserved,subtitleRect,...(brandRect?[brandRect]:[]),...(shell?Object.values(shellRects):[])],
-        instanceId:source.instanceId,frames:plan.assets[source.cardId].frames,beats:plan.beats ?? [],
+        instanceId:source.instanceId,cardId:source.cardId,frames:plan.assets[source.cardId].frames,beats:plan.beats ?? [],
         offset:source.sourceIn-source.inFrame})
       const factory=spec.type==='calibration-grid' ? calibrationPage : createPage
       const page = instances[source.instanceId] = factory(spec,inputs,pool)
       const start=source.sourceIn-(via?.path?.prerollFrames ?? 0)
       await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d'),context,compositor,
         renderer:stage.renderer,width:plan.width,height:plan.height,props:bindings.props,assets:bundle?.assets,
-        bitmaps,gsap:motion.gsap,motion},
+        bitmaps,gsap:motion.gsap,motion,pageHost,brandRect,fontsSpec:bindings.fonts,layoutOverrides:plan.layoutOverrides},
         [start,source.sourceIn+span[1]-span[0]+(next?.path?.postrollFrames ?? 0)])
       if (spec.type==='diorama-3d') page.textureFrame(start).release()
     }
@@ -365,9 +365,11 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       inspectOptions(options,inspection && state.primarySurface.kind==='Stage')
       let projection,verifiedPageBytes
       const t=state.transition, world=state.primarySurface.kind==='Stage'
-      const faces=t?.faces ?? []
+      const faces=t?.faces ? [...t.faces] : []
       if (world && t?.carrier) faces.push(t)
-      const textured = !world && Boolean(instances[state.primarySurface.instanceId]?.textureFrame)
+      const activeInstance = !world ? instances[state.primarySurface.instanceId] : null
+      const domPage = !world && activeInstance?.channel === 'dom' && !t?.faces
+      const textured = !world && !domPage && Boolean(activeInstance?.textureFrame)
       if (textured && !t?.faces) {
         faces.push({source:state.primarySurface,localFrame:state.localFrame})
       }
@@ -380,7 +382,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
             projection=compositor.world(()=>stage.render(still,options))
             worldSubmissions++
           } else {
-            const lease=instances[source.instanceId].textureFrame(localFrame)
+            const lease=await instances[source.instanceId].textureFrame(localFrame,'full',{layoutOverrides:state.layoutOverrides})
             leases.push(lease)
             verifiedPageBytes=compositor.draw(lease,diagnostics,i)
             pagePasses++
@@ -408,9 +410,23 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
         const page = state.primarySurface.kind === 'Page'
         const labels = page ? state.labels.map(label=>plan.titles.includes(label) ?
           {...label,text:bindings.texts[label.text]} : label) : state.labels
-        const layout = compose({...state,labels}, { textured, shellCards })
-        assistOverlays?.apply(state, projection?.anchors2d, overlayUrls)
-        motion.seek(frame, frame * plan.fps.q / plan.fps.p)
+        const layout = compose({...state,labels}, {
+          textured,
+          domPage,
+          domInstance: activeInstance,
+          shellCards,
+          beforeMeasure(safeZone) {
+            if (domPage && activeInstance) {
+              activeInstance.renderDom(state.localFrame, {
+                safeZone,
+                layoutOverrides: state.layoutOverrides,
+                active: true,
+              })
+            }
+            assistOverlays?.apply(state, projection?.anchors2d, overlayUrls)
+            motion.seek(frame, frame * plan.fps.q / plan.fps.p)
+          },
+        })
         const overlayRects = assistOverlays ? assistOverlays.measure(state) : []
         if (overlayRects.length) layout.overlays = overlayRects
         let shellLead

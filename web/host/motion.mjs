@@ -5,6 +5,8 @@ function freezeClock() {
   gsap.ticker.sleep()
 }
 
+gsap.config({ force3D: false })
+gsap.defaults({ force3D: false })
 freezeClock()
 
 export { gsap }

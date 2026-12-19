@@ -4,7 +4,10 @@ import { assistOverlayStyle } from './assist-overlays.mjs'
 const style = `
 *{box-sizing:border-box}
 body{margin:0;font-family:"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
-main,canvas,#page,#labels,svg{position:absolute;inset:0;width:100%;height:100%}
+main,canvas,#page,#labels,#page-svg,.mv-dom-page{position:absolute;inset:0;width:100%;height:100%}
+.mv-dom-page{overflow:hidden;isolation:isolate}
+.mv-dom-page[hidden]{display:none}
+#page-svg>svg,#portrait>svg,.plate i>svg,#labels svg{position:absolute;inset:0;width:100%;height:100%}
 #page{background:#fcf0d5;color:#502738}
 #labels{color:#552d27;font-weight:800}
 #labels div{position:absolute}
@@ -457,6 +460,10 @@ export function layers(root, plan, resources, diagnostics, icons) {
   canvas.width = plan.width
   canvas.height = plan.height
   const page = element(root, 'section', 'page')
+  const pageSvg = element(page, 'div', 'page-svg')
+  pageSvg.hidden = true
+  const pageDiag = element(page, 'div', 'page-diag')
+  pageDiag.hidden = true
   const assistOverlays = element(root, 'section', 'assist-overlays')
   assistOverlays.hidden = true
   const portrait = element(root, 'aside', 'portrait')
@@ -504,7 +511,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
   if (resources.pages && Object.values(resources.pages).some(p=>p.type)) labels.style.willChange = 'transform'
   const caption = plan.captions.length ? element(root, 'div', 'caption') : null
   caption?.setAttribute('role', 'status')
-  function compose(state, { textured = Boolean(state.page?.texts), shellCards = [] } = {}) {
+  function compose(state, { textured = Boolean(state.page?.texts && state.page?.channel !== 'dom'), domPage = false, domInstance = null, shellCards = [], beforeMeasure = null } = {}) {
     const { n, overlaySlot, primarySurface } = state
     const isPage = primarySurface.kind === 'Page'
     const safeZone = safeZoneFor(state, brandRect)
@@ -514,14 +521,22 @@ export function layers(root, plan, resources, diagnostics, icons) {
       lastSafeZoneKey = safeKey
     }
     if (isPage) assistOverlays.hidden = true
+    const showDom = isPage && domPage && !state.transition?.faces
+    const showLegacySvg = isPage && !textured && !domPage && !state.transition?.faces
     canvas.hidden = isPage && !textured && !state.transition?.faces
-    page.hidden = !isPage || textured
-    page.replaceChildren()
-    if (isPage && !textured) {
-      svg(page, state.page.pagePrimitives, '0 0 1920 1080')
-      if (icons) page.querySelector('svg').setAttribute('preserveAspectRatio', 'none')
-      if (diagnostics) stamp(page, n, 1)
+    page.hidden = !showDom && !showLegacySvg
+    pageSvg.hidden = !showLegacySvg
+    pageSvg.replaceChildren()
+    pageDiag.hidden = !(diagnostics && (showDom || showLegacySvg))
+    pageDiag.replaceChildren()
+    if (!showDom) {
+      for (const node of page.querySelectorAll(':scope > .mv-dom-page')) node.hidden = true
     }
+    if (showLegacySvg) {
+      svg(pageSvg, state.page.pagePrimitives, '0 0 1920 1080')
+      if (icons) pageSvg.querySelector('svg').setAttribute('preserveAspectRatio', 'none')
+    }
+    if (diagnostics && (showDom || showLegacySvg)) stamp(pageDiag, n, 1)
     portrait.hidden = !overlaySlot
     portrait.replaceChildren()
     if (overlaySlot) portraitIcon(portrait, overlaySlot, speakers, icons)
@@ -564,6 +579,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
       const kick = Math.sin(Math.PI*(n-start+.5)/(end-start))
       hook.style.transform = `rotate(${-2+3*kick}deg) translateY(${-9*kick}px)`
     }
+    beforeMeasure?.(safeZone)
     const blockers = [...labels.querySelectorAll('div:not(.hook)')].map(node => ({ id: node.className, rect: bounds(node) }))
     if (brandRect) blockers.push({ id: 'brand', rect: brandRect })
     const proofEntries = textured ? [...state.page.texts] : []
@@ -580,6 +596,14 @@ export function layers(root, plan, resources, diagnostics, icons) {
         areas.push(area)
       }
     }
+    if (showDom && domInstance) {
+      const reservedAreas = [...(domInstance.inputs?.reserved ?? []), subtitleRect, ...blockers.map(b => b.rect)]
+      if (overlaySlot) reservedAreas.push(bounds(portrait))
+      domInstance.measureDom(state, { reserved: reservedAreas, captionAreas: areas, frame: n })
+      for (const { bounds: rect, readIntent, role } of state.page?.texts ?? []) {
+        if (readIntent === 'required') blockers.push({ id: role, rect })
+      }
+    }
     if (proofEntries.length && Object.keys(resources.fonts).length) {
       // CDP verifies glyph coverage for rasterized page text and top-level shell nameplates.
       for (const { source, size, weight } of proofEntries) {
@@ -591,7 +615,7 @@ export function layers(root, plan, resources, diagnostics, icons) {
         probe.textContent = source
       }
     }
-    if (isPage && state.page?.texts?.length) {
+    if (isPage && !showDom && state.page?.texts?.length) {
       areas.push(subtitleRect, ...blockers.map(b => b.rect))
       if (overlaySlot) areas.push(bounds(portrait))
       for (const { bounds: rect, readIntent, role } of state.page.texts) {
@@ -607,5 +631,5 @@ export function layers(root, plan, resources, diagnostics, icons) {
       overflow: hook && (overflow || hook.scrollWidth > hook.clientWidth || hook.scrollHeight > hook.clientHeight),
       blockers, obstacles: blockers.map(b => b.rect), safeZone }
   }
-  return { canvas, assistOverlays, compose, brandRect }
+  return { canvas, page, assistOverlays, compose, brandRect }
 }

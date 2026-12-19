@@ -253,3 +253,16 @@ beats:
 1. **铰链板屏面内容**：在 `props.<id>.surfaces.<name>` 下添加 `defaultContent` 或 `feeds`（`image`、`card`、`thumbnail`、`evidence`）。非 Portal 期间直接渲染在三维屏面；进入与退出 Portal 转场时自动交棒给 B 面，无闪屏或残留。
 2. **桌面道具拍点动作**：在 `show.yaml` 的 `stage.actions` 中使用 `<prop>.show`、`popUp`、`flipY`、`move`、`highlight`、`glow` 组合显隐、弹出、翻面、高亮与多段位移。
 3. **前景轻浮层**：在 `stages.<id>.overlays` 中声明 `keyword-pop`、`data-contrast`、`corner-evidence`、`step-progress`、`opinion-bubble`、`pointer-callout` 六类原语。优先使用默认安全区 `slot`（避让品牌门牌、双角壳与字幕条），`pointer-callout` 的 `targetAnchor` 可直接追踪三维舞台节点支点。`check` 与预览阶段会在 GSAP 定位后强制执行脸眼区及安全区碰撞门禁。
+
+### 自定义 GSAP 场景与版面微调导入
+
+除 7 个内置语义模板（`mechanism-flow`、`compare-matrix`、`data-chart`、`anatomy-zoom`、`timeline-story`、`artifact-diff` 与升级版 `save-card`）外，可为单期作品离线导入自定义 HTML/SVG + GSAP 场景模块与 `layoutOverrides.json`：
+
+```sh
+magic import --root "$WORKS" --generation "$GEN" --work sample --variant wide --expected-rev 5 \
+  --kind media --file scene.mjs --uri asset://work/custom-scene
+magic import --root "$WORKS" --generation "$GEN" --work sample --variant wide --expected-rev 6 \
+  --kind media --file layoutOverrides.json --uri asset://work/layout-overrides
+```
+
+自定义 `.mjs`/`.js` 须导出 `mount({ container, gsap, beats, safeZone, assets, fps })` 并返回 `{ seek(frame), dispose?(), destroy?() }`，导入与规划均执行离线准入扫描（拒绝外链、`fetch`/`WebSocket`、`<video>`/`<audio>`/`<iframe>`/`<canvas>`、远程字体、路径穿越及非确定性时钟）。在 `resources.json` 中通过 `pages.<id>.type = "custom-gsap"` 绑定模块 `uri` 与可选 `assets`，并通过顶层 `layoutOverrides: "asset://work/layout-overrides"` 绑定已提交的微调文件；所有依赖自动进入闭包并随正式交付和离线归档复现。
