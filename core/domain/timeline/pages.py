@@ -2,6 +2,61 @@
 from fractions import Fraction
 from math import ceil
 
+from contracts.show.pages import STAGE3D_TYPES
+
+STAGE3D_ALL_TYPES = (*STAGE3D_TYPES, "diorama-3d", "custom-stage3d")
+
+
+def _bind_stage3d_page(page, name, surface, entry, beats, page_frames, valid):
+    path = "$.pages." + name
+    start, end = entry["span"]
+
+    def check_beat(beat_id, expected_action, *, target=None, duration=None):
+        beat = beats.get(beat_id)
+        valid(beat and start <= beat["anchor"] and beat["span"][1] <= end, path + ".beatId")
+        valid(duration is None or duration == beat["span"][1] - beat["anchor"], path + ".duration")
+        valid("readWindow" not in beat or beat["readWindow"][1] <= end, path + ".readWindow")
+        valid(not beat.get("screenIds") or surface["instanceId"] in beat["screenIds"], path + ".beatId")
+        if expected_action is not None:
+            valid(beat["action"] == expected_action, path + ".action")
+        if target is not None:
+            valid("cardId" not in beat or beat["cardId"] == target, path + ".target")
+        return surface["sourceIn"] + beat["anchor"] - start
+
+    strict_tracks = [node["keys"] for node in page.get("nodes", []) if "keys" in node]
+    if "camera" in page:
+        strict_tracks.append(page["camera"])
+    for track in strict_tracks:
+        last = -1
+        for event in track:
+            frame = event.get("frame")
+            if "beatId" in event:
+                frame = check_beat(event["beatId"], event.get("action", "morph"))
+            elif isinstance(frame, str):
+                # TimeRef resolved and bounds-checked in compile_stage3d_schedules (plan.py).
+                continue
+            valid(last < frame < page_frames, path + ".frame")
+            last = frame
+
+    last_ev = -1
+    for event in page.get("events", ()):
+        frame = event.get("frame")
+        if "beatId" in event:
+            frame = check_beat(event["beatId"], event["action"],
+                               target=event.get("target"), duration=event.get("duration"))
+        elif isinstance(frame, str):
+            continue
+        valid(last_ev <= frame < page_frames, path + ".frame")
+        last_ev = frame
+
+    for group in ("strips", "callouts"):
+        for item in page.get(group, ()):
+            if "enterBeatId" in item:
+                frame = check_beat(item["enterBeatId"], None)
+                valid(0 <= frame < page_frames, f"{path}.{group}.enterBeatId")
+            elif "enterFrame" in item and not isinstance(item["enterFrame"], str):
+                valid(0 <= item["enterFrame"] < page_frames, f"{path}.{group}.enterFrame")
+
 
 EVIDENCE_BEAT_ACTIONS = ("morph", "zoom", "focus", "highlight", "reveal", "advance", "point", "impact", "pop", "flip", "stamp")
 
@@ -32,6 +87,9 @@ def bind_pages(spec, plan, valid):
         path = "$.pages."+name
         start, end = entry["span"]
         page_frames = plan["assets"][name]["frames"]
+        if page.get("type") in STAGE3D_ALL_TYPES:
+            _bind_stage3d_page(page, name, surface, entry, beats, page_frames, valid)
+            continue
         if page.get("type") == "save-card":
             fps = plan["fps"]
             valid(end == plan["frames"] and end-start >= ceil(Fraction(3*fps["p"], fps["q"])), path)

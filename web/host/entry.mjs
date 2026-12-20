@@ -324,10 +324,20 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   }
   try {
     if (bundle?.resources) await bindBundle(freeze(bundle), bindings, plan, bitmaps, icons, sources, mode, inspection, preparedPaper)
+    const glbUris = new Set()
     for (const prop of Object.values(bindings.props)) {
-      if (prop.type !== 'glb') continue
+      if (prop.type === 'glb') glbUris.add(prop.uri)
+    }
+    for (const page of Object.values(bindings.pages)) {
+      if (page?.type !== 'custom-stage3d' || !page.assets) continue
+      for (const uri of Object.values(page.assets)) {
+        const asset = bundle?.assets?.[uri]
+        if (asset && ['glb', 'model/gltf-binary'].includes(asset.kind)) glbUris.add(uri)
+      }
+    }
+    if (glbUris.size) {
       const {MeshoptDecoder} = await import('three/addons/libs/meshopt_decoder.module.js')
-      await models.load(prop.uri,bundle.assets[prop.uri],MeshoptDecoder)
+      for (const uri of glbUris) await models.load(uri, bundle.assets[uri], MeshoptDecoder)
     }
     const preparedAt = performance.now()
     for (const [name, asset] of Object.entries(plan.assets)) {
@@ -379,6 +389,7 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       const inputs = freeze({family,shell,fps:plan.fps,fonts:Object.keys(bindings.fonts),brand:bindings.brand,
         reserved:[...reserved,subtitleRect,...(brandRect?[brandRect]:[]),...(shell?Object.values(shellRects):[])],
         instanceId:source.instanceId,cardId:source.cardId,frames:plan.assets[source.cardId].frames,beats:plan.beats ?? [],
+        stage3dSchedule:plan.stage3dSchedules?.[source.instanceId] ?? null,
         offset:source.sourceIn-source.inFrame,
         ...(plan.evidenceSchedules?.[source.instanceId] ? {compiledEvidence:plan.evidenceSchedules[source.instanceId]} : {})})
       const factory=spec.type==='calibration-grid' ? calibrationPage : createPage
@@ -386,9 +397,11 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       const start=source.sourceIn-(via?.path?.prerollFrames ?? 0)
       await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d'),context,compositor,
         renderer:stage.renderer,width:plan.width,height:plan.height,props:bindings.props,assets:bundle?.assets,
-        bitmaps,gsap:motion.gsap,motion,pageHost,brandRect,fontsSpec:bindings.fonts,layoutOverrides:plan.layoutOverrides,loadAsset},
+        bitmaps,gsap:motion.gsap,motion,mode,pageHost,brandRect,fontsSpec:bindings.fonts,layoutOverrides:plan.layoutOverrides,loadAsset},
         [start,source.sourceIn+span[1]-span[0]+(next?.path?.postrollFrames ?? 0)])
-      if (spec.type==='diorama-3d') page.textureFrame(start).release()
+      if (['diorama-3d','papercraft-board','papercraft-notebook','custom-stage3d'].includes(spec.type)) {
+        page.textureFrame(start).release()
+      }
     }
     const sample = frame => evaluateFrame(plan, frame, cards, brandRect)
     await document.fonts.ready

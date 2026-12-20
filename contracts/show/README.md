@@ -288,3 +288,16 @@ bounds 在 1920×1080 设计面内计量，protectedRects 用百分比。小窗�
 上述模板共支持可选 `title`、`subtitle`、`badge`、`theme`（`editorial`/`studio-dark`/`blueprint`）、`protectedRects` 与 `events[{action,target,frame|beatId,duration?}]`。拍点动作扩展支持 `reveal`、`focus`、`highlight`、`compare`、`zoom`、`advance`、`diff`、`custom`。
 
 `ShowResources/v1` 可选顶层 `layoutOverrides` 指向通过 `magic import --kind media` 导入的 `LayoutOverrides/v1` JSON 资产 URI 或内联对象，结构为 `{"schema":"LayoutOverrides/v1","pages":{"<instanceId|cardId>":{"<nodeId>":{"x":0,"y":0,"fontSize":48,"spacing":16}}}}`，并在规划期写入 `ShowPlan/v1.layoutOverrides`。
+
+### B 面 Three.js 与 GSAP 物理纸艺互动案例套件
+
+`ShowResources/v1.pages` 在与 A 面共享唯一 Three.js 实例、唯一 WebGL2 上下文和纸艺光照/材质的前提下，新增三类拍点驱动（支持整数帧、`beatId` 以及直接 `@cue`/`@word` TimeRef）的三维纸艺互动页及单期离线自定义 3D 案例模块：
+
+| type | 主要字段与拍点 |
+|---|---|
+| `papercraft-board` | 必填 `strips[{id,text,at,subtext?,badge?,color?,size?,thickness?,tiltDeg?,pinColor?,enterFrame?,enterBeatId?}]`（1–8）；可选 `board`（`chalkboard`/`cork`）、`lighting`（`day`/`dusk`/`night`）、`links[{from,to,color?,style?}]`（`chalk`/`yarn`/`dashed`）、`cameraFollow`（默认 `true`）、`camera`、`events`。拍点动作支持 `insert`/`pop`/`reveal`/`impact`（纸条拍贴回弹与图钉落钉阴影）、`focus`/`highlight`/`zoom`/`morph`/`point`（高亮与三维机位跟随）。 |
+| `papercraft-notebook` | 必填 `spreads[{id,left?,right?,popup?,highlights?,stamps?}]`（1–6）；可选 `lighting`、`desk`（`studio`/`cutting-mat`/`blueprint`/`wood`）、`coverColor`/`paperColor`/`deskColor`、`camera`、`events`。`popup.kind` 取 `origami-prism`/`arch-bridge`/`layered-cards`/`lantern-fold`/`step-pyramid`。拍点动作支持 `flip`/`advance`（曲面 3D 翻页与折纸自动折叠/弹起）、`pop`/`open`/`reveal`（折纸弹窗回弹）、`highlight`（荧光笔斜头笔触渐进描绘）、`stamp`/`impact`（木柄印章下落盖印与永久油墨印记）、`focus`/`zoom`。 |
+| `diorama-3d`（升级） | 保持原有 `nodes/camera/lighting` 完全兼容；新增可选 `desk`（`studio`/`cutting-mat`/`blueprint`/`wood`）、`props` 形状 `exploded-lantern`、节点 `explode{vector?,distance?,parts?}`、关键帧 `explode`/`lift`/`scale`/`highlight`、`callouts[{id,nodeId,partId?,localAnchor?,label,detail?,badge?,side?,color?,enterFrame?,enterBeatId?}]`（3D 空间锚点与安全区引线标注）及 `events`（`open`/`close`/`extrude`/`reveal`/`focus`/`highlight`/`zoom`/`point`/`advance`/`morph`/`pop`）。 |
+| `custom-stage3d` | 必填 `uri` 指向通过 `magic import --kind media` 导入的离线 `.mjs`/`.js`（`kind: "scene-module"`），额外执行 3D 单上下文安全准入（禁止 `WebGLRenderer`/`OffscreenCanvas`/`getContext`/`document`/`window` 等）；可选 `lighting`、`props`（自动预载 GLB）、`assets`（支持图片/JSON/SVG/文本/字体与 GLB）、`config`、`events`。 |
+
+页面内直接声明的 `@cue`/`@word` 时间引用在规划期经 `compile_stage3d_schedules` 按有理帧率统一量化并写入 `ShowPlan/v1.stage3dSchedules` 与 `CompileReport`（更换配音或偏移对齐后自动联动重算）。

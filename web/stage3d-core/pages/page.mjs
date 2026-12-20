@@ -1,16 +1,62 @@
+import { customStage3d } from './custom-stage3d.mjs'
 import { diorama } from './diorama.mjs'
 import { createDomPage } from './dom-runtime.mjs'
 import { prepareClip } from './evidence.mjs'
-import { intersects } from '../evaluate/frame.mjs'
+import { intersects, resolveStage3dTiming } from '../evaluate/frame.mjs'
 import { drawing, fibers, raster } from './art.mjs'
 import { board, saveCard } from './board.mjs'
 import { cardPage, cutaway } from './card.mjs'
 import { machine } from './machine.mjs'
+import { papercraftBoard } from './papercraft-board.mjs'
+import { papercraftNotebook } from './papercraft-notebook.mjs'
 import { DOM_TEMPLATES, isDomPageSpec } from './templates/index.mjs'
 import { simulation } from './ui.mjs'
 
 const templates = new Map([['blueprint-board',board],['desk-machine',machine],['sim-ui',simulation],
   ['save-card',saveCard],['card-page',cardPage]])
+const stage3dPages = new Map([
+  ['diorama-3d', diorama],
+  ['papercraft-board', papercraftBoard],
+  ['papercraft-notebook', papercraftNotebook],
+  ['custom-stage3d', customStage3d],
+])
+
+function scheduleStage3d(spec, inputs) {
+  const { beats = [], offset = 0, frames, instanceId, stage3dSchedule = null } = inputs
+  const linked = new Map()
+  const collect = items => { for (const b of items) linked.set(b.beatId, b) }
+  const resolveList = (rows, compiledFrames, strict, defaultAction = null) => {
+    const { resolved, linked: hits } = resolveStage3dTiming(rows, {
+      beats, offset, frames, instanceId, compiledFrames, strict, defaultAction,
+    })
+    collect(hits)
+    return resolved
+  }
+  const resolveEnter = (items, compiledMap) => items?.map(item => {
+    if (compiledMap && Number.isSafeInteger(compiledMap[item.id])) {
+      return { ...item, enterFrame: compiledMap[item.id] }
+    }
+    if (item.enterBeatId) {
+      const beat = beats.find(b => b.beatId === item.enterBeatId)
+      if (!beat || (beat.screenIds?.length && !beat.screenIds.includes(instanceId))) {
+        throw Error('invalid page beat ' + item.enterBeatId)
+      }
+      linked.set(beat.beatId, beat)
+      const frame = beat.anchor + offset
+      if (!Number.isSafeInteger(frame) || frame < 0 || frame >= frames) throw Error('invalid page key')
+      return { ...item, enterFrame: frame }
+    }
+    return item
+  })
+  const events = spec.events ? resolveList(spec.events, stage3dSchedule?.events, false) : []
+  const camera = spec.camera ? resolveList(spec.camera, stage3dSchedule?.camera, true, 'morph') : undefined
+  const nodes = spec.nodes?.map(node => node.keys
+    ? { ...node, keys: resolveList(node.keys, stage3dSchedule?.nodeKeys?.[node.id], true, 'morph') }
+    : node)
+  const strips = resolveEnter(spec.strips, stage3dSchedule?.strips)
+  const callouts = resolveEnter(spec.callouts, stage3dSchedule?.callouts)
+  return { ...spec, events, camera, nodes, strips, callouts, linked: [...linked.values()] }
+}
 
 const EVIDENCE_BEAT_ACTIONS = new Set(['morph', 'zoom', 'focus', 'highlight', 'reveal', 'advance', 'point', 'impact', 'pop', 'flip', 'stamp'])
 
@@ -165,9 +211,10 @@ export function createPage(source,inputs,pool) {
   }
   let custom
   let draw = typeof source.evaluate === 'function' ? cutaway : templates.get(source.type)
-  const setup = source.type==='diorama-3d' ? diorama : source.type==='evidence-inset' ? prepareClip : null
+  const isStage3d = stage3dPages.has(source.type)
+  const setup = isStage3d ? stage3dPages.get(source.type) : source.type==='evidence-inset' ? prepareClip : null
   if (!draw && !setup) throw Error('unsupported page '+source.type)
-  const spec = schedule(source,inputs)
+  const spec = isStage3d ? scheduleStage3d(source,inputs) : schedule(source,inputs)
   let measure, range, disposed = false, current
   async function prepare(handles,span,signal) {
     signal?.throwIfAborted()

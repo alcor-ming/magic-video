@@ -313,3 +313,12 @@ magic import --root "$WORKS" --generation "$GEN" --work sample --variant wide --
 
 - 音频平移后执行 `plan` 会自动重算所有 `@cue` / `@word` 与 `beatId` 对应的镜头、聚光灯及标注帧号，并在 `CompileReport` 记录源路径依赖。
 - 浮动 `callout` 与 `loupe` 自动避让品牌门牌、双角壳与字幕保留区；审片时应同时核对 1:1 高清原画锐度、推拉定格帧的标注零漂移以及双角壳/字幕无遮挡。
+
+### B 面三维物理纸艺互动案例与自定义 3D 模块
+
+B 面支持三套与 A 面共享唯一 Three.js 实例、唯一 WebGL2 上下文与纸艺光影的拍点驱动（`@cue`/`@word`/`beatId`）三维物理纸艺套件，以及单期受控离线自定义 3D 案例模块，全部原生兼容 Portal/Disc 转场与顶层双角壳：
+
+1. **3D 纸艺黑板/软木板（`papercraft-board`）**：在 `resources.json` 的 `pages.<id>` 中声明 `board`（`chalkboard` 或 `cork`）、带真实纸板厚度 `thickness` 与图钉颜色 `pinColor` 的 `strips`、连线 `links`（粉笔线或下垂毛线）及拍点 `events`（`insert`/`pop`/`impact` 触发纸条拍贴回弹与图钉落钉投射真实阴影，`focus`/`zoom`/`highlight` 触发三维机位跟随）。
+2. **3D 曲面翻页手账与折纸弹窗（`papercraft-notebook`）**：声明多组 `spreads`（左右页文案/图示、`popup` 立体折纸结构、`highlights` 荧光笔行槽与 `stamps` 盖印目标），通过 `flip`/`advance` 触发真实曲面弯曲翻页与折纸起落、`highlight` 触发斜头荧光笔笔触渐进描红、`stamp`/`impact` 触发木柄印章物理下落并在纸面留下永久印记。
+3. **升级版桌面实物道具与 GLB 零件爆炸图（`diorama-3d`）**：为既有 `diorama-3d` 添加切割垫/蓝图桌面 `desk`、`exploded-lantern` 多件纸艺装配件或带多子网格的离线 GLB、节点 `explode` 与 `events`（`open`/`extrude`/`close`/`highlight` 弹性爆炸分离），以及带三维物理锚钉与安全区自动避让的 3D 空间引线标注 `callouts`。
+4. **单期受控离线自定义 3D 案例模块（`custom-stage3d`）**：先用 `magic import --kind media --file case3d.mjs --uri asset://work/case3d` 导入离线模块（复用 `scene-module` 零网络/零时钟漂移准入并阻断创建第二画布、第二 `WebGLRenderer` 或直接访问 DOM），再在 `pages.<id>` 中以 `type: "custom-stage3d"` 绑定 `uri`、可选 `props` 与离线 `assets`（含图片、JSON 与 GLB）。模块通过 `export function mount(ctx)` 消费宿主共享的 `THREE`、`scene`、`group`、`camera`、`lights`、`paints`、`gsap` 与纸艺辅助构建器，并返回确定性的 `{ seek(frame), dispose?() }` 句柄。

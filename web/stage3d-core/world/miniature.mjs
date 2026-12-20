@@ -64,43 +64,137 @@ export function miniature(T,id,spec,models,paint,options={}) {
   const glowUniform = { value: 0 }
   const glowColor = { value: new T.Color('#ffd470') }
   const extra = { propGlow: glowUniform, propGlowColor: glowColor }
+  const parts = []
+  const partMap = new Map()
   group.add(body)
-  function part(geo,tint,x,y,z) {
+  function registerPart(partId, obj, defaultDir) {
+    const entry = {
+      id: partId,
+      name: obj.name || partId,
+      object: obj,
+      basePos: obj.position.clone(),
+      baseRot: obj.rotation.clone(),
+      defaultDir: new T.Vector3(...defaultDir),
+    }
+    parts.push(entry)
+    partMap.set(partId, entry)
+    if (obj.name && !partMap.has(obj.name)) partMap.set(obj.name, entry)
+    return entry
+  }
+  function part(geo,tint,x,y,z,parent=body) {
     owned.push(geo)
     const m = new T.Mesh(geo,paint(tint,undefined,extra))
     m.position.set(x,y,z)
-    body.add(m)
+    parent.add(m)
     return m
   }
   let cover
   if (spec.type==='glb') {
     const scene = models.clone(spec.uri)
+    const meshes = []
     scene.traverse(m=>{
-      if (m.isMesh) m.material = paint(spec.color ?? m.material.color,m.material.map,extra)
+      if (m.isMesh) {
+        m.material = paint(spec.color ?? m.material.color,m.material.map,extra)
+        meshes.push(m)
+      }
     })
     body.add(scene)
+    scene.updateMatrixWorld(true)
+    const wholeBox = new T.Box3().setFromObject(scene, true)
+    const wholeCenter = wholeBox.getCenter(new T.Vector3())
+    const wholeSize = wholeBox.getSize(new T.Vector3())
+    const span = Math.max(wholeSize.x, wholeSize.y, wholeSize.z, 1e-4)
+    meshes.forEach((m, idx) => {
+      const mb = new T.Box3().setFromObject(m, true)
+      const mc = mb.getCenter(new T.Vector3())
+      const dir = mc.clone().sub(wholeCenter)
+      if (dir.lengthSq() < 1e-6) {
+        const angle = (idx / Math.max(1, meshes.length)) * Math.PI * 2
+        dir.set(Math.cos(angle) * 0.55, 0.35 + idx * 0.22, Math.sin(angle) * 0.55)
+      } else {
+        dir.divideScalar(span * 0.55)
+        dir.y += 0.18 + (idx % 3) * 0.12
+      }
+      registerPart(m.name || `part-${idx}`, m, [dir.x, dir.y, dir.z])
+    })
   } else if (spec.shape==='section-box') {
-    const box = (w,h,d,c,x,y,z)=>part(new T.BoxGeometry(w,h,d),c,x,y,z)
-    box(1,.09,.82,color,0,.045,0)
-    box(1,.09,.82,color,0,.95,0)
-    box(1,.82,.08,'#24516a',0,.5,-.37)
-    for (const x of [-.45,.45]) box(.1,.82,.74,'#ffcb6a',x,.5,.035)
+    const box = (w,h,d,c,x,y,z,parent=body)=>part(new T.BoxGeometry(w,h,d),c,x,y,z,parent)
+    const basePart = box(1,.09,.82,color,0,.045,0)
+    registerPart('base', basePart, [0, -0.18, 0])
+    const topPart = box(1,.09,.82,color,0,.95,0)
+    registerPart('top', topPart, [0, 0.52, 0])
+    const backPart = box(1,.82,.08,'#24516a',0,.5,-.37)
+    registerPart('back', backPart, [0, 0.12, -0.58])
+    const leftWall = box(.1,.82,.74,'#ffcb6a',-.45,.5,.035)
+    const rightWall = box(.1,.82,.74,'#ffcb6a',.45,.5,.035)
+    registerPart('left-wall', leftWall, [-0.55, 0.12, 0.05])
+    registerPart('right-wall', rightWall, [0.55, 0.12, 0.05])
+    const coreGroup = new T.Group()
+    body.add(coreGroup)
     for (let i=0;i<3;i++) {
       const y = .23+i*.264
-      box(.75,.05,.62,'#f7e3ad',0,y-.09,0)
-      part(new T.CylinderGeometry(.092,.092,.69,16),['#eb6638','#54cdb3','#f9c75c'][i],0,y,.11).rotation.z=Math.PI/2
+      const shelf = new T.Group()
+      shelf.position.set(0, y, 0)
+      box(.75,.05,.62,'#f7e3ad',0,-.09,0,shelf)
+      part(new T.CylinderGeometry(.092,.092,.69,16),['#eb6638','#54cdb3','#f9c75c'][i],0,0,.11,shelf).rotation.z=Math.PI/2
+      coreGroup.add(shelf)
+      registerPart(`layer-${i}`, shelf, [0, (i - 1) * 0.22 + 0.14, 0.12 + i * 0.12])
     }
     cover = box(.82,.82,.05,color,0,.5,.435)
+    registerPart('cover', cover, [0, 0.16, 0.68])
   } else if (spec.shape==='crystal') {
-    part(new T.OctahedronGeometry(.5),color,0,.56,0)
-    part(new T.CylinderGeometry(.31,.38,.13,8),'#ffce68',0,.065,0)
+    const gem = part(new T.OctahedronGeometry(.5),color,0,.56,0)
+    const ped = part(new T.CylinderGeometry(.31,.38,.13,8),'#ffce68',0,.065,0)
+    registerPart('gem', gem, [0, 0.48, 0])
+    registerPart('base', ped, [0, -0.1, 0])
   } else if (spec.shape==='fold') {
-    for (const sign of [-1,1]) {
-      const wing = part(new T.ConeGeometry(.42,1.18,3),sign>0?color:'#ffbd65',sign*.34,.56,0)
-      wing.rotation.z = -sign*.65
-      wing.scale.z = .31
+    const left = part(new T.ConeGeometry(.42,1.18,3),'#ffbd65',-.34,.56,0)
+    left.rotation.z = .65; left.scale.z = .31
+    const right = part(new T.ConeGeometry(.42,1.18,3),color,.34,.56,0)
+    right.rotation.z = -.65; right.scale.z = .31
+    const core = part(new T.ConeGeometry(.29,.82,4),'#327e84',0,.38,0)
+    registerPart('left-wing', left, [-0.52, 0.18, 0.08])
+    registerPart('right-wing', right, [0.52, 0.18, 0.08])
+    registerPart('core', core, [0, 0.42, 0])
+  } else if (spec.shape==='exploded-lantern') {
+    const box = (w,h,d,c,x,y,z,parent=body)=>part(new T.BoxGeometry(w,h,d),c,x,y,z,parent)
+    const pedestal = new T.Group()
+    body.add(pedestal)
+    part(new T.CylinderGeometry(.44,.52,.10,8),'#4b3228',0,.05,0,pedestal)
+    part(new T.CylinderGeometry(.36,.40,.06,8),'#c98c44',0,.13,0,pedestal)
+    registerPart('pedestal', pedestal, [0, -0.22, 0])
+
+    const frame = new T.Group()
+    body.add(frame)
+    for (let i=0;i<4;i++) {
+      const a = i*Math.PI/2 + Math.PI/4
+      box(.065,.78,.065,'#35252e',Math.cos(a)*.33,.54,Math.sin(a)*.33,frame)
     }
-    part(new T.ConeGeometry(.29,.82,4),'#327e84',0,.38,0)
+    registerPart('frame', frame, [-0.48, 0.12, -0.22])
+
+    const core = new T.Group()
+    body.add(core)
+    part(new T.CylinderGeometry(.13,.15,.46,16),'#ffcf66',0,.48,0,core)
+    part(new T.OctahedronGeometry(.14),'#ff7f3e',0,.76,0,core)
+    registerPart('core', core, [0, 0.24, 0])
+
+    const ribs = new T.Group()
+    body.add(ribs)
+    for (let i=0;i<6;i++) {
+      const a = i*Math.PI/3
+      const fin = part(new T.BoxGeometry(.035,.64,.24),'#fdf0d5',Math.cos(a)*.29,.53,Math.sin(a)*.29,ribs)
+      fin.rotation.y = -a + Math.PI/2
+    }
+    registerPart('ribs', ribs, [0.54, 0.2, 0.24])
+
+    const diffuser = part(new T.CylinderGeometry(.34,.34,.08,16),'#e46743',0,.92,0)
+    registerPart('diffuser', diffuser, [0, 0.52, 0.26])
+
+    const cap = new T.Group()
+    body.add(cap)
+    part(new T.ConeGeometry(.46,.22,8),'#1e5b5c',0,1.08,0,cap)
+    part(new T.SphereGeometry(.07,12,10),'#f4c45c',0,1.21,0,cap)
+    registerPart('cap', cap, [0, 0.78, 0])
   } else throw Error('unknown miniature')
   body.traverse(m=>{if (m.isMesh) m.castShadow=m.receiveShadow=true})
   const box = new T.Box3().setFromObject(body,true)
@@ -110,15 +204,56 @@ export function miniature(T,id,spec,models,paint,options={}) {
   body.scale.setScalar(scale)
   body.position.set(-center.x,-box.min.y,-center.z).multiplyScalar(scale)
   const anchors = [new T.Vector3()]
-  if (spec.type==='glb' || cover) {
+  if (spec.type==='glb' || cover || spec.shape==='exploded-lantern') {
     for (const edge of [-1,1]) anchors.push(new T.Vector3(0,0,edge*size.z*scale*.49))
   }
   const f = {id,spec:{...spec,feet:anchors},pose:spec,sheet:{group,anchors},groups:[group],visible:true,visibility:1,
+    parts:parts.map(p=>p.id),
     setSection(value) {
       if (cover) {
         cover.position.set(-.41+.41*Math.cos(value*2.2),.5,.435+.41*Math.sin(value*2.2))
         cover.rotation.y = -value*2.2
       }
+    },
+    setExplode(amount = 0, explodeSpec = null) {
+      const k = Math.max(0, Math.min(2, amount))
+      const dist = explodeSpec?.distance ?? 0.65
+      const baseVec = explodeSpec?.vector
+      const overrides = new Map()
+      for (const row of explodeSpec?.parts ?? []) {
+        overrides.set(row.id, row)
+        if (row.meshName) overrides.set(row.meshName, row)
+      }
+      for (let i = 0; i < parts.length; i++) {
+        const entry = parts[i]
+        const custom = overrides.get(entry.id) ?? overrides.get(entry.name) ?? explodeSpec?.parts?.[i]
+        const dir = custom?.offset
+          ? new T.Vector3(...custom.offset)
+          : baseVec
+            ? new T.Vector3(baseVec[0] * (i + 1) / parts.length, baseVec[1] * (i + 1) / parts.length, baseVec[2] * (i + 1) / parts.length)
+            : entry.defaultDir.clone().multiplyScalar(dist)
+        entry.object.position.copy(entry.basePos).addScaledVector(dir, k)
+        entry.object.rotation.copy(entry.baseRot)
+        if (k > 0 && entry.object !== cover) {
+          entry.object.rotation.y += (i % 2 ? 1 : -1) * 0.06 * k
+        }
+      }
+    },
+    setHighlight(amount = 0, hex = '#ffd470') {
+      glowUniform.value = Math.max(0, Math.min(1, amount))
+      if (hex) glowColor.value.set(hex)
+    },
+    getPartWorldAnchor(partId, localOffset = [0, 0, 0]) {
+      group.updateMatrixWorld(true)
+      const entry = partId ? partMap.get(partId) : null
+      if (entry) {
+        const pb = new T.Box3().setFromObject(entry.object)
+        const c = pb.getCenter(new T.Vector3())
+        return c.add(new T.Vector3(...localOffset))
+      }
+      const wb = new T.Box3().setFromObject(group)
+      const c = wb.getCenter(new T.Vector3())
+      return c.add(new T.Vector3(...localOffset))
     },
     update(state) {
       const hasShow = Object.hasOwn(state.actions, id+'.show')

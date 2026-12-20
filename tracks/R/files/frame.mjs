@@ -726,6 +726,37 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
   return report
 }
 
+// Pure deterministic schedule helper for Stage3D Side B interactive papercraft cases.
+export function resolveStage3dTiming(rows, { beats = [], offset = 0, frames, instanceId, compiledFrames = null, strict = true, defaultAction = null } = {}) {
+  const linked = []
+  let last = -1
+  const resolved = (rows ?? []).map((row, idx) => {
+    const beat = row.beatId && beats.find(b => b.beatId === row.beatId)
+    if (row.beatId) {
+      const expected = defaultAction ?? row.action
+      if (!beat || (expected && beat.action !== expected) ||
+          (beat.screenIds?.length && !beat.screenIds.includes(instanceId))) {
+        throw Error('invalid page beat ' + row.beatId)
+      }
+      linked.push(beat)
+    }
+    let frame
+    if (compiledFrames && Number.isSafeInteger(compiledFrames[idx])) {
+      frame = compiledFrames[idx]
+    } else if (beat) {
+      frame = beat.anchor + offset
+    } else {
+      frame = row.frame
+    }
+    if (!Number.isSafeInteger(frame) || (strict ? frame <= last : frame < last) || frame < 0 || frame >= frames) {
+      throw Error('invalid page key')
+    }
+    last = frame
+    return { ...row, frame, duration: row.duration ?? (beat ? beat.span[1] - beat.anchor : 12) }
+  })
+  return { resolved, linked }
+}
+
 function clampEvidenceFrame(n, count) {
   return Math.max(0, Math.min(count - 1, n))
 }

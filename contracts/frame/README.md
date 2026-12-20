@@ -122,3 +122,11 @@ Portal 入屏/返台与 Disc 翻转窗口期间，宿主通过无第二 `<canvas
 
 - **按需离线直出与零载荷爆炸**：`stage_bundle` 对 `WorkStore` 持有的 `EvidenceClip/v2` 帧资产输出轻量描述符（`{kind, sha256, size, file}`），宿主 `web/host/cdp.mjs` 在 `mountPage` 前将全部 v2 帧载荷剥离出挂载 JSON，仅在某帧 `hf-seek` 命中未缓存帧时通过 CDP 绑定按需读取单帧并校验 SHA-256 与 RGB8 PNG 头，页面内维护有界 LRU `ImageBitmap` 缓存（上限 24 帧，淘汰即 `close()`）。大帧包不膨胀 Python↔Node IPC 或 CDP 挂载载荷，冷跳、乱序、倒放与复播均零像素差。
 - **视频像素坐标严格绑定（零漂移）**：ROI 推拉平移镜头以对数缩放与平滑中心计算统一仿射变换 `(tx, ty, scale)`；视频底图、聚光灯 `evenodd` 压暗挖空与 6 类矢量标注（`box`、`circle`、`arrow`、`callout`、`loupe`、`step-badge`）共享同一 `evidenceProject(camera, vx, vy)` 变换并在同一次 `SurfaceLease` 栅格化中合绘，`loupe` 直接从高清源帧位图采样，浮动卡片与放大镜自动避让品牌门牌、双角壳与字幕安全区，同时将标注文字登记到 `state.texts` 接受 CDP 离线字形核验。`FrameState.page.evidence` 记录 `schema`、`sourceFrame`、`playbackMode`、`speed`、`videoSize`、`camera`、`activeSpotlights` 与 `activeAnnotations`。
+
+### B 面物理纸艺 3D 案例引擎与单期自定义 3D 模块
+
+B 面三维案例页（`papercraft-board`、`papercraft-notebook`、升级版 `diorama-3d` 与 `custom-stage3d`）复用宿主的唯一 `THREE` 实例、唯一 WebGL2 渲染器、`rig` 纸艺双影光照与 `inkFactory` 材质，并由暂停态锁定 GSAP 时间线（在挂载期预缓存关键帧并在每次 `hf-seek` 同步精确求值后立即休眠 `gsap.ticker`）驱动物理弹性回弹、曲面翻页顶点形变、折纸弹起、荧光笔笔触、3D 盖印、零件爆炸分离与 3D 空间引线投影，确保顺排、乱序与冷跳重放 RGBA 零像素差。
+
+每帧经共享 4×MSAA 离屏 `WebGLRenderTarget` 借出标准 `SurfaceLease` 并由唯一 `pagePass` 合成，天然兼容 Portal 屏面交棒、Disc 翻转盘、诊断逐字节校验、顶层双角壳 `#shell` 与品牌/字幕保留区门禁；3D 空间引线标注卡片在投影后自动避让品牌门牌、双角壳与字幕条，并在声明离线字体时接受 CDP 字形覆盖验证。
+
+`custom-stage3d` 模块须实现离线确定性挂载契约：`mount({ THREE, scene, group, camera, lights, paints, gsap, beats, events, safeZone, props, assets, models, config, fps, width, height, setView, projectPoint, createTextTexture, createPaperStrip, createPushpin, createDeskSurface, createMiniature, createTimeline })` 返回含 `seek(localFrame, ctx)` 及可选 `dispose()`/`destroy()` 的句柄；除复用 `scene-module` 离线零外网与时钟确定性门禁外，规划期与运行时均阻断 `WebGLRenderer`/`OffscreenCanvas`/`getContext`/`createElement`/`document`/`window` 调用。

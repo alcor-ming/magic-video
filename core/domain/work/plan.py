@@ -12,7 +12,7 @@ from contracts.generation.view import WorkPin
 from contracts.work.model import FormalSnapshot, alignment_track, encode, envelope
 from core.domain.timeline.compiler import action_events, compile_show
 from core.domain.timeline.overlays import compile_board_surface, compile_stage_overlays
-from core.domain.timeline.pages import EVIDENCE_BEAT_ACTIONS, bind_pages
+from core.domain.timeline.pages import EVIDENCE_BEAT_ACTIONS, STAGE3D_ALL_TYPES, bind_pages
 from core.domain.timeline.timebase import LIMIT, index_alignment, parse_timeref, resolve_span
 from core.domain.work.overrides import resolve_layout_overrides
 from core.store.catalog.resolver import Catalog, resolve_closure
@@ -491,6 +491,91 @@ def _compile_evidence_pages(spec, plan, *, cues, words, rate, fps_frac, beats_ma
     return compiled
 
 
+def compile_stage3d_schedules(spec, plan, cues, words, rate, fps_frac, valid, cache, report):
+    """Resolve direct @cue/@word TimeRefs inside 3D Side B pages into deterministic local frames."""
+    beats_map = {beat["beatId"]: beat for beat in plan.get("beats", ())}
+    frames = plan["frames"]
+    end_limit = Fraction(frames)
+    schedules = {}
+
+    for entry in plan["edit"]:
+        surface = entry["primarySurface"]
+        if surface["kind"] != "Page":
+            continue
+        name = surface["cardId"]
+        page = spec.get("pages", {}).get(name)
+        if not isinstance(page, dict) or page.get("type") not in STAGE3D_ALL_TYPES:
+            continue
+        start, end = entry["span"]
+        source_in = surface["sourceIn"]
+        page_frames = plan["assets"][name]["frames"]
+        base_path = f"$.pages.{name}"
+        resolved_any = False
+
+        def resolve_local(ref, ref_path):
+            nonlocal resolved_any
+            if type(ref) is int:
+                return ref
+            resolved_any = True
+            try:
+                value, global_n, dep = parse_timeref(ref, cues, words, rate, fps_frac, cache)
+            except ValueError:
+                valid(False, ref_path)
+            valid(0 <= value <= end_limit and 0 <= global_n < frames and global_n <= LIMIT, ref_path)
+            valid(start <= global_n < end, ref_path)
+            local_n = source_in + global_n - start
+            valid(0 <= local_n < page_frames, ref_path)
+            if report is not None:
+                report["positions"][ref_path] = global_n
+                report["dependencies"].setdefault(dep, []).append(ref_path)
+            return local_n
+
+        def resolve_track(items, track_path, *, strict=True):
+            out = []
+            last = -1
+            for idx, item in enumerate(items):
+                at = f"{track_path}[{idx}]"
+                if "beatId" in item:
+                    beat = beats_map.get(item["beatId"])
+                    valid(beat is not None, at + ".beatId")
+                    local_n = source_in + beat["anchor"] - start
+                else:
+                    local_n = resolve_local(item["frame"], at + ".frame")
+                valid((last < local_n if strict else last <= local_n) and local_n < page_frames, at + ".frame")
+                last = local_n
+                out.append(local_n)
+            return out
+
+        sched = {}
+        if page.get("camera"):
+            sched["camera"] = resolve_track(page["camera"], base_path + ".camera", strict=True)
+        if page.get("events"):
+            sched["events"] = resolve_track(page["events"], base_path + ".events", strict=False)
+        if page.get("nodes"):
+            node_keys = {}
+            for idx, node in enumerate(page["nodes"]):
+                if node.get("keys"):
+                    node_keys[node["id"]] = resolve_track(node["keys"], f"{base_path}.nodes[{idx}].keys", strict=True)
+            if node_keys:
+                sched["nodeKeys"] = node_keys
+        for group in ("strips", "callouts"):
+            entries = {}
+            for idx, item in enumerate(page.get(group, ())):
+                if "enterFrame" in item:
+                    entries[item["id"]] = resolve_local(item["enterFrame"], f"{base_path}.{group}[{idx}].enterFrame")
+                elif "enterBeatId" in item:
+                    beat = beats_map.get(item["enterBeatId"])
+                    valid(beat is not None, f"{base_path}.{group}[{idx}].enterBeatId")
+                    local_n = source_in + beat["anchor"] - start
+                    valid(0 <= local_n < page_frames, f"{base_path}.{group}[{idx}].enterBeatId")
+                    entries[item["id"]] = local_n
+            if entries:
+                sched[group] = entries
+        if resolved_any:
+            schedules[surface["instanceId"]] = sched
+    return schedules or None
+
+
 def bind_paper(spec, plan, table, catalog=None, report=None):
     media = import_module("core.media.import.inputs")
     valid = media.valid
@@ -569,6 +654,9 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
         spec, plan, cues=cues, words=words, rate=rate, fps_frac=fps_frac,
         beats_map=beats_map, valid=valid, time_cache=time_cache, report=report,
     )
+    stage3d_schedules = compile_stage3d_schedules(
+        spec, plan, cues, words, rate, fps_frac, valid, time_cache, report
+    )
     if boards or rotations or compiled_overlays:
         stage = dict(stage)
         if rotations:
@@ -580,6 +668,8 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
         plan = dict(plan, stage=stage)
     if compiled_evidence:
         plan = dict(plan, evidenceSchedules=compiled_evidence)
+    if stage3d_schedules:
+        plan = dict(plan, stage3dSchedules=stage3d_schedules)
     if config.get("type") != "paper-stage":
         for node in stage["nodes"]:
             section = plan["assets"][node["asset"]]["kind"] + "s"

@@ -19,8 +19,23 @@ from core.domain.timeline.source import Source
 from core.domain.timeline.timebase import ID, LIMIT, REFERENCE, alignment_detail
 from core.store.works.files import read
 from distribution.admission.media import font, inspect_media
-from distribution.admission.scene_module import inspect_scene_module
+from distribution.admission.scene_module import COMMENT_STRIP, inspect_scene_module
+from distribution.admission.static import normalize
 from .layout_overrides import parse_layout_overrides, validate_layout_overrides
+
+STAGE3D_FORBIDDEN = re.compile(
+    r"\b(?:WebGLRenderer|WebGL2RenderingContext|WebGLRenderingContext|OffscreenCanvas"
+    r"|getContext|createElement|createElementNS|document|window|globalThis|self|top|parent)\b"
+)
+
+
+def inspect_stage3d_module(path, data):
+    """Validate an offline custom Three.js + GSAP 3D case module on top of scene_module rules."""
+    source = inspect_scene_module(path, data)
+    stripped = COMMENT_STRIP.sub("", source)
+    for view in dict.fromkeys((stripped, normalize(stripped, "js"))):
+        require(not STAGE3D_FORBIDDEN.search(view), "scene-module-stage3d-guard")
+    return source
 
 
 def imported(path):
@@ -505,6 +520,7 @@ def board_surfaces(surfaces, path, *, allow_content=False):
 def validate_teaching_assets(spec, catalog):
     image_kinds = ("png", "jpg", "jpeg", "image", "image/png", "image/jpg", "image/jpeg", "svg", "image/svg+xml")
     scene_asset_kinds = (*image_kinds, "json", "text", "font")
+    stage3d_asset_kinds = (*scene_asset_kinds, "glb", "model/gltf-binary")
     for name, prop in spec.get("props", {}).items():
         if prop.get("type") == "glb":
             valid(catalog.assets[prop["uri"]].kind in ("glb", "model/gltf-binary"), "$.props."+name+".uri")
@@ -531,6 +547,14 @@ def validate_teaching_assets(spec, catalog):
             for alias, uri in page.get("assets", {}).items():
                 item = catalog.assets[uri]
                 valid(item.kind.strip().casefold() in scene_asset_kinds, f"$.pages.{name}.assets.{alias}")
+            continue
+        if kind == "custom-stage3d":
+            asset = catalog.assets[page["uri"]]
+            valid(asset.kind == "scene-module", "$.pages."+name+".uri")
+            inspect_stage3d_module(page["uri"], catalog.content[asset.uri])
+            for alias, uri in page.get("assets", {}).items():
+                item = catalog.assets[uri]
+                valid(item.kind.strip().casefold() in stage3d_asset_kinds, f"$.pages.{name}.assets.{alias}")
             continue
         if kind == "anatomy-zoom" and "uri" in page.get("subject", {}):
             item = catalog.assets[page["subject"]["uri"]]
@@ -640,7 +664,7 @@ def resources(value):
                 valid(number(item["height"]) and .01 <= item["height"] <= 3, path+".height")
                 valid(number(item.get("yaw", 0)), path+".yaw")
                 if not glb:
-                    valid(item["shape"] in ("crystal", "section-box", "fold"), path+".shape")
+                    valid(item["shape"] in ("crystal", "section-box", "fold", "exploded-lantern"), path+".shape")
                 if "receiver" in item:
                     handle(item["receiver"], path+".receiver")
             elif section == "props" and item.get("type") == "hinged-board":
@@ -707,6 +731,11 @@ def resources(value):
                             valid(isinstance(value.get("props"), dict), path+".nodes.prop")
                             prop = value["props"].get(node["prop"])
                             valid(isinstance(prop, dict) and prop.get("type") in ("paper-model", "glb"), path+".nodes.prop")
+                    elif item.get("type") == "custom-stage3d":
+                        for pid in item.get("props", ()):
+                            valid(isinstance(value.get("props"), dict), path+".props")
+                            prop = value["props"].get(pid)
+                            valid(isinstance(prop, dict) and prop.get("type") in ("paper-model", "glb"), path+".props")
                     continue
                 valid(item.get("cards"), path + ".cards")
                 for card, at in [(item, path), *rows(item, "cards", path)]:
