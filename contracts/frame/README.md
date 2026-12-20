@@ -115,3 +115,10 @@ source、localFrame、N、front、像素 Q、行主序 H、最大角点误差 er
 `custom-gsap` 模块必须实现离线确定性挂载契约：`mount({ container, gsap, beats, safeZone, assets, fps })` 返回含 `seek(frame)` 及可选 `dispose()`/`destroy()` 的句柄；模块经离线准入门禁校验（零外链/网络 API、零媒体/嵌入标签、零远程字体、零路径穿越与时钟漂移 API）。
 
 Portal 入屏/返台与 Disc 翻转窗口期间，宿主通过无第二 `<canvas>` 的离线 SVG `<foreignObject>` + 内联 `@font-face` + 安全区 CSS 变量栅格化出与落定 DOM 等像素的 `SurfaceLease` 绑定至 3D 屏面或翻转盘；转场结束落定后无缝切回真实 DOM。
+
+### B 面视频类高清离线帧包直出与定格缩放标注
+
+`evidence-inset` 页面同时支持 `EvidenceClip/v2`（高清按需离线帧包）与旧版 `EvidenceClip/v1`（图集切块），全程零 `<video>`/`<audio>` 元素、零第二 `<canvas>`，并共享 `web/stage3d-core/evaluate/frame.mjs` 中的 `evidenceFrame`、`evidencePlayback`、`evidenceCamera` 与 `evidenceProject` 确定性求值函数。
+
+- **按需离线直出与零载荷爆炸**：`stage_bundle` 对 `WorkStore` 持有的 `EvidenceClip/v2` 帧资产输出轻量描述符（`{kind, sha256, size, file}`），宿主 `web/host/cdp.mjs` 在 `mountPage` 前将全部 v2 帧载荷剥离出挂载 JSON，仅在某帧 `hf-seek` 命中未缓存帧时通过 CDP 绑定按需读取单帧并校验 SHA-256 与 RGB8 PNG 头，页面内维护有界 LRU `ImageBitmap` 缓存（上限 24 帧，淘汰即 `close()`）。大帧包不膨胀 Python↔Node IPC 或 CDP 挂载载荷，冷跳、乱序、倒放与复播均零像素差。
+- **视频像素坐标严格绑定（零漂移）**：ROI 推拉平移镜头以对数缩放与平滑中心计算统一仿射变换 `(tx, ty, scale)`；视频底图、聚光灯 `evenodd` 压暗挖空与 6 类矢量标注（`box`、`circle`、`arrow`、`callout`、`loupe`、`step-badge`）共享同一 `evidenceProject(camera, vx, vy)` 变换并在同一次 `SurfaceLease` 栅格化中合绘，`loupe` 直接从高清源帧位图采样，浮动卡片与放大镜自动避让品牌门牌、双角壳与字幕安全区，同时将标注文字登记到 `state.texts` 接受 CDP 离线字形核验。`FrameState.page.evidence` 记录 `schema`、`sourceFrame`、`playbackMode`、`speed`、`videoSize`、`camera`、`activeSpotlights` 与 `activeAnnotations`。

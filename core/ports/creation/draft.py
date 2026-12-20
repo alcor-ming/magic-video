@@ -111,16 +111,31 @@ def managed(request):
 
     assets, content = dict(gen.view.assets), dict(gen.catalog.content)
     authorization = set(gen.catalog.authorization)
+    file_paths = {}
     for uri, relative in sources.items():
         require(domain_of(uri) == "work" and uri not in assets, "invalid-work-asset", uri)
         path = local_path(folder, relative, assets=True)
-        data, metadata = media.load("media", path)
+        if path.suffix.lower() == ".json":
+            raw = media.imported(path)
+            parsed = strict_json(raw)
+            if isinstance(parsed, dict) and parsed.get("schema") in ("EvidenceClip/v1", "EvidenceClip/v2"):
+                deps = tuple(
+                    entry["uri"] for entry in (parsed.get("tiles", ()) if parsed["schema"] == "EvidenceClip/v1"
+                                               else parsed.get("palette", ()))
+                    if isinstance(entry, dict) and isinstance(entry.get("uri"), str)
+                )
+                data, metadata = raw, dict(kind="json", dependencies=deps)
+            else:
+                data, metadata = media.load("media", path)
+        else:
+            data, metadata = media.load("media", path)
         require(metadata["kind"] in ("png", "jpg", "jpeg", "font", "svg", "scene-module", "json"),
                 "invalid-work-asset", uri)
         assets[uri] = ResolvedAsset(uri, "work", work, "draft", digest(data), len(data),
                                     source="draft", author="local", owner="local", license="unknown",
                                     allowedPurposes=("preview",), **metadata)
         content[uri] = data
+        file_paths[uri] = path
         authorization.add((gen.view.generation_id, gen.view.policy_version, "work", uri, "preview"))
     gen = replace(gen, catalog=replace(gen.catalog, assets=assets, content=content, authorization=frozenset(authorization)))
 
@@ -133,7 +148,7 @@ def managed(request):
         variant = dict(inputs=dict(resources="resources"), media={})
         spec, _ = load_resources(store, variant, gen.catalog, plan)
         plan = bind_paper(spec, plan, table, gen.catalog)
-        bundle = stage_bundle(store, variant, gen)
+        bundle = stage_bundle(store, variant, gen, file_paths=file_paths)
     overrides = draft_overrides(folder)
     if overrides is None and spec is not None:
         overrides = resolve_layout_overrides(spec, gen.catalog)

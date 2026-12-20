@@ -101,7 +101,7 @@ def binary_gate(entries, *, limits=Limits(), urls=(), local_fingerprints=()):
             dimensions = inspect_media(path, data, limits.pixels, urls=urls, fingerprints=local_fingerprints)
         if suffix(path) == "json":
             value = strict_json(decode(data))
-            if isinstance(value, dict) and value.get("schema") == "EvidenceClip/v1":
+            if isinstance(value, dict) and value.get("schema") in ("EvidenceClip/v1", "EvidenceClip/v2"):
                 require(not depth, "evidence-closure")
                 validate_clip(value, assets, entry.asset.dependencies)
         if depth == 0 and dimensions:

@@ -1,4 +1,5 @@
 import base64
+from collections.abc import Mapping
 from dataclasses import fields
 from fractions import Fraction
 from importlib import import_module
@@ -11,23 +12,54 @@ from contracts.generation.view import WorkPin
 from contracts.work.model import FormalSnapshot, alignment_track, encode, envelope
 from core.domain.timeline.compiler import action_events, compile_show
 from core.domain.timeline.overlays import compile_board_surface, compile_stage_overlays
-from core.domain.timeline.pages import bind_pages
-from core.domain.timeline.timebase import index_alignment, resolve_span
+from core.domain.timeline.pages import EVIDENCE_BEAT_ACTIONS, bind_pages
+from core.domain.timeline.timebase import LIMIT, index_alignment, parse_timeref, resolve_span
 from core.domain.work.overrides import resolve_layout_overrides
 from core.store.catalog.resolver import Catalog, resolve_closure
 
 
+class _WorkContent(Mapping):
+    """Read-only lazy content view over WorkStore objects to keep large frame-packs out of RAM."""
+
+    def __init__(self, base, store, hashes):
+        self._base = base
+        self._store = store
+        self._hashes = hashes
+
+    def __getitem__(self, uri):
+        if uri in self._hashes:
+            return self._store.get(self._hashes[uri])
+        return self._base[uri]
+
+    def __iter__(self):
+        yield from self._base
+        for uri in self._hashes:
+            if uri not in self._base:
+                yield uri
+
+    def __len__(self):
+        return len(self._base) + sum(1 for uri in self._hashes if uri not in self._base)
+
+
 def context(store, variant, catalog):
-    assets, content, auth = dict(catalog.assets), dict(catalog.content), set(catalog.authorization)
+    assets, hashes, auth = dict(catalog.assets), {}, set(catalog.authorization)
+    verified = set()
+    verify = getattr(store, "verify_object", None)
     for uri, record in variant["media"].items():
         asset = ResolvedAsset(**record)
         require(asset.domain == "work" and uri == asset.uri and asset.pack_id == store.work
                 and asset.allowedPurposes == ("preview", "final-render"), "invalid-work-asset")
         assets[uri] = asset
-        content[uri] = store.get(asset.sha256)
+        if asset.sha256 not in verified:
+            if verify is not None:
+                verify(asset.sha256)
+            else:
+                store.get(asset.sha256)
+            verified.add(asset.sha256)
+        hashes[uri] = asset.sha256
         auth.update((catalog.generation_id, catalog.policy_version, "work", uri, p) for p in asset.allowedPurposes)
     return Catalog(catalog.generation_id, catalog.policy_version, MappingProxyType(assets),
-                   MappingProxyType(content), frozenset(auth))
+                   _WorkContent(catalog.content, store, hashes), frozenset(auth))
 
 
 # Partial bundles may override the public example within its own kind only.
@@ -103,14 +135,44 @@ def load_resources(store, variant, catalog, plan=None):
     return spec, uris
 
 
-def stage_bundle(store, variant, generation, purpose="preview"):
+def _deferred_evidence_uris(resources, catalog):
+    uris = set()
+    for page in resources.get("pages", {}).values():
+        if not isinstance(page, dict) or page.get("type") != "evidence-inset":
+            continue
+        uri = page.get("uri")
+        asset = catalog.assets.get(uri)
+        if not asset or asset.kind != "json":
+            continue
+        clip = strict_json(catalog.content[uri])
+        if isinstance(clip, dict) and clip.get("schema") == "EvidenceClip/v2":
+            for entry in clip.get("palette", ()):
+                uris.add(entry["uri"])
+    return uris
+
+
+def stage_bundle(store, variant, generation, purpose="preview", *, file_paths=None):
     if "resources" not in variant["inputs"]:
         return None
     catalog = context(store, variant, generation.catalog)
     resources, uris = load_resources(store, variant, catalog)
     closure = resolve_closure(uris, catalog, purpose)
-    assets = {uri: dict(kind=catalog.assets[uri].kind,
-                        base64=base64.b64encode(catalog.content[uri]).decode("ascii")) for uri in closure}
+    deferred = _deferred_evidence_uris(resources, catalog)
+    objects_dir = getattr(store, "objects", None)
+    assets = {}
+    for uri in closure:
+        asset = catalog.assets[uri]
+        file_path = None
+        if uri in deferred:
+            if file_paths and uri in file_paths:
+                file_path = str(file_paths[uri])
+            elif objects_dir is not None and asset.domain == "work":
+                file_path = str(objects_dir / asset.sha256)
+        if file_path is not None:
+            assets[uri] = dict(kind=asset.kind, sha256=asset.sha256, size=asset.size, file=file_path)
+        else:
+            assets[uri] = dict(kind=asset.kind,
+                               base64=base64.b64encode(catalog.content[uri]).decode("ascii"))
     return dict(schema="StageBundle/v1", resources=resources, assets=assets)
 
 
@@ -325,6 +387,110 @@ def performance(plan, table, cast, light):
     return turns, voiced, keys
 
 
+def _compile_evidence_pages(spec, plan, *, cues, words, rate, fps_frac, beats_map, valid, time_cache, report):
+    pages = spec.get("pages", {})
+    total_frames = plan["frames"]
+    compiled = {}
+    for entry in plan["edit"]:
+        surface = entry["primarySurface"]
+        if surface["kind"] != "Page":
+            continue
+        card_id = surface["cardId"]
+        page = pages.get(card_id)
+        if not isinstance(page, dict) or page.get("type") != "evidence-inset":
+            continue
+        has_timeref = any(isinstance(k.get("frame"), str) for k in page.get("keys", ()))
+        if not has_timeref and not any(k in page for k in ("camera", "spotlights", "annotations")):
+            continue
+        inst_id = surface["instanceId"]
+        start, end = entry["span"]
+        source_in = surface["sourceIn"]
+        offset = source_in - start
+        page_frames = plan["assets"][card_id]["frames"]
+        base_path = "$.pages." + card_id
+
+        def resolve_local_frame(ref, at, *, right=False):
+            if type(ref) is int:
+                valid(0 <= ref <= (page_frames if right else page_frames - 1), at)
+                return ref
+            try:
+                value, global_frame, dep = parse_timeref(ref, cues, words, rate, fps_frac, time_cache)
+            except ValueError:
+                valid(False, at)
+            valid(Fraction(start) <= value <= Fraction(end) and 0 <= global_frame <= total_frames
+                  and (right or global_frame < end) and 0 <= global_frame <= LIMIT, at)
+            local_frame = global_frame + offset
+            valid(0 <= local_frame <= (page_frames if right else page_frames - 1), at)
+            if report is not None:
+                report["positions"][at] = global_frame
+                report["dependencies"].setdefault(dep, []).append(at)
+            return local_frame
+
+        def compile_key_track(track_name):
+            items = page.get(track_name)
+            if not items:
+                return None
+            out = []
+            last = -1
+            for i, row in enumerate(items):
+                at = f"{base_path}.{track_name}[{i}]"
+                if "beatId" in row:
+                    beat = beats_map.get(row["beatId"])
+                    valid(beat is not None and start <= beat["anchor"] and beat["span"][1] <= end, at + ".beatId")
+                    valid(not beat.get("screenIds") or inst_id in beat["screenIds"], at + ".beatId")
+                    valid(beat["action"] in EVIDENCE_BEAT_ACTIONS, at + ".action")
+                    fr = beat["anchor"] + offset
+                else:
+                    fr = resolve_local_frame(row["frame"], at + ".frame")
+                valid(last < fr < page_frames, at + ".frame")
+                last = fr
+                out.append({**row, "frame": fr})
+            return out
+
+        def compile_span_track(track_name):
+            items = page.get(track_name)
+            if not items:
+                return None
+            out = []
+            for i, row in enumerate(items):
+                at = f"{base_path}.{track_name}[{i}]"
+                beat = None
+                if "beatId" in row:
+                    beat = beats_map.get(row["beatId"])
+                    valid(beat is not None and start <= beat["anchor"] and beat["span"][1] <= end, at + ".beatId")
+                    valid(not beat.get("screenIds") or inst_id in beat["screenIds"], at + ".beatId")
+                    valid(beat["action"] in EVIDENCE_BEAT_ACTIONS, at + ".action")
+                    valid("readWindow" not in beat or beat["readWindow"][1] <= end, at + ".readWindow")
+                if "span" in row:
+                    s0 = resolve_local_frame(row["span"][0], at + ".span[0]")
+                    s1 = resolve_local_frame(row["span"][1], at + ".span[1]", right=True)
+                elif "duration" in row:
+                    s0 = beat["anchor"] + offset
+                    s1 = s0 + row["duration"]
+                elif "readWindow" in beat:
+                    s0 = beat["readWindow"][0] + offset
+                    s1 = beat["readWindow"][1] + offset
+                else:
+                    s0 = beat["span"][0] + offset
+                    s1 = beat["span"][1] + offset
+                valid(0 <= s0 < s1 <= page_frames, at + ".span")
+                out.append({k: v for k, v in row.items() if k != "duration"} | {"span": [s0, s1]})
+            return out
+
+        record = {}
+        for name in ("keys", "camera"):
+            res = compile_key_track(name)
+            if res is not None:
+                record[name] = res
+        for name in ("spotlights", "annotations"):
+            res = compile_span_track(name)
+            if res is not None:
+                record[name] = res
+        if record:
+            compiled[inst_id] = record
+    return compiled
+
+
 def bind_paper(spec, plan, table, catalog=None, report=None):
     media = import_module("core.media.import.inputs")
     valid = media.valid
@@ -399,6 +565,10 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
             cues=cues, words=words, rate=rate, fps_frac=fps_frac,
             catalog=catalog, valid=valid, cache=time_cache, report=report, anchors=stage_anchors,
         )
+    compiled_evidence = _compile_evidence_pages(
+        spec, plan, cues=cues, words=words, rate=rate, fps_frac=fps_frac,
+        beats_map=beats_map, valid=valid, time_cache=time_cache, report=report,
+    )
     if boards or rotations or compiled_overlays:
         stage = dict(stage)
         if rotations:
@@ -408,6 +578,8 @@ def bind_paper(spec, plan, table, catalog=None, report=None):
         if compiled_overlays:
             stage["overlays"] = compiled_overlays
         plan = dict(plan, stage=stage)
+    if compiled_evidence:
+        plan = dict(plan, evidenceSchedules=compiled_evidence)
     if config.get("type") != "paper-stage":
         for node in stage["nodes"]:
             section = plan["assets"][node["asset"]]["kind"] + "s"

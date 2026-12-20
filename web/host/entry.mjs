@@ -143,8 +143,22 @@ async function bindBundle(bundle, bindings, plan, bitmaps, icons, sources, mode,
     const art = (plan.assets[node.asset].kind==='prop' ? props : actors)[node.asset]
     return [art,...(art?.states ?? [])]
   })]
-  for (const [uri, { kind, base64 }] of Object.entries(assets)) {
+  const evidenceV2Frames = new Set()
+  for (const asset of Object.values(assets)) {
+    if (asset?.kind !== 'json' || typeof asset.base64 !== 'string') continue
+    try {
+      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.fromBase64(asset.base64)))
+      if (parsed?.schema === 'EvidenceClip/v2' && Array.isArray(parsed.palette)) {
+        for (const entry of parsed.palette) {
+          if (typeof entry?.uri === 'string') evidenceV2Frames.add(entry.uri)
+        }
+      }
+    } catch {}
+  }
+  for (const [uri, asset] of Object.entries(assets)) {
+    const { kind, base64, deferred } = asset
     if (!/^(?:image|(?:image\/)?(?:png|jpe?g))$/i.test(kind)) continue
+    if (deferred || !base64 || evidenceV2Frames.has(uri)) continue
     if (paper && !portraits.has(uri)) continue
     const bytes = Uint8Array.fromBase64(base64)
     const type = bytes[0] === 137 ? 'image/png' : 'image/jpeg'
@@ -255,11 +269,43 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
   const instances = Object.create(null)
   const models = modelLibrary(THREE,GLTFLoader)
   const motion = createMotionRuntime(plan)
+  const pendingAssets = new Map()
+  let assetReqSeq = 0
+  window.__magicResolveAsset = (id, base64) => {
+    const entry = pendingAssets.get(id)
+    if (!entry) return
+    pendingAssets.delete(id)
+    entry.resolve(base64)
+  }
+  window.__magicRejectAsset = (id, message) => {
+    const entry = pendingAssets.get(id)
+    if (!entry) return
+    pendingAssets.delete(id)
+    entry.reject(Error(message || 'deferred asset failed'))
+  }
+  async function loadAsset(uri) {
+    const asset = bundle?.assets?.[uri]
+    if (!asset) throw Error('missing asset ' + uri)
+    if (typeof asset.base64 === 'string') return Uint8Array.fromBase64(asset.base64)
+    if (!asset.deferred || typeof window.__magicAssetRequest !== 'function') {
+      throw Error('deferred asset loader unavailable ' + uri)
+    }
+    const id = ++assetReqSeq
+    const base64 = await new Promise((resolve, reject) => {
+      pendingAssets.set(id, { resolve, reject })
+      window.__magicAssetRequest(JSON.stringify({ id, uri }))
+    })
+    return Uint8Array.fromBase64(base64)
+  }
   let pool, compositor, shellRenderer, assistOverlays, stage, canvas, lost = false, disposed = false
   const onLoss = () => { lost = true }
   function dispose() {
     if (disposed) return
     disposed = true
+    for (const { reject } of pendingAssets.values()) reject(Error('host disposed'))
+    pendingAssets.clear()
+    delete window.__magicResolveAsset
+    delete window.__magicRejectAsset
     canvas?.removeEventListener('webglcontextlost',onLoss)
     assistOverlays?.dispose()
     motion.dispose()
@@ -333,13 +379,14 @@ window.mount = async function mount(plan, { diagnostics = false, reserved = [], 
       const inputs = freeze({family,shell,fps:plan.fps,fonts:Object.keys(bindings.fonts),brand:bindings.brand,
         reserved:[...reserved,subtitleRect,...(brandRect?[brandRect]:[]),...(shell?Object.values(shellRects):[])],
         instanceId:source.instanceId,cardId:source.cardId,frames:plan.assets[source.cardId].frames,beats:plan.beats ?? [],
-        offset:source.sourceIn-source.inFrame})
+        offset:source.sourceIn-source.inFrame,
+        ...(plan.evidenceSchedules?.[source.instanceId] ? {compiledEvidence:plan.evidenceSchedules[source.instanceId]} : {})})
       const factory=spec.type==='calibration-grid' ? calibrationPage : createPage
       const page = instances[source.instanceId] = factory(spec,inputs,pool)
       const start=source.sourceIn-(via?.path?.prerollFrames ?? 0)
       await page.prepare({measure:new OffscreenCanvas(1,1).getContext('2d'),context,compositor,
         renderer:stage.renderer,width:plan.width,height:plan.height,props:bindings.props,assets:bundle?.assets,
-        bitmaps,gsap:motion.gsap,motion,pageHost,brandRect,fontsSpec:bindings.fonts,layoutOverrides:plan.layoutOverrides},
+        bitmaps,gsap:motion.gsap,motion,pageHost,brandRect,fontsSpec:bindings.fonts,layoutOverrides:plan.layoutOverrides,loadAsset},
         [start,source.sourceIn+span[1]-span[0]+(next?.path?.postrollFrames ?? 0)])
       if (spec.type==='diorama-3d') page.textureFrame(start).release()
     }

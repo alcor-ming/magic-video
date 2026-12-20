@@ -266,3 +266,50 @@ magic import --root "$WORKS" --generation "$GEN" --work sample --variant wide --
 ```
 
 自定义 `.mjs`/`.js` 须导出 `mount({ container, gsap, beats, safeZone, assets, fps })` 并返回 `{ seek(frame), dispose?(), destroy?() }`，导入与规划均执行离线准入扫描（拒绝外链、`fetch`/`WebSocket`、`<video>`/`<audio>`/`<iframe>`/`<canvas>`、远程字体、路径穿越及非确定性时钟）。在 `resources.json` 中通过 `pages.<id>.type = "custom-gsap"` 绑定模块 `uri` 与可选 `assets`，并通过顶层 `layoutOverrides: "asset://work/layout-overrides"` 绑定已提交的微调文件；所有依赖自动进入闭包并随正式交付和离线归档复现。
+
+### B 面高清录屏/实拍离线帧包直出与定格缩放标注
+
+导入长段高清录屏或实拍素材时，直接沿用 `magic import --kind evidence`，无需手工切段或压低分辨率：
+
+```sh
+magic import --root "$WORKS" --generation "$GEN" --work sample --variant wide --expected-rev 5 \
+  --kind evidence --file demo.mov --uri asset://work/demo-clip --clip-spec clip.json
+```
+
+`clip.json` 默认产出 `EvidenceClip/v2` 高清按需帧包（默认上限 1920×1080、最长 600 秒 / 18000 帧、支持自定义 `fps` / `maxWidth` / `maxHeight`，按内容哈希对静态帧去重并保留 `redactions` 源图烘焙遮罩）；如需供旧版 A 面铰链板/角标证物或兼容旧版 640 px 图集，可显式设置 `"format": "legacy-tiles"`（`EvidenceClip/v1`）。运行时全程无 `<video>` 标签，按需经离线 CDP 通道只拉取当前可见帧并走有界 LRU 缓存，长段高清帧包不撑爆 IPC/CDP 载荷。
+
+在 `resources.json` 的 `pages.<id>`（`type: "evidence-inset"`）中，可用 `@cue` / `@word` 时间引用和 `beatId` 联合编排播放重映射、ROI 推拉平移镜头、背景压暗聚光灯与 6 类视频像素坐标绑定标注（全部与定格、变速、倒放严格协同且在缩放平移中零漂移）：
+
+```json
+{
+  "type": "evidence-inset",
+  "layout": "full",
+  "uri": "asset://work/demo-clip",
+  "title": "关键构建日志定位",
+  "keys": [
+    {"frame": 0, "sourceFrame": 0},
+    {"frame": "@word:explain.freeze.start", "sourceFrame": 45},
+    {"frame": "@word:explain.resume.start", "sourceFrame": 45},
+    {"frame": "@word:explain.rewind.end", "sourceFrame": 15}
+  ],
+  "camera": [
+    {"frame": 0, "zoom": 1},
+    {"frame": "@word:explain.freeze.start", "roi": [420, 180, 960, 540], "ease": "quintic", "dim": 0.45},
+    {"beatId": "focusDetail", "focus": [1120, 420], "zoom": 2.4, "ease": "smoothstep"}
+  ],
+  "spotlights": [
+    {"id": "logPanel", "span": ["@word:explain.freeze.start", "@word:explain.resume.start"], "shape": "rect", "rect": [520, 240, 760, 320], "dim": 0.58, "borderColor": "#ffca54", "borderWidth": 3}
+  ],
+  "annotations": [
+    {"id": "errBox", "kind": "box", "span": ["@word:explain.freeze.start", "@word:explain.resume.start"], "rect": [560, 290, 520, 84], "style": "corners", "color": "#ffca54", "label": "核心耗时项"},
+    {"id": "hitRing", "kind": "circle", "beatId": "focusDetail", "duration": 45, "center": [1080, 332], "radius": 34, "style": "pulse", "color": "#58c7a9"},
+    {"id": "flowArrow", "kind": "arrow", "span": ["@word:explain.freeze.start", "@word:explain.resume.start"], "from": [540, 460], "to": [680, 376], "curve": 0.25, "color": "#ff7b54"},
+    {"id": "note", "kind": "callout", "span": ["@word:explain.freeze.start", "@word:explain.resume.start"], "anchor": [820, 332], "text": "单帧按需直出", "detail": "零 <video> · 零漂移"},
+    {"id": "zoomLens", "kind": "loupe", "span": ["@word:explain.freeze.start", "@word:explain.resume.start"], "target": [1080, 332], "sourceRadius": 42, "magnification": 2.6, "label": "HD 2.6×"},
+    {"id": "step1", "kind": "step-badge", "span": ["@word:explain.freeze.start", "@word:explain.resume.start"], "anchor": [560, 290], "step": 1, "label": "先定格定位"}
+  ]
+}
+```
+
+- 音频平移后执行 `plan` 会自动重算所有 `@cue` / `@word` 与 `beatId` 对应的镜头、聚光灯及标注帧号，并在 `CompileReport` 记录源路径依赖。
+- 浮动 `callout` 与 `loupe` 自动避让品牌门牌、双角壳与字幕保留区；审片时应同时核对 1:1 高清原画锐度、推拉定格帧的标注零漂移以及双角壳/字幕无遮挡。

@@ -12,30 +12,80 @@ import { simulation } from './ui.mjs'
 const templates = new Map([['blueprint-board',board],['desk-machine',machine],['sim-ui',simulation],
   ['save-card',saveCard],['card-page',cardPage]])
 
+const EVIDENCE_BEAT_ACTIONS = new Set(['morph', 'zoom', 'focus', 'highlight', 'reveal', 'advance', 'point', 'impact', 'pop', 'flip', 'stamp'])
+
 function schedule(spec,inputs) {
-  const {beats,offset,frames,instanceId} = inputs
+  const {beats,offset,frames,instanceId,compiledEvidence} = inputs
   const linked = new Map()
+  const isEvidence = spec.type === 'evidence-inset'
+  function findBeat(beatId, action) {
+    const beat = beats.find(b=>b.beatId===beatId)
+    if (!beat || (beat.screenIds?.length && !beat.screenIds.includes(instanceId)) ||
+        (spec.type==='sim-ui' && beat.evidenceRefs?.length)) throw Error('invalid page beat '+beatId)
+    if (isEvidence) {
+      if (!EVIDENCE_BEAT_ACTIONS.has(beat.action)) throw Error('invalid page beat '+beatId)
+    } else if (action && beat.action !== action) {
+      throw Error('invalid page beat '+beatId)
+    }
+    linked.set(beat.beatId,beat)
+    return beat
+  }
   function resolve(rows,action) {
     let last = -1
     return rows.map(row=>{
-      const beat = row.beatId && beats.find(b=>b.beatId===row.beatId)
-      if (row.beatId) {
-        if (!beat || beat.action !== (action ?? row.action) ||
-            (beat.screenIds?.length && !beat.screenIds.includes(instanceId)) ||
-            (spec.type==='sim-ui' && beat.evidenceRefs?.length)) throw Error('invalid page beat '+row.beatId)
-        linked.set(beat.beatId,beat)
-      }
+      const beat = row.beatId && findBeat(row.beatId, action ?? row.action)
       const frame = beat ? beat.anchor+offset : row.frame
       if (!Number.isSafeInteger(frame) || frame<=last || frame>=frames) throw Error('invalid page key')
       last = frame
       return {...row,frame,duration:row.duration ?? (beat ? beat.span[1]-beat.anchor : 10)}
     })
   }
+  function resolveEvidenceSpans(rows) {
+    return rows.map(row=>{
+      const beat = row.beatId ? findBeat(row.beatId) : null
+      let span
+      if (row.span) {
+        span = row.span
+      } else if (beat) {
+        if (row.duration !== undefined) {
+          const s0 = beat.anchor + offset
+          span = [s0, s0 + row.duration]
+        } else if (beat.readWindow) {
+          span = [beat.readWindow[0] + offset, beat.readWindow[1] + offset]
+        } else {
+          span = [beat.span[0] + offset, beat.span[1] + offset]
+        }
+      }
+      if (!Array.isArray(span) || span.length !== 2 || !span.every(Number.isSafeInteger) ||
+          span[0] < 0 || span[0] >= span[1] || span[1] > frames) {
+        throw Error('invalid page key')
+      }
+      return {...row,span}
+    })
+  }
+  if (isEvidence && compiledEvidence) {
+    for (const track of [compiledEvidence.keys, compiledEvidence.camera, compiledEvidence.spotlights, compiledEvidence.annotations]) {
+      for (const row of track ?? []) {
+        if (row.beatId) findBeat(row.beatId)
+      }
+    }
+    return {
+      ...spec,
+      events: [],
+      keys: compiledEvidence.keys ?? (spec.keys && resolve(spec.keys, 'morph')),
+      camera: compiledEvidence.camera ?? (spec.camera && resolve(spec.camera)),
+      spotlights: compiledEvidence.spotlights ?? (spec.spotlights && resolveEvidenceSpans(spec.spotlights)),
+      annotations: compiledEvidence.annotations ?? (spec.annotations && resolveEvidenceSpans(spec.annotations)),
+      linked: [...linked.values()]
+    }
+  }
   const events = resolve(spec.events ?? [])
   const nodes = spec.nodes?.map(node=>node.keys ? {...node,keys:resolve(node.keys,'morph')} : node)
-  const keys=spec.keys && resolve(spec.keys,'morph')
-  const camera=spec.camera && resolve(spec.camera,'morph')
-  return {...spec,events,nodes,keys,camera,linked:[...linked.values()]}
+  const keys = spec.keys && resolve(spec.keys,'morph')
+  const camera = spec.camera && resolve(spec.camera,'morph')
+  const spotlights = isEvidence && spec.spotlights ? resolveEvidenceSpans(spec.spotlights) : undefined
+  const annotations = isEvidence && spec.annotations ? resolveEvidenceSpans(spec.annotations) : undefined
+  return {...spec,events,nodes,keys,camera,...(spotlights && {spotlights}),...(annotations && {annotations}),linked:[...linked.values()]}
 }
 
 // Cache one surface per alpha mode. Outstanding borrowers retain their own pixels.

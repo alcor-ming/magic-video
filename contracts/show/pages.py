@@ -1,6 +1,19 @@
 """Closed public page templates and custom offline GSAP scenes. Spatial coordinates use 1920 x 1080."""
+import re
+
+from contracts.assets.evidence import MAX_CLIP_FRAMES
 from contracts.assets.model import URI
 from contracts.generation.canonical import named
+
+_EVIDENCE_ID = r"[A-Za-z][A-Za-z0-9_-]{0,63}"
+_EVIDENCE_TIMEREF = re.compile(
+    rf"(?:@cue:({_EVIDENCE_ID})|@word:({_EVIDENCE_ID})\.({_EVIDENCE_ID}))\.(start|end)"
+    rf"(?: *([+-]) *(?:([0-9]+)f|([0-9]+(?:\.[0-9]+)?)s))?"
+)
+_EVIDENCE_HEX = re.compile(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
+EVIDENCE_EASES = ("smoothstep", "quintic", "hermite", "linear", "hold")
+EVIDENCE_ANNOTATION_KINDS = ("box", "circle", "arrow", "callout", "loupe", "step-badge")
+EVIDENCE_PLACEMENTS = ("center", "top-left", "top-right", "bottom-left", "bottom-right")
 
 THEMES = ("editorial", "studio-dark", "blueprint")
 SEMANTIC_ACTIONS = ("reveal", "focus", "highlight", "compare", "zoom", "advance", "diff", "morph", "pop", "stamp", "point")
@@ -207,6 +220,231 @@ def _validate_semantic_page(page, path, *, valid, shape, handle, rows, vector, n
                               rows=rows, number=number, timing=timing)
 
 
+def _is_evidence_timeref(value):
+    return isinstance(value, str) and len(value) <= 224 and bool(_EVIDENCE_TIMEREF.fullmatch(value))
+
+
+def _is_evidence_color(value):
+    return named(value) and bool(_EVIDENCE_HEX.fullmatch(value))
+
+
+def _validate_evidence_inset(page, path, common, *, valid, shape, handle, rows, vector, number):
+    shape(page, path, "type uri", common+" keys layout bounds fit camera spotlights annotations showBadge")
+    layout = page.get("layout", "inset")
+    valid(layout in ("inset", "full"), path+".layout")
+    if "fit" in page:
+        valid(page["fit"] in ("cover", "contain"), path+".fit")
+    if "showBadge" in page:
+        valid(type(page["showBadge"]) is bool, path+".showBadge")
+    if layout == "inset" or "bounds" in page:
+        bounds = page.get("bounds")
+        vector(bounds, 4, path+".bounds")
+        x, y, w, h = bounds
+        if layout == "full":
+            valid(bounds == [0, 0, 1920, 1080], path+".bounds")
+        else:
+            valid(480 <= w <= 864 and 240 <= h <= 480 and 0 <= x <= 1920-w and 0 <= y <= 864-h
+                  and min(x, 1920-x-w) <= 120 and min(y, 864-y-h) <= 120, path+".bounds")
+
+    def check_key_time(item, at):
+        valid(("frame" in item) != ("beatId" in item), at+".frame")
+        if "beatId" in item:
+            handle(item["beatId"], at+".beatId")
+        else:
+            fr = item["frame"]
+            valid((type(fr) is int and number(fr) and fr >= 0) or _is_evidence_timeref(fr), at+".frame")
+
+    def check_span_time(item, at):
+        valid("span" in item or "beatId" in item, at+".span")
+        if "beatId" in item:
+            handle(item["beatId"], at+".beatId")
+        if "duration" in item:
+            valid("beatId" in item and "span" not in item, at+".duration")
+            dur = item["duration"]
+            valid(type(dur) is int and number(dur) and dur > 0, at+".duration")
+        if "span" in item:
+            pair = item["span"]
+            valid(isinstance(pair, list) and len(pair) == 2, at+".span")
+            for idx, endpoint in enumerate(pair):
+                ep = f"{at}.span[{idx}]"
+                valid((type(endpoint) is int and number(endpoint) and endpoint >= 0)
+                      or _is_evidence_timeref(endpoint), ep)
+            if type(pair[0]) is int and type(pair[1]) is int:
+                valid(pair[0] < pair[1], at+".span")
+
+    def check_fade(item, at):
+        for field in ("enterFrames", "exitFrames"):
+            if field in item:
+                v = item[field]
+                valid(type(v) is int and 0 <= v <= 60, f"{at}.{field}")
+
+    def check_video_rect(rect, at):
+        vector(rect, 4, at)
+        rx, ry, rw, rh = rect
+        valid(rx >= 0 and ry >= 0 and rw > 0 and rh > 0, at)
+
+    def check_video_point(pt, at):
+        vector(pt, 2, at)
+        valid(pt[0] >= 0 and pt[1] >= 0, at)
+
+    def check_screen_pos(pos, at):
+        vector(pos, 2, at)
+        valid(0 <= pos[0] <= 1920 and 0 <= pos[1] <= 1080, at)
+
+    for key, at in rows(page, "keys", path):
+        shape(key, at, "sourceFrame", "frame beatId hold")
+        check_key_time(key, at)
+        valid(type(key["sourceFrame"]) is int and 0 <= key["sourceFrame"] < MAX_CLIP_FRAMES, at+".sourceFrame")
+        if "hold" in key:
+            valid(type(key["hold"]) is bool, at+".hold")
+
+    for key, at in rows(page, "camera", path):
+        shape(key, at, "", "frame beatId roi focus zoom ease clamp dim dimColor radius")
+        check_key_time(key, at)
+        has_roi = "roi" in key
+        has_focus = "focus" in key
+        has_zoom = "zoom" in key
+        valid(has_roi != (has_focus or has_zoom), at+".roi")
+        if has_roi:
+            check_video_rect(key["roi"], at+".roi")
+        else:
+            if has_focus:
+                check_video_point(key["focus"], at+".focus")
+            if has_zoom:
+                z = key["zoom"]
+                valid(number(z) and 1 <= z <= 8, at+".zoom")
+        if "ease" in key:
+            valid(key["ease"] in EVIDENCE_EASES, at+".ease")
+        if "clamp" in key:
+            valid(type(key["clamp"]) is bool, at+".clamp")
+        if "dim" in key:
+            valid(number(key["dim"]) and 0 <= key["dim"] <= 0.92, at+".dim")
+        if "dimColor" in key:
+            valid(_is_evidence_color(key["dimColor"]), at+".dimColor")
+        if "radius" in key:
+            valid(number(key["radius"]) and 0 <= key["radius"] <= 400, at+".radius")
+
+    spot_ids = set()
+    for spot, at in rows(page, "spotlights", path):
+        shape(spot, at, "id", "span beatId duration shape rect center radius dim dimColor borderColor borderWidth enterFrames exitFrames")
+        handle(spot["id"], at+".id")
+        valid(spot["id"] not in spot_ids, at+".id")
+        spot_ids.add(spot["id"])
+        check_span_time(spot, at)
+        check_fade(spot, at)
+        kind = spot.get("shape", "rect")
+        valid(kind in ("rect", "circle"), at+".shape")
+        if kind == "rect":
+            valid("rect" in spot and "center" not in spot, at+".rect")
+            check_video_rect(spot["rect"], at+".rect")
+            if "radius" in spot:
+                valid(number(spot["radius"]) and 0 <= spot["radius"] <= 400, at+".radius")
+        else:
+            valid("center" in spot and "radius" in spot and "rect" not in spot, at+".center")
+            check_video_point(spot["center"], at+".center")
+            valid(number(spot["radius"]) and spot["radius"] > 0, at+".radius")
+        if "dim" in spot:
+            valid(number(spot["dim"]) and 0 < spot["dim"] <= 0.92, at+".dim")
+        for cf in ("dimColor", "borderColor"):
+            if cf in spot:
+                valid(_is_evidence_color(spot[cf]), f"{at}.{cf}")
+        if "borderWidth" in spot:
+            valid(number(spot["borderWidth"]) and 0 <= spot["borderWidth"] <= 16, at+".borderWidth")
+    valid(len(spot_ids) <= 32, path+".spotlights")
+
+    ann_ids = set()
+    for ann, at in rows(page, "annotations", path):
+        ak = ann.get("kind")
+        valid(ak in EVIDENCE_ANNOTATION_KINDS, at+".kind")
+        base_opt = "span beatId duration color lineWidth enterFrames exitFrames"
+        if ak == "box":
+            shape(ann, at, "id kind rect", base_opt+" label radius fillAlpha style")
+            check_video_rect(ann["rect"], at+".rect")
+            if "label" in ann:
+                valid(named(ann["label"]), at+".label")
+            if "radius" in ann:
+                valid(number(ann["radius"]) and 0 <= ann["radius"] <= 120, at+".radius")
+            if "fillAlpha" in ann:
+                valid(number(ann["fillAlpha"]) and 0 <= ann["fillAlpha"] <= 0.5, at+".fillAlpha")
+            if "style" in ann:
+                valid(ann["style"] in ("solid", "dashed", "corners"), at+".style")
+        elif ak == "circle":
+            shape(ann, at, "id kind center radius", base_opt+" label fillAlpha style")
+            check_video_point(ann["center"], at+".center")
+            rad = ann["radius"]
+            if isinstance(rad, list):
+                vector(rad, 2, at+".radius")
+                valid(rad[0] > 0 and rad[1] > 0, at+".radius")
+            else:
+                valid(number(rad) and rad > 0, at+".radius")
+            if "label" in ann:
+                valid(named(ann["label"]), at+".label")
+            if "fillAlpha" in ann:
+                valid(number(ann["fillAlpha"]) and 0 <= ann["fillAlpha"] <= 0.5, at+".fillAlpha")
+            if "style" in ann:
+                valid(ann["style"] in ("solid", "dashed", "pulse"), at+".style")
+        elif ak == "arrow":
+            shape(ann, at, "id kind from to", base_opt+" curve headSize label")
+            check_video_point(ann["from"], at+".from")
+            check_video_point(ann["to"], at+".to")
+            valid(ann["from"] != ann["to"], at+".to")
+            if "curve" in ann:
+                valid(number(ann["curve"]) and -1 <= ann["curve"] <= 1, at+".curve")
+            if "headSize" in ann:
+                valid(number(ann["headSize"]) and 8 <= ann["headSize"] <= 48, at+".headSize")
+            if "label" in ann:
+                valid(named(ann["label"]), at+".label")
+        elif ak == "callout":
+            shape(ann, at, "id kind anchor text", base_opt+" detail offset position background textColor")
+            check_video_point(ann["anchor"], at+".anchor")
+            valid(named(ann["text"]), at+".text")
+            if "detail" in ann:
+                valid(named(ann["detail"]), at+".detail")
+            if "offset" in ann:
+                vector(ann["offset"], 2, at+".offset")
+            if "position" in ann:
+                check_screen_pos(ann["position"], at+".position")
+            for cf in ("background", "textColor"):
+                if cf in ann:
+                    valid(_is_evidence_color(ann[cf]), f"{at}.{cf}")
+        elif ak == "loupe":
+            shape(ann, at, "id kind target sourceRadius", base_opt+" magnification displayRadius offset position label crosshair")
+            check_video_point(ann["target"], at+".target")
+            valid(number(ann["sourceRadius"]) and ann["sourceRadius"] > 0, at+".sourceRadius")
+            if "magnification" in ann:
+                valid(number(ann["magnification"]) and 1.2 <= ann["magnification"] <= 6, at+".magnification")
+            if "displayRadius" in ann:
+                valid(number(ann["displayRadius"]) and 48 <= ann["displayRadius"] <= 260, at+".displayRadius")
+            if "offset" in ann:
+                vector(ann["offset"], 2, at+".offset")
+            if "position" in ann:
+                check_screen_pos(ann["position"], at+".position")
+            if "label" in ann:
+                valid(named(ann["label"]), at+".label")
+            if "crosshair" in ann:
+                valid(type(ann["crosshair"]) is bool, at+".crosshair")
+        elif ak == "step-badge":
+            shape(ann, at, "id kind anchor step", base_opt+" label size placement textColor")
+            check_video_point(ann["anchor"], at+".anchor")
+            valid(type(ann["step"]) is int and 1 <= ann["step"] <= 99, at+".step")
+            if "label" in ann:
+                valid(named(ann["label"]), at+".label")
+            if "size" in ann:
+                valid(number(ann["size"]) and 22 <= ann["size"] <= 64, at+".size")
+            if "placement" in ann:
+                valid(ann["placement"] in EVIDENCE_PLACEMENTS, at+".placement")
+            if "textColor" in ann:
+                valid(_is_evidence_color(ann["textColor"]), at+".textColor")
+        handle(ann["id"], at+".id")
+        valid(ann["id"] not in ann_ids, at+".id")
+        ann_ids.add(ann["id"])
+        check_span_time(ann, at)
+        check_fade(ann, at)
+        if "lineWidth" in ann:
+            valid(number(ann["lineWidth"]) and 1 <= ann["lineWidth"] <= 16, at+".lineWidth")
+    valid(len(ann_ids) <= 64, path+".annotations")
+
+
 def validate_page(page, path, *, valid, shape, handle, rows, vector, number):
     kind = page.get("type")
     common = "protectedRects title"
@@ -246,22 +484,8 @@ def validate_page(page, path, *, valid, shape, handle, rows, vector, number):
             valid(type(duration) is int and number(duration) and duration > 0, at+".duration")
         return
     if kind == "evidence-inset":
-        shape(page, path, "type uri", common+" keys layout bounds")
-        layout = page.get("layout", "inset")
-        valid(layout in ("inset", "full"), path+".layout")
-        if layout == "inset" or "bounds" in page:
-            bounds = page.get("bounds")
-            vector(bounds, 4, path+".bounds")
-            x, y, w, h = bounds
-            if layout == "full":
-                valid(bounds == [0, 0, 1920, 1080], path+".bounds")
-            else:
-                valid(480 <= w <= 864 and 240 <= h <= 480 and 0 <= x <= 1920-w and 0 <= y <= 864-h
-                      and min(x, 1920-x-w) <= 120 and min(y, 864-y-h) <= 120, path+".bounds")
-        for key, at in rows(page, "keys", path):
-            shape(key, at, "sourceFrame", "frame beatId")
-            timing(key, at)
-            valid(type(key["sourceFrame"]) is int and 0 <= key["sourceFrame"] < 150, at+".sourceFrame")
+        _validate_evidence_inset(page, path, common, valid=valid, shape=shape, handle=handle,
+                                 rows=rows, vector=vector, number=number)
         return
     if kind == "diorama-3d":
         shape(page, path, "type nodes camera", common+" lighting")

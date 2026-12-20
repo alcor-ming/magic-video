@@ -726,11 +726,122 @@ export function checkComposition(plan, frame, data, allowed = [], opening = true
   return report
 }
 
+function clampEvidenceFrame(n, count) {
+  return Math.max(0, Math.min(count - 1, n))
+}
+
 // Piecewise linear source time. Equal and decreasing keys hold and rewind, respectively.
-export function evidenceFrame(keys, localFrame, count, fps) {
-  if (!keys?.length) return Math.min(count-1,Math.floor(localFrame*30*fps.q/fps.p))
-  const i = keys.findIndex(k=>k.frame>localFrame)
-  if (i<=0) return keys[i===0 ? 0 : keys.length-1].sourceFrame
-  const a=keys[i-1], b=keys[i]
-  return a.sourceFrame+Math.trunc((b.sourceFrame-a.sourceFrame)*(localFrame-a.frame)/(b.frame-a.frame))
+export function evidenceFrame(keys, localFrame, count, fps, clipFps = 30) {
+  if (!keys?.length) return clampEvidenceFrame(Math.floor(localFrame * clipFps * fps.q / fps.p), count)
+  const i = keys.findIndex(k => k.frame > localFrame)
+  if (i <= 0) return clampEvidenceFrame(keys[i === 0 ? 0 : keys.length - 1].sourceFrame, count)
+  const a = keys[i - 1], b = keys[i]
+  if (a.hold) return clampEvidenceFrame(a.sourceFrame, count)
+  return clampEvidenceFrame(a.sourceFrame + Math.trunc((b.sourceFrame - a.sourceFrame) * (localFrame - a.frame) / (b.frame - a.frame)), count)
+}
+
+export function evidencePlayback(keys, localFrame, count, fps = { p: 30, q: 1 }, clipFps = 30) {
+  const sourceFrame = evidenceFrame(keys, localFrame, count, fps, clipFps)
+  if (!keys?.length) {
+    const raw = Math.floor(localFrame * clipFps * fps.q / fps.p)
+    const held = raw >= count - 1 && localFrame > 0
+    return { sourceFrame, mode: held ? 'freeze' : 'play', speed: held ? 0 : 1 }
+  }
+  const i = keys.findIndex(k => k.frame > localFrame)
+  if (i <= 0) return { sourceFrame, mode: 'freeze', speed: 0 }
+  const a = keys[i - 1], b = keys[i]
+  if (a.hold || a.sourceFrame === b.sourceFrame) return { sourceFrame, mode: 'freeze', speed: 0 }
+  const slope = (b.sourceFrame - a.sourceFrame) / (b.frame - a.frame)
+  const nominal = clipFps * fps.q / fps.p
+  const speed = Number((slope / nominal).toFixed(4))
+  if (slope < 0) return { sourceFrame, mode: 'reverse', speed }
+  if (Math.abs(speed - 1) > 0.02) return { sourceFrame, mode: 'speed', speed }
+  return { sourceFrame, mode: 'play', speed: 1 }
+}
+
+function evidenceEase(u, kind) {
+  const t = Math.max(0, Math.min(1, u))
+  if (kind === 'hold') return 0
+  if (kind === 'linear') return t
+  return ease(t, kind)
+}
+
+function normalizeEvidenceCameraKey(key, videoWidth, videoHeight, vpW, vpH, baseScale) {
+  let cx = videoWidth / 2, cy = videoHeight / 2, zoom = 1
+  if (key.roi) {
+    const [rx, ry, rw, rh] = key.roi
+    cx = rx + rw / 2
+    cy = ry + rh / 2
+    zoom = Math.max(1, Math.min(vpW / rw, vpH / rh) / baseScale)
+  } else {
+    if (key.focus) [cx, cy] = key.focus
+    zoom = key.zoom ?? 1
+  }
+  return {
+    frame: key.frame,
+    cx, cy, zoom,
+    clamp: key.clamp !== false,
+    ease: key.ease ?? 'smoothstep',
+    dim: key.dim ?? 0,
+    dimColor: key.dimColor ?? '#070d14',
+    roi: key.roi ?? null,
+    radius: key.radius ?? 12
+  }
+}
+
+export function evidenceCamera(cameraKeys, localFrame, videoWidth, videoHeight, viewport = [0, 0, 1920, 1080], fit = 'cover') {
+  const [vpX, vpY, vpW, vpH] = viewport
+  const baseScale = fit === 'contain'
+    ? Math.min(vpW / videoWidth, vpH / videoHeight)
+    : Math.max(vpW / videoWidth, vpH / videoHeight)
+  let cx = videoWidth / 2, cy = videoHeight / 2, zoom = 1, clamp = true
+  let dim = 0, dimColor = '#070d14', dimRect = null, dimRadius = 12
+  if (cameraKeys?.length) {
+    const i = cameraKeys.findIndex(k => k.frame > localFrame)
+    if (i <= 0) {
+      const k = normalizeEvidenceCameraKey(cameraKeys[i === 0 ? 0 : cameraKeys.length - 1], videoWidth, videoHeight, vpW, vpH, baseScale)
+      ;({ cx, cy, zoom, clamp, dim, dimColor } = k)
+      dimRect = k.roi
+      dimRadius = k.radius
+    } else {
+      const left = normalizeEvidenceCameraKey(cameraKeys[i - 1], videoWidth, videoHeight, vpW, vpH, baseScale)
+      const right = normalizeEvidenceCameraKey(cameraKeys[i], videoWidth, videoHeight, vpW, vpH, baseScale)
+      const t = evidenceEase((localFrame - left.frame) / (right.frame - left.frame), left.ease)
+      cx = mix(left.cx, right.cx, t)
+      cy = mix(left.cy, right.cy, t)
+      zoom = left.zoom * Math.pow(right.zoom / left.zoom, t)
+      clamp = left.clamp && right.clamp
+      dim = mix(left.dim, right.dim, t)
+      dimColor = t >= 0.5 && right.dim > 0 ? right.dimColor : left.dimColor
+      if (left.roi && right.roi) {
+        dimRect = blend(left.roi, right.roi, t)
+        dimRadius = mix(left.radius, right.radius, t)
+      } else if (left.roi && left.dim > 0) {
+        dimRect = left.roi
+        dimRadius = left.radius
+      } else if (right.roi && right.dim > 0) {
+        dimRect = right.roi
+        dimRadius = right.radius
+      }
+    }
+  }
+  const scale = baseScale * zoom
+  const visW = vpW / scale, visH = vpH / scale
+  if (clamp) {
+    if (visW < videoWidth) cx = Math.max(visW / 2, Math.min(videoWidth - visW / 2, cx))
+    else cx = videoWidth / 2
+    if (visH < videoHeight) cy = Math.max(visH / 2, Math.min(videoHeight - visH / 2, cy))
+    else cy = videoHeight / 2
+  }
+  const tx = vpX + vpW / 2 - cx * scale
+  const ty = vpY + vpH / 2 - cy * scale
+  return {
+    cx, cy, zoom, scale, baseScale, tx, ty, viewport,
+    visibleRect: [(vpX - tx) / scale, (vpY - ty) / scale, visW, visH],
+    dim, dimColor, dimRect, dimRadius
+  }
+}
+
+export function evidenceProject(camera, vx, vy) {
+  return [camera.tx + vx * camera.scale, camera.ty + vy * camera.scale]
 }

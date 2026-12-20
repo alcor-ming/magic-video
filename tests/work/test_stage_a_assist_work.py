@@ -36,7 +36,7 @@ class StageAAssistWork(Journey):
                         "-t", "1", "-c:v", "png", str(movie)], check=True)
         clip_spec = self.base / "clip.json"
         clip_spec.write_bytes(encode(dict(source="Lab 04", recordedDate="2025-05-01",
-                                          start=0, duration=0.5, redactions=[])))
+                                          start=0, duration=0.5, redactions=[], format="legacy-tiles")))
         clip_reply = self.add("evidence", movie, "--uri", "asset://work/replay", "--clip-spec", clip_spec)
         tile_uri = clip_reply["clip"]["tiles"][0]["uri"]
 

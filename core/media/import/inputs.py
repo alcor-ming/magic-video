@@ -5,7 +5,7 @@ import struct
 from fractions import Fraction
 from pathlib import Path
 
-from contracts.assets.evidence import validate_clip
+from contracts.assets.evidence import MAX_MANIFEST_BYTES_V1, MAX_MANIFEST_BYTES_V2, validate_clip
 from contracts.assets.model import FONT_HEADERS, URI
 from contracts.generation.canonical import named, require, strict_json
 from contracts.show.pages import validate_page
@@ -539,10 +539,48 @@ def validate_teaching_assets(spec, catalog):
         if kind != "evidence-inset":
             continue
         asset = catalog.assets[page["uri"]]
-        valid(asset.kind == "json" and asset.size <= 65536, "$.pages."+name+".uri")
+        valid(asset.kind == "json" and asset.size <= MAX_MANIFEST_BYTES_V2, "$.pages."+name+".uri")
         clip = strict_json(catalog.content[asset.uri])
+        if isinstance(clip, dict) and clip.get("schema") == "EvidenceClip/v1":
+            valid(asset.size <= MAX_MANIFEST_BYTES_V1, "$.pages."+name+".uri")
         validate_clip(clip, catalog.assets, asset.dependencies)
         valid(all(k["sourceFrame"] < clip["frames"] for k in page.get("keys", [])), "$.pages."+name+".keys")
+        w, h = clip["width"], clip["height"]
+        for i, key in enumerate(page.get("camera", [])):
+            at = f"$.pages.{name}.camera[{i}]"
+            if "roi" in key:
+                rx, ry, rw, rh = key["roi"]
+                valid(rx + rw <= w and ry + rh <= h, at + ".roi")
+            if "focus" in key:
+                fx, fy = key["focus"]
+                valid(fx <= w and fy <= h, at + ".focus")
+        for i, spot in enumerate(page.get("spotlights", [])):
+            at = f"$.pages.{name}.spotlights[{i}]"
+            if spot.get("shape", "rect") == "rect":
+                rx, ry, rw, rh = spot["rect"]
+                valid(rx + rw <= w and ry + rh <= h, at + ".rect")
+            else:
+                cx, cy = spot["center"]
+                valid(cx <= w and cy <= h, at + ".center")
+        for i, ann in enumerate(page.get("annotations", [])):
+            at = f"$.pages.{name}.annotations[{i}]"
+            ak = ann["kind"]
+            if ak == "box":
+                rx, ry, rw, rh = ann["rect"]
+                valid(rx + rw <= w and ry + rh <= h, at + ".rect")
+            elif ak == "circle":
+                cx, cy = ann["center"]
+                valid(cx <= w and cy <= h, at + ".center")
+            elif ak == "arrow":
+                valid(ann["from"][0] <= w and ann["from"][1] <= h, at + ".from")
+                valid(ann["to"][0] <= w and ann["to"][1] <= h, at + ".to")
+            elif ak in ("callout", "step-badge"):
+                ax, ay = ann["anchor"]
+                valid(ax <= w and ay <= h, at + ".anchor")
+            elif ak == "loupe":
+                tx, ty = ann["target"]
+                sr = ann["sourceRadius"]
+                valid(tx <= w and ty <= h and sr <= max(w, h), at + ".target")
 
 
 def resources(value):

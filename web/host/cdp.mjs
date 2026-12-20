@@ -1,12 +1,53 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir, release } from 'node:os'
 import { join } from 'node:path'
 import { browserRecipe, checkBrowser } from '../../distribution/runtime/recipe.mjs'
 import { hardwareEvidence } from './gpu.mjs'
 
 const MOUNT_CHUNK = 8 * 1024 * 1024
+
+export function prepareOnDemandOptions(options = {}) {
+  const assets = options?.bundle?.assets
+  if (!assets || typeof assets !== 'object') return { mountOptions: options, deferredStore: null }
+  const deferredUris = new Set()
+  for (const [uri, asset] of Object.entries(assets)) {
+    if (!asset || typeof asset !== 'object') continue
+    if (typeof asset.file === 'string') deferredUris.add(uri)
+    if (asset.kind === 'json' && typeof asset.base64 === 'string') {
+      try {
+        const parsed = JSON.parse(Buffer.from(asset.base64, 'base64').toString('utf8'))
+        if (parsed?.schema === 'EvidenceClip/v2' && Array.isArray(parsed.palette)) {
+          for (const entry of parsed.palette) {
+            if (typeof entry?.uri === 'string') deferredUris.add(entry.uri)
+          }
+        }
+      } catch {}
+    }
+  }
+  if (!deferredUris.size) return { mountOptions: options, deferredStore: null }
+  const deferredStore = new Map()
+  const slimAssets = {}
+  for (const [uri, asset] of Object.entries(assets)) {
+    if (deferredUris.has(uri) && asset && typeof asset === 'object') {
+      deferredStore.set(uri, asset)
+      slimAssets[uri] = {
+        kind: asset.kind,
+        ...(asset.sha256 ? { sha256: asset.sha256 } : {}),
+        ...(asset.size !== undefined ? { size: asset.size } : {}),
+        deferred: true,
+      }
+    } else {
+      slimAssets[uri] = asset
+    }
+  }
+  return {
+    mountOptions: { ...options, bundle: { ...options.bundle, assets: slimAssets } },
+    deferredStore,
+  }
+}
 
 function endpoint(child) {
   return new Promise((resolve, reject) => {
@@ -206,7 +247,46 @@ export async function withBrowser(run, recipe = browserRecipe()) {
           <body><main></main><script type="module">${code.replace(/<\/script/gi, '<\\/script')}</script></body></html>`
         await page('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
         await evaluate(`document.readyState === 'complete' || new Promise(done => addEventListener('load', () => done(true), {once:true}))`)
-        const initial = await mountPage(evaluate, plan, options)
+        const { mountOptions, deferredStore } = prepareOnDemandOptions(options)
+        if (deferredStore) {
+          await command('Runtime.enable')
+          await command('Runtime.addBinding', { name: '__magicAssetRequest' })
+          on('Runtime.bindingCalled', ({ name, payload }) => {
+            if (name !== '__magicAssetRequest') return
+            Promise.resolve().then(async () => {
+              let id, uri
+              try {
+                ({ id, uri } = JSON.parse(payload))
+                const entry = deferredStore.get(uri)
+                if (!entry) throw Error('unknown deferred asset ' + uri)
+                let base64
+                if (typeof entry.file === 'string') {
+                  const bytes = readFileSync(entry.file)
+                  if (entry.sha256 && createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
+                    throw Error('deferred asset digest mismatch ' + uri)
+                  }
+                  base64 = bytes.toString('base64')
+                } else if (typeof entry.base64 === 'string') {
+                  base64 = entry.base64
+                } else {
+                  throw Error('deferred asset missing payload ' + uri)
+                }
+                await command('Runtime.evaluate', {
+                  expression: `window.__magicResolveAsset(${JSON.stringify(id)},${JSON.stringify(base64)})`,
+                  awaitPromise: false,
+                }, 30000)
+              } catch (err) {
+                if (id !== undefined) {
+                  await command('Runtime.evaluate', {
+                    expression: `window.__magicRejectAsset(${JSON.stringify(id)},${JSON.stringify(err?.message ?? 'asset fetch failed')})`,
+                    awaitPromise: false,
+                  }, 10000).catch(() => {})
+                }
+              }
+            })
+          })
+        }
+        const initial = await mountPage(evaluate, plan, mountOptions)
         hasDomPages = await evaluate("Boolean(document.querySelector('#page > .mv-dom-page'))").catch(() => false)
         const evidence = hardwareEvidence(host, initial.gpu, await system(send))
         let busy = false

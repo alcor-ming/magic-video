@@ -244,18 +244,25 @@ receiver 指向接影桌或地面。GLB 用 `magic import --kind media --uri ass
 ## 实录导入
 
 在常规导入参数上使用 `--kind evidence --file session.mov --uri asset://work/replay --clip-spec clip.json`。
-下面的参数从第 0.2 秒起截取 1.6 秒。source 为经核对的可展示短名称，日期也可用 capturedAt
+下面的参数从第 0.2 秒起截取 12 秒高清离线帧包。source 为经核对的可展示短名称，日期也可用 capturedAt
 填写 ISO 时间。作者负责确认来源真实并标全敏感区域。导入器检查名称、日期、时长和矩形范围。
 
 ```json
-{"source":"实验台 04","recordedDate":"2025-09-14","start":0.2,"duration":1.6,"redactions":[[24,8,94,36]]}
+{"source":"实验台 04","recordedDate":"2025-09-14","start":0.2,"duration":12,"redactions":[[24,8,94,36]]}
 ```
 
-redactions 用未旋转源图左上角起算的像素 [x,y,w,h]，无敏感区域时传空数组。实色遮罩在缩小前烘焙。
-按 30 fps 整帧截取，最多 5 秒、150 帧，仅封存 EvidenceClip/v1 清单与静音 RGB8 PNG 切块。
-清单依赖每个切块的 URI 和摘要，first、count、cols、rows 表示从零开始的行优先网格。
+redactions 用未旋转源图左上角起算的像素 [x,y,w,h]，无敏感区域时传空数组。实色遮罩在缩放前烘焙进帧字节。
+默认产出 `EvidenceClip/v2`（`storage: "frame-pack"`）高清按需帧包：支持最长 600 秒、18000 帧与可选 `fps`（1–60，默认 30）、
+`maxWidth`/`maxHeight`（默认 1920×1080，上限 3840 边长且单帧 ≤800 万像素），保留原生高清分辨率且移除 5 秒与 640 px 上限；
+每帧以无元数据 RGB8 PNG 按内容摘要去重存入 `palette[{uri,sha256}]`，由 `frameRefs[]` 索引全片整帧，清单依赖集合与 `palette` 严格一致。
+如需兼容旧图集格式，可显式在 `clip.json` 传 `"format":"legacy-tiles"` 生成 `EvidenceClip/v1`（≤5 秒、≤150 帧、640 px、静音 RGB8 PNG 切块）；宿主与准入双版本向后兼容。
+`pages.<id>`（`type: "evidence-inset"`）支持 `layout`（`inset` / `full`）、`fit`（`cover` / `contain`）、`showBadge`，以及：
+
+- **重映射与变速定格倒放 `keys[]`**：每键含 `sourceFrame`、可选 `hold: true` 及时间点（本地整数帧、`@cue`/`@word` TimeRef 或 `beatId`）。省略 `keys` 按源帧率与作品帧率折算，尾帧保持；键间线性推进整帧，相等或 `hold` 为定格，递减为倒放，不同斜率为快慢放。
+- **ROI 推拉平移镜头 `camera[]`**：每键按本地整数帧、`@cue`/`@word` TimeRef 或 `beatId` 驱动，二选一给出视频像素矩形 `roi: [x,y,w,h]` 或 `focus: [cx,cy]` + `zoom`（1–8），可选 `ease`（`smoothstep`/`quintic`/`hermite`/`linear`/`hold`）、`clamp`、`dim`（0–0.92）、`dimColor` 与 `radius`；规划期统一量化写入 `ShowPlan/v1.evidenceSchedules` 与 `CompileReport`。
+- **背景压暗聚光灯 `spotlights[]`**：每项含唯一 `id`、`span`（支持 `@cue`/`@word`）或 `beatId`（加可选 `duration`）、视频像素 `shape: "rect"`（`rect, radius?`）或 `"circle"`（`center, radius`）、`dim`、`dimColor`、`borderColor`、`borderWidth` 与 `enterFrames`/`exitFrames`。
+- **视频像素绑定矢量标注层 `annotations[]`**：每项含唯一 `id`、`kind` 与时间窗（`span`/`beatId`），所有几何点/框均绑定源视频像素坐标，在缩放平移、定格、变速和倒放中零漂移。六类标注为：`box`（`rect, style?: solid|dashed|corners, label?`）、`circle`（`center, radius, style?: solid|dashed|pulse, label?`）、`arrow`（`from, to, curve?, headSize?, label?`）、`callout`（`anchor, text, detail?, offset?, position?`）、`loupe`（`target, sourceRadius, magnification?, displayRadius?, crosshair?, label?`，直接从高清原帧采样放大）与 `step-badge`（`anchor, step, label?, size?, placement?`）。
 bounds 在 1920×1080 设计面内计量，protectedRects 用百分比。小窗与角标必须一起避开保留区。
-省略 keys 时按作品帧率折算，尾帧保持。显式键间线性推进整帧，源帧递减为倒放，相等为定格。
 
 ### A 面空间辅讲套件与前景轻浮层
 
